@@ -90,6 +90,12 @@ function legacyCount(bookmark) {
   return Number.isInteger(bookmark.openCount) ? bookmark.openCount : 0;
 }
 
+/** The v1 aggregate a migration has to preserve: the unnamed clicks plus any legacy slot. */
+function migrationLegacyCount(bookmark) {
+  const clicks = Number.isInteger(bookmark.clickCount) ? bookmark.clickCount : 0;
+  return legacyCount(bookmark) + clicks;
+}
+
 /**
  * Build the v1 document from rows. Icons, the activity log and the icon-retry map are this
  * device's and live outside the rows, so they are not part of this shape.
@@ -246,7 +252,7 @@ export function createRowEngine({ vault, vaultKey, hmacKey, device, now = Date.n
    * device's cell, and the bookmark row does not change because `updatedAt` and `lastClickedAt`
    * are not part of the metadata comparison.
    */
-  async function capture(document) {
+  async function capture(document, { migrate = false } = {}) {
     const current = documentForSeal(document ?? EMPTY_DOCUMENT);
     const moment = typeof now === 'function' ? now() : now;
     const at = new Date(moment).toISOString();
@@ -298,6 +304,39 @@ export function createRowEngine({ vault, vaultKey, hmacKey, device, now = Date.n
     }
 
     for (const bookmark of current.bookmarks ?? []) {
+      const uses = bookmark.uses && typeof bookmark.uses === 'object' ? bookmark.uses : {};
+
+      /* A migration reads a v1 document, where `clickCount` is one number that belongs to no
+         device. It becomes a `legacy` cell, not this device's: two devices converting the same
+         blob must produce the same cell, or the aggregate would be counted twice. */
+      if (migrate) {
+        for (const [slot, count] of Object.entries(uses)) {
+          if (!Number.isInteger(count) || count <= 0) continue;
+          const key = `${bookmark.id}:${slot}`;
+          if (count > (countByKey.get(key)?.payload.n ?? 0)) {
+            const record = await emit(ROW_KINDS.count, {
+              id: bookmark.id,
+              device: slot,
+              n: count,
+              ...(bookmark.lastClickedAt ? { at: bookmark.lastClickedAt } : {})
+            });
+            countByKey.set(key, record);
+          }
+        }
+
+        const legacy = migrationLegacyCount(bookmark);
+        const legacyKey = `${bookmark.id}:${LEGACY_DEVICE}`;
+        if (legacy > (countByKey.get(legacyKey)?.payload.n ?? 0)) {
+          const record = await emit(ROW_KINDS.count, {
+            id: bookmark.id,
+            device: LEGACY_DEVICE,
+            n: legacy
+          });
+          countByKey.set(legacyKey, record);
+        }
+        continue;
+      }
+
       const own = ownCount(bookmark, device);
       const ownKey = `${bookmark.id}:${device}`;
       const ownRecord = countByKey.get(ownKey);
@@ -311,7 +350,6 @@ export function createRowEngine({ vault, vaultKey, hmacKey, device, now = Date.n
         countByKey.set(ownKey, record);
       }
 
-      const uses = bookmark.uses && typeof bookmark.uses === 'object' ? bookmark.uses : {};
       for (const [slot, count] of Object.entries(uses)) {
         if (slot === device || !Number.isInteger(count) || count <= 0) continue;
         const key = `${bookmark.id}:${slot}`;

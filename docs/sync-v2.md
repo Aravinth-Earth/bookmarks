@@ -195,6 +195,15 @@ before rows existed asks for the phrase once.
 The page opens one WebSocket per place and skips the visible-page poll while it is open. If the
 socket cannot be made, the poll remains the fallback.
 
+### Protocol and retirement
+
+`GET /status` and the operator `admin-stats` answer `protocol` (`v1`/`v2`), `blob` and
+`blobRetiredAt`; no content. A v2 request marks the current session and the account as v2. The v1
+blob is deleted only when every live session reports v2 and the row table is not empty, so a place
+that is still on v1 keeps the copy it knows how to read. Ending the old place in the Places sheet
+is what lets the last report retire it. A later v1 `PUT /vault` recreates the blob; the next
+all-v2 report retires it again.
+
 ## Retention
 
 A tombstone is a `bookmark` row with `deletedAt`. Clients hide the bookmark immediately and keep
@@ -215,17 +224,16 @@ becomes the concern.
 
 ## Migration
 
-A v1 client reads its sealed document, splits it into rows, and sends them once. The mapping is:
+A v1 client reads its sealed document, splits it into rows, and sends them once. The first v2
+place reads the account's v1 blob, opens it with the phrase, merges it into the local document and
+converts that; the old `clickCount` becomes one `legacy` count cell, while every `uses` slot keeps
+its own cell. Two places converting the same blob therefore produce the same legacy cell instead
+of counting the aggregate twice.
 
-- one `bookmark` row per bookmark (without `uses`, `clickCount`, icons or activity);
-- one `count` row per `uses` slot;
-- the old `clickCount` becomes one `count` row under the reserved `legacy` device;
-- one `device` row per device seen;
-- one `meta` row with the document's preferences.
-
-The conversion is idempotent: a second client finds the account already on v2 and hydrates from the
-manifest instead of converting again. The v1 blob stays readable until every place has reported
-v2, then it is retired.
+A fresh place with no local vault reads the manifest once; later refreshes use the change feed. The
+v1 blob stays readable until every live session reports v2, then it is retired. If a rollback
+recreates the blob with a v1 push, the next all-v2 report retires it again. See
+[the rehearsal](sync-v2-rehearsal.md) for the live run and the rollback.
 
 ## Efficiency
 

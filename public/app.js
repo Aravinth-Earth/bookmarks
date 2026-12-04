@@ -2001,6 +2001,9 @@ async function syncNow({ background = false } = {}) {
    is what makes a count changed on a phone appear on the laptop without a reload or a click; the
    focus and visibility handlers below make the same read the moment a person comes back. */
 const SYNC_POLL_MS = 10_000;
+/* A conversion interrupted after some rows were written must finish in the same mode next time,
+   or its v1 click count would be attributed a second time. */
+const ROW_MIGRATING_KEY = 'bookmarks-row-migrating';
 
 setInterval(() => {
   if (document.visibilityState !== 'visible') return;
@@ -2195,6 +2198,11 @@ async function clearDeviceAndRows() {
   } catch {
     /* A device with no IndexedDB holds no rows to clear. */
   }
+  try {
+    localStorage.removeItem(ROW_MIGRATING_KEY);
+  } catch {
+    /* Storage refused; the rows are gone, so the flag has nothing left to convert. */
+  }
   state.rowEngine = null;
   state.rowHydrated = false;
 }
@@ -2302,21 +2310,63 @@ async function reconcileRows() {
 
   const engine = ensureRowEngine();
   let absorbed = false;
+  let migrate = localStorage.getItem(ROW_MIGRATING_KEY) === '1';
 
   if (!state.rowHydrated) {
     /* Load the rows already on this device, but do not put them on screen yet: the local
        document may hold an edit this device made offline, and capture below turns that edit into
-       rows before the rebuilt document replaces the screen. A place with no local vault at all
-       has nothing to preserve, so it takes the one-time manifest instead. */
+       rows before the rebuilt document replaces the screen. */
     const hydrated = await engine.hydrate();
     state.rowHydrated = true;
-    if (!hydrated && holdsNothing()) {
-      await pullRowManifest();
-      absorbed = applyRowsToState(engine.document()) || absorbed;
+
+    if (!hydrated) {
+      let account = null;
+      try {
+        account = await sync.accountStatus();
+      } catch {
+        /* Offline or throttled: the sync below tells the same story; there is no v1 decision. */
+      }
+      const hasBlob = account?.protocol !== 'v2' && account?.blob === true;
+
+      if (hasBlob) {
+        /* The account still has the v1 copy. Merge it into the local document before splitting:
+           the first v2 place converts the shared copy, and a second place converting the same
+           blob produces the same rows rather than a second set of counts. */
+        const remote = await sync.pull();
+        if (remote) {
+          const opened = await openVault(state.key, remote, state.accountId, remote.version, {
+            allowLegacy: true
+          });
+          const { document: safe, dropped } = sanitizeDocument(opened);
+          if (dropped > 0) announce(droppedSentence(dropped));
+          const merged = mergeDocuments(state.document, safe, Date.now, {
+            device: deviceId()
+          }).document;
+          const withIcons = applyIcons(merged, deviceIcons());
+          state.document = fitActivity({
+            ...withIcons,
+            activity: normaliseActivity(activityFor(withIcons, localActivity), Date.now)
+          });
+          migrate = true;
+        } else if (holdsNothing()) {
+          await pullRowManifest();
+          absorbed = applyRowsToState(engine.document()) || absorbed;
+        }
+      } else if (holdsNothing()) {
+        /* A fresh place with no v1 copy takes the manifest once. A local vault with data keeps
+           its own document and is captured below. */
+        await pullRowManifest();
+        absorbed = applyRowsToState(engine.document()) || absorbed;
+      }
+
+      /* A local v1 document that is not empty is a conversion even without a blob: its click
+         count belongs to no device, so it becomes the legacy cell. */
+      if (!holdsNothing()) migrate = true;
     }
   }
 
-  await engine.capture(state.document);
+  if (migrate) localStorage.setItem(ROW_MIGRATING_KEY, '1');
+  await engine.capture(state.document, { migrate });
   const pending = await engine.pending();
 
   if (pending.length > 0) {
@@ -2342,6 +2392,7 @@ async function reconcileRows() {
   }
 
   if (applyRowsToState(engine.document())) absorbed = true;
+  if (migrate) localStorage.removeItem(ROW_MIGRATING_KEY);
   if (absorbed) await saveNow({ push: false });
   return absorbed;
 }

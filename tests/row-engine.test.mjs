@@ -269,6 +269,72 @@ test('an openCount from an older document becomes a legacy cell, not this device
   assert.equal(engine.document().bookmarks[0].uses.legacy, 4);
 });
 
+test('migration puts clickCount in a legacy cell and keeps every device slot', async () => {
+  const a = engineFor('devA');
+  const b = engineFor('devB');
+  const migrating = document();
+  migrating.bookmarks[0].clickCount = 2;
+  migrating.bookmarks[0].uses = { devA: 3, devB: 4 };
+
+  const rows = await a.engine.capture(migrating, { migrate: true });
+  const payloads = await Promise.all(
+    rows.filter((row) => row.kind === ROW_KINDS.count).map((row) => payloadOf(row))
+  );
+  assert.deepEqual(
+    payloads.map((payload) => [payload.device, payload.n]).sort(),
+    [['devA', 3], ['devB', 4], ['legacy', 2]]
+  );
+
+  const rebuilt = a.engine.document();
+  assert.equal(rebuilt.bookmarks[0].uses.devA, 3);
+  assert.equal(rebuilt.bookmarks[0].uses.devB, 4);
+  assert.equal(rebuilt.bookmarks[0].uses.legacy, 2);
+  assert.equal(rebuilt.bookmarks[0].clickCount, 0);
+  assert.equal(3 + 4 + 2, 9, 'the v1 total is preserved');
+
+  /* A second device converting the same blob writes the same legacy cell, not a second one. */
+  const otherRows = await b.engine.capture(migrating, { migrate: true });
+  await a.engine.applyServer(otherRows);
+  const after = a.engine.document();
+  assert.equal(after.bookmarks[0].uses.devA, 3);
+  assert.equal(after.bookmarks[0].uses.devB, 4);
+  assert.equal(after.bookmarks[0].uses.legacy, 2);
+});
+
+test('a 200-bookmark v1 document migrates every bookmark and its count', async () => {
+  const { engine } = engineFor();
+  const large = document({
+    bookmarks: Array.from({ length: 200 }, (_, index) =>
+      bookmark({
+        id: `bm-${index}`,
+        url: `https://example.com/${index}`,
+        name: `Example ${index}`,
+        clickCount: 0,
+        uses: { devA: 1 }
+      })
+    )
+  });
+
+  const rows = await engine.capture(large, { migrate: true });
+  const rebuilt = engine.document();
+
+  assert.equal(rebuilt.bookmarks.length, 200);
+  assert.equal(
+    rebuilt.bookmarks.reduce((total, entry) => total + (entry.uses.devA ?? 0), 0),
+    200
+  );
+  assert.equal(
+    rows.filter((row) => row.kind === ROW_KINDS.bookmark).length,
+    200,
+    'one bookmark row each'
+  );
+  assert.equal(
+    rows.filter((row) => row.kind === ROW_KINDS.count).length,
+    200,
+    'one device cell each'
+  );
+});
+
 test('hydrate rebuilds what capture wrote and keeps the sequence', async () => {
   const store = createRowStore(memoryRowAdapter());
   const first = createRowEngine({ vault: store, vaultKey, hmacKey, device: 'devA', now: () => T1 });
