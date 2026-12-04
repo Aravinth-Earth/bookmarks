@@ -1882,7 +1882,8 @@ test('each sign-in is one place, and this one is marked', async () => {
       'expiresAt',
       'id',
       'lastSeenAt',
-      'os'
+      'os',
+      'protocol'
     ]);
     assert.match(session.id, /^[A-Za-z0-9_-]{11}$/, 'a public id, not a token or a hash');
   }
@@ -1989,6 +1990,8 @@ test('admin stats carry dates, sizes and counts, and no secret or blob', async (
   const { status, body } = await read(await harness.vault.fetch(request('/admin-stats', { method: 'GET' })));
   assert.equal(status, 200);
   assert.deepEqual(Object.keys(body).sort(), [
+    'blob',
+    'blobRetiredAt',
     'capChars',
     'createdAt',
     'ctChars',
@@ -1998,6 +2001,7 @@ test('admin stats carry dates, sizes and counts, and no secret or blob', async (
     'paidUntil',
     'pausedAt',
     'plan',
+    'protocol',
     'sessions',
     'storedChars',
     'units',
@@ -2074,7 +2078,14 @@ test('the operator can disable a vault, every account route refuses, and enable 
 
   const live = await read(await harness.vault.fetch(request('/status', { method: 'GET' })));
   assert.equal(live.status, 200);
-  assert.deepEqual(live.body, { exists: true, disabled: true, disabledAt: stats.body.disabled.at });
+  assert.deepEqual(live.body, {
+    exists: true,
+    disabled: true,
+    disabledAt: stats.body.disabled.at,
+    protocol: 'v1',
+    blob: false,
+    blobRetiredAt: null
+  });
 
   /* Every account-facing route answers the same 403, including a session that was valid a
      moment ago, and creation cannot re-claim the account. */
@@ -2094,7 +2105,14 @@ test('the operator can disable a vault, every account route refuses, and enable 
   assert.equal(enabled.status, 200);
 
   const back = await read(await harness.vault.fetch(request('/status', { method: 'GET' })));
-  assert.deepEqual(back.body, { exists: true, disabled: false, disabledAt: null });
+  assert.deepEqual(back.body, {
+    exists: true,
+    disabled: false,
+    disabledAt: null,
+    protocol: 'v1',
+    blob: false,
+    blobRetiredAt: null
+  });
 
   const again = await loginAs(harness, 'desktop');
   assert.equal(again.status, 200, 'the account works again');

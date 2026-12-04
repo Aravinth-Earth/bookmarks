@@ -99,19 +99,34 @@ export function memoryRowAdapter() {
 export function indexedDbRowAdapter() {
   let opening = null;
 
+  function createStores(database) {
+    for (const name of [ROW_STORE, PENDING_STORE, META_STORE]) {
+      if (!database.objectStoreNames.contains(name)) {
+        database.createObjectStore(name, { keyPath: 'key' });
+      }
+    }
+  }
+
   function open() {
     if (opening) return opening;
     opening = new Promise((resolve, reject) => {
       const request = indexedDB.open(ROW_DB, ROW_DB_VERSION);
-      request.onupgradeneeded = () => {
+      request.onupgradeneeded = () => createStores(request.result);
+      request.onsuccess = () => {
         const database = request.result;
-        for (const name of [ROW_STORE, PENDING_STORE, META_STORE]) {
-          if (!database.objectStoreNames.contains(name)) {
-            database.createObjectStore(name, { keyPath: 'key' });
-          }
+        /* A database created by an older build, or by a probe that asked for it without naming
+           a store, is at the same version but missing one. Open one version higher and add it. */
+        if ([ROW_STORE, PENDING_STORE, META_STORE].every((name) => database.objectStoreNames.contains(name))) {
+          resolve(database);
+          return;
         }
+        const nextVersion = database.version + 1;
+        database.close();
+        const upgrade = indexedDB.open(ROW_DB, nextVersion);
+        upgrade.onupgradeneeded = () => createStores(upgrade.result);
+        upgrade.onsuccess = () => resolve(upgrade.result);
+        upgrade.onerror = () => reject(upgrade.error);
       };
-      request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
       request.onblocked = () => reject(new Error('bookmarks: the row store is blocked by another tab'));
     });

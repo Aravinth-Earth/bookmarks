@@ -379,6 +379,76 @@ test('the feed and the manifest need a session too', async () => {
   }
 });
 
+test('the first v2 session keeps the v1 blob until every live place reports v2', async () => {
+  const harnessed = harness();
+  harnessed.storage.raw.set('vault', {
+    version: 1,
+    iv: 'i'.repeat(16),
+    ct: 'c'.repeat(50),
+    updatedAt: 1
+  });
+  const first = await login(harnessed);
+  const second = await login(harnessed);
+
+  await sync(harnessed, first, { since: 0, rows: [row(keyA)] });
+  assert.equal(harnessed.storage.raw.has('vault'), true, 'a v1 place is still signed in');
+  assert.equal(harnessed.storage.raw.get('account').protocol, 'v2');
+
+  const page = await read(
+    await harnessed.vault.fetch(
+      request('/changes?since=0', { method: 'GET', headers: auth(second) })
+    )
+  );
+  assert.equal(page.status, 200);
+  assert.equal(harnessed.storage.raw.has('vault'), false, 'the last live place is on v2');
+  assert.ok(Number.isInteger(harnessed.storage.raw.get('account').blobRetiredAt));
+
+  const oldRead = await read(
+    await harnessed.vault.fetch(request('/vault', { method: 'GET', headers: auth(first) }))
+  );
+  assert.equal(oldRead.status, 404, 'the retired blob is not served');
+
+  const status = await read(await harnessed.vault.fetch(request('/status', { method: 'GET' })));
+  assert.equal(status.body.protocol, 'v2');
+  assert.equal(status.body.blob, false);
+
+  /* A rollback writes the blob again. Once every live place is v2 again, it retires again. */
+  harnessed.storage.raw.set('vault', {
+    version: 2,
+    iv: 'i'.repeat(16),
+    ct: 'd'.repeat(50),
+    updatedAt: 2
+  });
+  await read(
+    await harnessed.vault.fetch(
+      request('/changes?since=0', { method: 'GET', headers: auth(first) })
+    )
+  );
+  assert.equal(harnessed.storage.raw.has('vault'), false);
+});
+
+test('a v2 report without rows does not retire the blob', async () => {
+  const harnessed = harness();
+  harnessed.storage.raw.set('vault', {
+    version: 1,
+    iv: 'i'.repeat(16),
+    ct: 'c'.repeat(50),
+    updatedAt: 1
+  });
+  const token = await login(harnessed);
+
+  const page = await read(
+    await harnessed.vault.fetch(
+      request('/changes?since=0', { method: 'GET', headers: auth(token) })
+    )
+  );
+  assert.equal(page.status, 200);
+  assert.equal(harnessed.storage.raw.has('vault'), true, 'there is nothing to roll back to yet');
+
+  await sync(harnessed, token, { since: 0, rows: [row(keyA)] });
+  assert.equal(harnessed.storage.raw.has('vault'), false);
+});
+
 test('deleting the account removes its rows with the rest of the storage', async () => {
   const harnessed = harness();
   const token = await login(harnessed);

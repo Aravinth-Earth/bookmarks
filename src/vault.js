@@ -1309,6 +1309,9 @@ export class Vault {
         os: OS_NAMES.has(session.os) ? session.os : '',
         browser: BROWSER_NAMES.has(session.browser) ? session.browser : '',
         country: /^[A-Z]{2}$/.test(String(session.country ?? '')) ? session.country : '',
+        /* A place created before this build has no protocol; a place that has used v2 says so.
+           It is metadata, and it is what tells the owner which place still needs the upgrade. */
+        protocol: session.protocol === 'v2' ? 'v2' : 'v1',
         createdAt: session.createdAt ?? 0,
         lastSeenAt: session.lastSeenAt ?? session.createdAt ?? 0,
         expiresAt: session.expiresAt ?? 0,
@@ -1428,6 +1431,9 @@ export class Vault {
 
     if (result.applied.length > 0) this.notify(result.head);
 
+    /* This session speaks v2. The report retires the v1 blob only when every live place does. */
+    await this.markV2(auth);
+
     return json({
       seq: result.head,
       rows: ordered,
@@ -1452,6 +1458,7 @@ export class Vault {
       if (gone) return this.deletedRefusal(gone);
       return json({ error: 'no_account' }, 404);
     }
+    await this.markV2(auth);
 
     const url = new URL(request.url);
     const since = readInt(url.searchParams.get('since'), 0, 0);
@@ -1481,6 +1488,7 @@ export class Vault {
       if (gone) return this.deletedRefusal(gone);
       return json({ error: 'no_account' }, 404);
     }
+    await this.markV2(auth);
 
     const url = new URL(request.url);
     const cursor = url.searchParams.get('cursor') ?? '';
@@ -1819,11 +1827,66 @@ export class Vault {
       return json({ exists: false, disabled: false }, 404);
     }
     const disabled = await this.storage.get(ADMIN_DISABLED_KEY);
+    const vault = await this.storage.get('vault');
     return json({
       exists: true,
       disabled: Boolean(disabled),
-      disabledAt: disabled?.at ?? null
+      disabledAt: disabled?.at ?? null,
+      /* Metadata only: which sync protocol the account uses, and whether a v1 blob is still
+         readable. Neither names a bookmark. */
+      protocol: account.protocol === 'v2' ? 'v2' : 'v1',
+      blob: Boolean(vault),
+      blobRetiredAt: account.blobRetiredAt ?? null
     });
+  }
+
+  /**
+   * Record that this session speaks v2, and retire the v1 blob once no live place needs it.
+   *
+   * The account protocol is metadata; the blob is the rollback copy. It is deleted only after
+   * every live session has reported v2 and the row table is not empty, so a v1 place that is
+   * still signed in keeps the copy it knows how to read.
+   */
+  async markV2(auth) {
+    const key = `session:${auth}`;
+    const session = await this.storage.get(key);
+    if (session && session.protocol !== 'v2') {
+      await this.storage.put(key, { ...session, protocol: 'v2' });
+    }
+    const account = await this.storage.get('account');
+    if (account && account.protocol !== 'v2') {
+      await this.storage.put('account', { ...account, protocol: 'v2' });
+    }
+    await this.retireBlobIfReady();
+  }
+
+  async retireBlobIfReady() {
+    const account = await this.storage.get('account');
+    if (!account) return;
+    if (!(await this.storage.get('vault'))) return;
+
+    let rowCount = 0;
+    try {
+      rowCount = Number(
+        this.storage.sql.exec('SELECT COUNT(*) AS total FROM rows').toArray()[0]?.total ?? 0
+      );
+    } catch {
+      return;
+    }
+    if (rowCount === 0) return;
+
+    const now = this.now();
+    const live = [...(await this.storage.list({ prefix: 'session:' }))].filter(
+      ([, session]) => (session.expiresAt ?? 0) > now
+    );
+    if (live.length === 0) return;
+    if (!live.every(([, session]) => session.protocol === 'v2')) return;
+
+    await this.storage.delete('vault');
+    for (const [key] of await this.storage.list({ prefix: 'history:' })) {
+      await this.storage.delete(key);
+    }
+    await this.storage.put('account', { ...account, protocol: 'v2', blobRetiredAt: now });
   }
 
   /**
@@ -1995,6 +2058,9 @@ export class Vault {
       updatedAt: vault.updatedAt ?? null,
       capChars: this.capChars(account),
       sessions,
+      protocol: account.protocol === 'v2' ? 'v2' : 'v1',
+      blob: (vault.version ?? 0) > 0,
+      blobRetiredAt: account.blobRetiredAt ?? null,
       disabled: (await this.storage.get(ADMIN_DISABLED_KEY)) ?? null,
       pausedAt: (await this.storage.get(SYNC_PAUSED_KEY))?.at ?? null
     });
