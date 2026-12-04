@@ -203,7 +203,7 @@ test('a row cannot be moved to another key, kind or revision', async () => {
     /not sealed under this key/
   );
 
-  const flipped = row.ct.slice(0, -1) + (row.ct.endsWith('A') ? 'B' : 'A');
+  const flipped = (row.ct[0] === 'A' ? 'B' : 'A') + row.ct.slice(1);
   await assert.rejects(
     () => openRow({ vaultKey, hmacKey, row: { ...row, ct: flipped } }),
     /not sealed under this key/
