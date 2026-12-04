@@ -1112,6 +1112,22 @@ try {
 }
 
 
+/* 6b. The local mode is a way to start one process, not a deploy setting. A server that admits
+   an account without a code has to be one this machine started; publishing it would open signup
+   on the hosted service. The script is the only place the flag is allowed to live. */
+try {
+  const config = readFileSync(join(root, 'wrangler.toml'), 'utf8');
+  if (/^\s*LOCAL\s*=/m.test(config)) {
+    problems.push('local mode: wrangler.toml must not declare LOCAL; `npm run local` passes it for one process');
+  }
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  if (!String(pkg.scripts?.local ?? '').includes('LOCAL:true')) {
+    problems.push('local mode: package.json has no "local" script passing LOCAL:true');
+  }
+} catch (error) {
+  problems.push(`local mode: ${error.message}`);
+}
+
 if (problems.length) {
   console.error('check failed:');
   for (const problem of problems) console.error(`  - ${problem}`);

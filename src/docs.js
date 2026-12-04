@@ -335,6 +335,72 @@ export const DOCS_PAGES = [
     ]
   },
   {
+    slug: 'local',
+    title: 'Run it on this machine',
+    lede: 'Every browser profile on one computer can share one vault, with the app and its sync server both running on that computer. Nothing is sent anywhere.',
+    sections: [
+      {
+        heading: 'What you are running',
+        body: [
+          'The app is a page and a Worker. Self-hosting puts both on your machine: open <code>http://127.0.0.1:8787/</code> and the page, the API and the sealed copy all live there. Your phrase still derives the key in the browser; the local server holds a sealed blob it cannot read.',
+          'It is a second, separate home for a vault. The copy at <a href="https://bookmarks.332321.xyz/">bookmarks.332321.xyz</a> is not involved, and nothing syncs between the two.'
+        ]
+      },
+      {
+        heading: 'Start it',
+        body: [
+          'Node 20 or newer, then:',
+          '<pre><code>git clone https://github.com/Aravinth-Earth/bookmarks.git\ncd bookmarks\nnpm ci\nnpm run local</code></pre>',
+          'The last command prints <code>http://127.0.0.1:8787/</code>. The server runs the project’s guard and test suite before it answers, so the first start takes about a minute. Open <strong>127.0.0.1</strong>, not <code>localhost</code>: they are different origins, and the local extension is built for the first.',
+          'The server keeps its state in <code>.wrangler/local-state</code>. That folder is the server’s only store — back it up like any other file you would miss.'
+        ]
+      },
+      {
+        heading: 'The first vault',
+        body: [
+          'Open the URL and choose <strong>Create a vault</strong>. On a server started with <code>npm run local</code>, sync is already on and no invite code is asked: the server is yours and it is on your disk.',
+          'The phrase is shown once and is not stored anywhere. Write it down before the last step.'
+        ]
+      },
+      {
+        heading: 'A second browser profile',
+        body: [
+          'Install nothing. Open <code>http://127.0.0.1:8787/</code> in the other profile, choose <strong>I have a phrase</strong>, and enter the same words. The app asks the local server whether that account exists and offers to load its copy.',
+          'That is the whole of it. Every profile keeps its own copy on the device and reconciles through the local server; counts merge per device, exactly as they do with two devices on the hosted service.'
+        ]
+      },
+      {
+        heading: 'Bring an existing vault over',
+        body: [
+          'A vault created at <a href="https://bookmarks.332321.xyz/">bookmarks.332321.xyz</a> cannot be opened at <code>127.0.0.1</code>: browser storage belongs to one origin. Move it with a file:',
+          '<ol>' +
+            '<li>On the hosted app: <strong>Settings → Advanced → Sealed backup</strong>. The download is encrypted with your phrase.</li>' +
+            '<li>On the local app: <strong>Restore a sealed backup</strong>, then enter the same phrase.</li>' +
+            '<li>Sync is already on in the restored copy, so the local server receives it on the next reconcile.</li>' +
+            '</ol>',
+          'A plain JSON export also works — create a vault locally, then <strong>Settings → Import</strong> — but that file is readable by anyone who opens it. The sealed backup is the one to use.'
+        ]
+      },
+      {
+        heading: 'The extension, locally',
+        body: [
+          'The shipped extension bridges the hosted origin only. For a local server, build the development copy:',
+          '<pre><code>npm run extension:dev</code></pre>',
+          'That writes <code>dist/extension-dev</code> with one extra match, <code>http://127.0.0.1/*</code>. Load that folder unpacked (Developer mode → Load unpacked) and the toolbar opens the local vault. Remove the hosted copy from the same profile first: two unpacked copies are two extensions, and both would count visits.',
+          'It is the same collector as the hosted one: the list stays on the device, and nothing reaches the vault until you add a row.'
+        ]
+      },
+      {
+        heading: 'Keeping it honest',
+        body: [
+          'The server answers on loopback only. Binding it to <code>0.0.0.0</code> would put an HTTP server on your network, and the app’s cryptography needs a secure context — a bare LAN address is not one. For one machine, nothing else is needed.',
+          'Changing the port or the host makes a different origin, and a different vault. Pick one and keep it.',
+          'Stopping the server does not stop the app: every profile still opens its own copy, and sync catches up when the server is back.'
+        ]
+      }
+    ]
+  },
+  {
     slug: 'faq',
     title: 'Questions',
     lede: 'The short answers.',
@@ -398,6 +464,7 @@ const slugOf = (text) =>
 export const DOC_GROUPS = Object.freeze([
   { title: 'Start here', slugs: ['overview', 'start'] },
   { title: 'Using the vault', slugs: ['sync', 'faq'] },
+  { title: 'On your own machine', slugs: ['local'] },
   { title: 'The optional extension', slugs: ['collected', 'rules', 'releases'] }
 ]);
 
