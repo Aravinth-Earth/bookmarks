@@ -95,6 +95,36 @@ somewhere new.
 The host needs one proxied DNS record in the Cloudflare zone (an AAAA to `100::`, or a CNAME to
 the apex); the Worker route does the rest.
 
+### Running your own copy
+
+This checkout is one deployment's source, so a fork has to rename a few things before it answers:
+
+| Where | What to change |
+|---|---|
+| `wrangler.toml` | `name`, both `[[routes]]` patterns, `zone_name` |
+| `src/index.js` | `APP_HOST`; the `Contact` and `Canonical` lines of `security.txt` |
+| `src/about.js`, `src/docs.js`, `src/legal.js` | the `bookmarks.332321.xyz` links and canonicals |
+| `admin/wrangler.toml` | `name`, the admin `[[routes]]` pattern, `zone_name` |
+| `src/docs.js` | `EXTENSION_REPO`, if the extension releases live in your repository |
+
+`workers_dev` and `preview_urls` are off, and the app answers only on `APP_HOST`: a bare
+`*.workers.dev` host returns `421`. Set the routes before the first deploy rather than after.
+
+Secrets are set on the deployment, never in the repository:
+
+```sh
+npx wrangler secret put ADMIN_SECRET      # at least 32 bytes
+npx wrangler secret put MAX_ACCOUNTS      # how many accounts may exist
+npx wrangler secret put USAGE_SECRET      # optional; without it /api/usage answers 204
+```
+
+The operator view needs its own three (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`,
+`SESSION_SECRET`, plus the optional `VAULT_ADMIN_SECRET`); `admin/README.md` has the runbook.
+
+Workers Builds connects both Workers to the same repository: `bookmarks` with root `/`, and
+`bookmarks-admin` with root `admin`. Each runs `npx wrangler deploy`, and the app's `[build]`
+command runs the guard and the suite before anything is uploaded.
+
 ## Development
 
 ```sh

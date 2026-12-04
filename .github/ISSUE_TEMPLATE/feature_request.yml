@@ -1,0 +1,33 @@
+name: Feature request
+description: A change to how the vault, the guide or the extension behaves.
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What is hard or impossible today, and for whom.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you have in mind
+      description: A behaviour, not an implementation. Screens or examples help.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+    validations:
+      required: false
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Fit with the project
+      options:
+        - label: It does not need third-party code, a CDN, analytics or a tracker.
+        - label: It does not require the server to read the vault.
+        - label: It does not make the extension send anything over the network.
