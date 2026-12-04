@@ -1576,6 +1576,54 @@ body.modal-open {
     gap: var(--space-2, 0.5rem);
 }
 
+/* The words typed back on the check step. Monospace, like the phrase they repeat, and no
+   browser help with spelling or capitals — this is a key, not prose. */
+.phrase-input {
+    width: 100%;
+    min-height: 6.5rem;
+    margin: 0;
+    padding: var(--space-4, 1rem);
+    background: var(--bg-inset, #0d1117);
+    border: 1px solid var(--border-strong, #30363d);
+    border-radius: var(--radius-lg, 8px);
+    color: var(--text-primary, #c9d1d9);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 0.95rem;
+    line-height: 1.9;
+    resize: vertical;
+}
+
+.phrase-input:focus-visible {
+    outline: 2px solid var(--accent, #58a6ff);
+    outline-offset: 2px;
+}
+
+.modal-error {
+    margin: 0;
+    color: var(--danger, #f85149);
+    font-size: var(--font-size-sm, 0.8rem);
+}
+
+/* The last sheet has no phrase line to be a sibling of, so the consent gets its card directly. */
+.confirm-card {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-3, 0.75rem);
+    padding: var(--space-3, 0.75rem) var(--space-4, 1rem);
+    background: var(--bg-inset, #0d1117);
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 8px);
+    color: var(--text-primary, #c9d1d9);
+    font-size: var(--font-size-sm, 0.8rem);
+    line-height: 1.45;
+    cursor: pointer;
+}
+
+.confirm-card:has(:checked) {
+    border-color: color-mix(in srgb, var(--accent, #58a6ff) 45%, var(--border, #21262d));
+    background: color-mix(in srgb, var(--accent, #58a6ff) 8%, var(--bg-inset, #0d1117));
+}
+
 /* A count is a number, not a paragraph: the edit sheet gives it one number's width and puts the
    row's two switches beside each other instead of stacking two small native checkboxes. */
 .edit-count input[type='number'] {

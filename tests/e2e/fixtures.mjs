@@ -303,16 +303,13 @@ export async function createVault(page) {
   await expect(phraseLine).toBeVisible();
   const phrase = (await phraseLine.textContent()).trim();
 
-  await page.locator('#modal-root').getByRole('checkbox', { name: 'I have saved these twenty' }).check();
+  await page.locator('#modal-root').getByRole('button', { name: 'Next' }).click();
+  await page.locator('#modal-root textarea').fill(phrase);
+  await page.locator('#modal-root').getByRole('button', { name: 'Proceed' }).click();
+  await page.locator('#modal-root').getByRole('checkbox', { name: /I have saved these twenty words/ }).check();
   await page.locator('#modal-root').getByRole('button', { name: /create vault/i }).click();
 
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
-  /* Creation offers a sealed backup once; every flow that creates a vault skips it here, and the backup
-     tests open the file from Settings instead. */
-  const backup = page.getByRole('dialog', { name: 'Save a backup of this vault?' });
-  if (await backup.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true).catch(() => false)) {
-    await backup.getByRole('button', { name: 'Not now' }).click();
-  }
   return phrase;
 }
 

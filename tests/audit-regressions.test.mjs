@@ -39,11 +39,13 @@ test('the toolbar lock asks before it forgets the key', () => {
   assert.match(APP, /function requestLock[\s\S]*?lockVault\(\)/, 'the answer is what locks');
 });
 
-test('a new vault can be remembered from the dialog that creates it', () => {
+test('the create sheet shows the phrase and nothing else', () => {
   const create = body(APP, 'openCreateModal');
-  assert.match(create, /Stay unlocked on this device/, 'the choice is on screen');
-  assert.match(create, /createNewVault\(phrase, rememberNew\.checked\)/, 'and it is passed to the creation');
-  assert.doesNotMatch(create, /createNewVault\(phrase, rememberInput\.checked\)/, 'not the lock screen\u2019s hidden box');
+  assert.match(create, /Copy phrase/, 'copy is on the sheet');
+  assert.match(create, /Generate another/, 'a new phrase can be made');
+  assert.match(create, /text: 'Next'/, 'and one way forward');
+  assert.doesNotMatch(create, /Stay unlocked on this device/, 'the remember choice lives on the unlock screen');
+  assert.doesNotMatch(create, /I have saved these twenty words/, 'saving is acknowledged on the last step');
 });
 
 test('the account id row reads as a value and says it copies', () => {
@@ -318,14 +320,23 @@ test('adopting the newer copy also adopts its collector preferences', () => {
   assert.match(adopt, /if \(settingsOpen\(\)\) repaintSettings\(\)/, 'an open pane shows the adopted values, not the lost tab\'s');
 });
 
-test('a new vault is offered a backup once, as a question', () => {
-  assert.match(APP, /void offerBackupAfterCreation\(\);/, 'creation offers the file');
-  const offer = body(APP, 'offerBackupAfterCreation');
-  assert.match(offer, /Save a backup of this vault\?/, 'it asks');
-  assert.match(offer, /Download backup/, 'the file is one answer');
-  assert.match(offer, /Not now/, 'skipping is the other');
-  assert.match(offer, /exportSealedBackup\(\)/, 'the download is the sealed file the restore path reads');
-  assert.match(offer, /No backup yet/, 'skipping keeps the way to make one visible');
+test('a new vault is shown, typed back, then confirmed before it is stored', () => {
+  const create = body(APP, 'openCreateModal');
+  assert.match(create, /showPhraseCheck\(prepared/, 'next moves to the check');
+  assert.doesNotMatch(create, /store\.save\(/, 'the show step writes nothing');
+
+  const check = body(APP, 'showPhraseCheck');
+  assert.match(check, /phraseOpensVault\(answer\.value, prepared\)/, 'the typed phrase opens the sealed copy');
+  assert.match(check, /showPhraseConfirm\(prepared\)/, 'a phrase that opens moves on');
+
+  const confirm = body(APP, 'showPhraseConfirm');
+  assert.match(confirm, /I have saved these twenty words/, 'the last sheet asks for consent');
+  assert.match(confirm, /commitNewVault\(prepared\)/, 'the vault is stored from the confirmation');
+});
+
+test('a new vault is not offered a backup before it holds anything', () => {
+  assert.doesNotMatch(APP, /offerBackupAfterCreation/, 'creation does not push a file');
+  assert.doesNotMatch(APP, /Save a backup of this vault\?/, 'no backup question on the create path');
 });
 
 test('the first run names Sync and the invite code, without a field', () => {
