@@ -89,7 +89,6 @@ test('a device that holds nothing explains itself, and a new vault lands on an e
   );
   await expect(page.locator('#remember')).not.toBeChecked();
   await expect(page.locator('#remember-hint')).toContainText(/stores this vault's key and a sign-in secret/i);
-  await expect(page.locator('.lock-note')).toContainText(/There is no recovery/i);
   await expect(page.locator('#lock-device-note')).toHaveText(
     'No vault on this device yet. Enter your 13 words to load a synced one, or create a new vault.'
   );
@@ -97,19 +96,29 @@ test('a device that holds nothing explains itself, and a new vault lands on an e
   await expect(page.locator('#unlock-button')).toBeVisible();
   await expect(page.locator('#restore-button')).toBeVisible();
 
-  /* Creating one: the phrase is shown once, and the vault is not made until it is acknowledged. */
+  /* Creating one: the phrase is shown, typed back, then acknowledged. */
   await page.locator('#new-vault-button').click();
   const modal = page.locator('#modal-root');
   await expect(modal.getByRole('dialog', { name: 'Your new vault' })).toBeVisible();
 
   const phrase = (await modal.locator('.phrase-line').textContent()).trim();
-  expect(phrase.split(' ')).toHaveLength(13);
+  expect(phrase.split(' ')).toHaveLength(20);
+
+  await modal.getByRole('button', { name: 'Next' }).click();
+  await expect(modal.getByRole('dialog', { name: 'Type the twenty words' })).toBeVisible();
+
+  const wrong = `${phrase.split(' ').slice(0, 19).join(' ')} wrong`;
+  await modal.locator('textarea').fill(wrong);
+  await modal.getByRole('button', { name: 'Proceed' }).click();
+  await expect(modal.locator('.modal-error')).toContainText(/not the phrase/i);
+
+  await modal.locator('textarea').fill(phrase);
+  await modal.getByRole('button', { name: 'Proceed' }).click();
+  await expect(modal.getByRole('dialog', { name: /will not be shown again/i })).toBeVisible();
 
   const create = modal.getByRole('button', { name: /create vault/i });
   await expect(create).toBeDisabled();
-  await expect(modal).toContainText(/I have saved these twenty words somewhere safe/i);
-
-  await modal.locator('input[type=checkbox]').check();
+  await modal.getByRole('checkbox').check();
   await expect(create).toBeEnabled();
   await create.click();
 

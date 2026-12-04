@@ -58,21 +58,10 @@
                 <div class="lock-actions">
                     <button id="welcome-create" class="button button-primary" type="button">Create a vault</button>
                     <button id="welcome-open" class="button button-quiet" type="button">I have a phrase</button>
-                    <button id="welcome-restore" class="button button-quiet" type="button">Restore a backup</button>
+                    <button id="welcome-restore" class="button button-quiet" type="button">Restore a sealed backup</button>
                 </div>
                 <p class="field-hint lock-guide"><a href="/docs/start">Read the guide</a> — what the vault keeps, and what it does not.</p>
             </div>
-
-            <p class="lock-note" id="lock-note">
-                <span class="lock-note-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" focusable="false">
-                        <path d="M12 3.8 2.9 20.2h18.2L12 3.8Z"/>
-                        <path d="M12 9.5v4.3M12 17.2v.1"/>
-                    </svg>
-                </span>
-                <span>There is no recovery. The phrase is the only key: lose it and the vault cannot be
-                opened by anyone, including whoever runs this server.</span>
-            </p>
 
             <form id="lock-form" class="lock-form" novalidate>
                 <div id="restore-pending" class="restore-pending" hidden>
@@ -82,13 +71,13 @@
                         </svg>
                     </span>
                     <div class="restore-pending-copy">
-                        <strong>Restore this backup</strong>
-                        <span><span id="restore-pending-name" class="restore-pending-file"></span> Enter the phrase that sealed it, then press Restore this backup.</span>
+                        <strong>Restore this sealed backup</strong>
+                        <span><span id="restore-pending-name" class="restore-pending-file"></span> Enter the phrase that sealed it, then press Restore.</span>
                     </div>
                     <div class="restore-pending-actions">
                         <button id="restore-pending-cancel" class="button button-quiet restore-pending-cancel" type="button">Cancel</button>
                         <button id="restore-pending-other" class="button button-quiet restore-pending-other" type="button">Choose another</button>
-                        <button id="restore-pending-go" class="button button-primary restore-pending-go" type="button">Restore this backup</button>
+                        <button id="restore-pending-go" class="button button-primary restore-pending-go" type="button">Restore this sealed backup</button>
                     </div>
                 </div>
                 <div class="field">
@@ -130,8 +119,12 @@
                 <div class="lock-actions">
                     <button id="unlock-button" class="button button-primary" type="submit">Unlock</button>
                     <button id="new-vault-button" class="button button-quiet" type="button">New vault</button>
-                    <button id="restore-button" class="button button-quiet" type="button">Restore a backup</button>
+                    <button id="restore-button" class="button button-quiet" type="button">Restore a sealed backup</button>
                 </div>
+
+                <p class="lock-forget" id="lock-forget" hidden>
+                    <button id="forget-vault" class="link-button" type="button">Delete this vault from this browser and start fresh</button>
+                </p>
             </form>
 
 

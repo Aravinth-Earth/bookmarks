@@ -55,7 +55,7 @@ import {
   usageDetail,
   usageTier
 } from './usage.js';
-import { CLIPBOARD_CLEAR_MS, clearPhraseField, overwriteClipboard } from './hygiene.js';
+import { clearPhraseField } from './hygiene.js';
 import { createLockSignal } from './lock-signal.js';
 import { SETTINGS_ROUTE, paneFromRoute, routeForPane, settingsRouteOpen } from './settings-route.js';
 import { documentForSeal } from './sealed-copy.js';
@@ -316,7 +316,8 @@ const settingsView = $('settings-view');
 const settingsBody = $('settings-body');
 const settingsBack = $('settings-back');
 const lockWelcome = $('lock-welcome');
-const lockNote = $('lock-note');
+const forgetRow = $('lock-forget');
+const forgetButton = $('forget-vault');
 const welcomeCreate = $('welcome-create');
 const welcomeOpen = $('welcome-open');
 const welcomeRestore = $('welcome-restore');
@@ -458,6 +459,19 @@ function messageFor(error) {
     return 'That phrase does not open this vault.';
   }
   return message;
+}
+
+/**
+ * The sentence for a file the restore path refused.
+ *
+ * A plain export and a sealed backup are both `.json`, so the picker cannot tell them apart. A file
+ * that arrives unsealed is told where the other road is, rather than only that it was not JSON.
+ */
+function restoreProblem(error) {
+  if (error?.code === 'INVALID_VAULT') {
+    return 'That file is not a sealed backup. Choose the .json file from Settings → Advanced → Sealed backup; a plain export is imported from Settings → Import.';
+  }
+  return messageFor(error);
 }
 
 function labelOf(bookmark) {
@@ -2110,6 +2124,14 @@ function showLockError(message) {
   lockError.hidden = !message;
 }
 
+/** Draw the phrase form over the first-run welcome: the door for "I have a phrase", and the
+    screen a chosen backup is restored from. */
+function openPhraseForm() {
+  lockWelcome.hidden = true;
+  lockForm.hidden = false;
+  phraseInput.focus();
+}
+
 /**
  * The lock screen for two different situations: a device that holds a vault and is locked, and a
  * device that holds nothing and is being asked for a phrase that belongs to a server copy. The
@@ -2126,9 +2148,9 @@ function showLock(message = '', { hasVault = null } = {}) {
      unlock form, and no offer to create a second one, which this browser cannot hold. */
   if (hasVault === false) {
     lockWelcome.hidden = false;
-    lockNote.hidden = true;
     lockForm.hidden = true;
     newVaultButton.hidden = true;
+    forgetRow.hidden = true;
     deviceNote.hidden = true;
     showLockError('');
     welcomeCreate.focus();
@@ -2136,14 +2158,15 @@ function showLock(message = '', { hasVault = null } = {}) {
   }
 
   lockWelcome.hidden = true;
-  lockNote.hidden = false;
   lockForm.hidden = false;
   if (hasVault === true) {
     newVaultButton.hidden = true;
+    forgetRow.hidden = false;
     deviceNote.textContent = 'This device holds a vault. Enter its phrase to open it.';
     deviceNote.hidden = false;
   } else {
     newVaultButton.hidden = false;
+    forgetRow.hidden = true;
     deviceNote.hidden = true;
   }
   showLockError(message);
@@ -2960,6 +2983,70 @@ function maybeAskUsage() {
   }, 1200);
 }
 
+/**
+ * Delete the vault this browser holds and start again.
+ *
+ * The way out for a phrase that is gone: the device keeps a sealed copy nobody can open, and the
+ * only thing the screen offers is "enter the phrase". Clearing here removes that copy, its history,
+ * the remembered key and this page's settings, then reloads into the welcome screen.
+ */
+function forgetDeviceVault() {
+  const sure = el('input', { type: 'checkbox' });
+  const remove = el('button', {
+    class: 'button button-danger',
+    type: 'button',
+    text: 'Delete and start fresh',
+    disabled: true
+  });
+  sure.addEventListener('change', () => {
+    remove.disabled = !sure.checked;
+  });
+
+  const modal = openModal({
+    title: 'Delete this vault from this browser?',
+    body: [
+      el('p', {
+        class: 'modal-note',
+        text: 'The sealed vault, its history, the remembered key and this browser\u2019s settings for the app are deleted. The phrase is not stored anywhere, so this cannot be undone here.'
+      }),
+      el('p', {
+        class: 'modal-note',
+        text: 'A copy on the server is not deleted by this. It stays until it is deleted with the phrase. Without the phrase, this browser cannot open the vault again.'
+      }),
+      el('label', { class: 'confirm-saved confirm-card' }, [
+        sure,
+        el('span', {
+          text: 'I understand this vault is deleted from this browser, and I cannot open it here again.'
+        })
+      ])
+    ],
+    actions: [
+      el('button', {
+        class: 'button button-quiet',
+        type: 'button',
+        text: 'Cancel',
+        onclick: () => modal.close()
+      }),
+      remove
+    ]
+  });
+
+  remove.addEventListener('click', async () => {
+    remove.disabled = true;
+    remove.textContent = 'Deleting…';
+    try {
+      await clearDevice({ vault: store });
+      /* Another tab still holds the key and would write the vault back to this device. */
+      lockSignal.broadcast();
+      location.reload();
+    } catch (error) {
+      remove.disabled = false;
+      remove.textContent = 'Delete and start fresh';
+      announce(`Could not delete the vault: ${messageFor(error)}`, { duration: 6000 });
+    }
+  });
+}
+
 function openCreateModal() {
   forgetPendingRestore();
   let phrase = generateStrongPhrase();
@@ -2978,28 +3065,10 @@ function openCreateModal() {
     type: 'button',
     text: 'Generate another'
   });
-  const saved = el('input', { type: 'checkbox' });
-  /* The lock screen's "stay unlocked" box is not on screen while a vault is being created, so a new vault could not
-     choose to be remembered at all. The choice belongs beside the phrase it is about. */
-  const rememberNew = el('input', { type: 'checkbox' });
-  const usageOff = el('input', { type: 'radio', name: 'usage-choice', value: 'off', checked: true });
-  const usageBasic = el('input', { type: 'radio', name: 'usage-choice', value: 'basic' });
-  const usageDetailInput = el('input', { type: 'radio', name: 'usage-choice', value: 'detail' });
-  const usageChoice = el('fieldset', { class: 'usage-choice' }, [
-    el('legend', { text: 'Usage data' }),
-    el('label', {}, [usageOff, el('span', { text: 'Keep private' })]),
-    el('label', {}, [usageBasic, el('span', { text: 'Share anonymous basics' })]),
-    el('label', {}, [usageDetailInput, el('span', { text: 'Share basics + exact bookmark count' })]),
-    el('p', {
-      class: 'hint',
-      text: 'Basics: app version, vault format, word count, bookmark range, sync state, platform class, country, last active day and a random install id. No URLs, phrase or account id.'
-    })
-  ]);
-  const createButton = el('button', {
+  const nextButton = el('button', {
     class: 'button button-primary',
     type: 'button',
-    text: 'Create vault',
-    disabled: true
+    text: 'Next'
   });
 
   text.textContent = phrase;
@@ -3047,38 +3116,15 @@ function openCreateModal() {
     }, 2400);
   }
 
-  /* The clipboard is the second place a phrase outlives its use. A copy is overwritten after a
-     short delay, and when the dialog closes, so a machine handed to someone else does not keep
-     the master secret on its clipboard. The write only happens while the clipboard still holds
-     the phrase: a person may have copied something else, and that is not ours to erase. */
-  let clipboardTimer = 0;
-  let copiedPhrase = '';
-
-  function scheduleClipboardClear(copied) {
-    copiedPhrase = copied;
-    clearTimeout(clipboardTimer);
-    clipboardTimer = setTimeout(clearCopiedPhrase, CLIPBOARD_CLEAR_MS);
-  }
-
-  function clearCopiedPhrase() {
-    clearTimeout(clipboardTimer);
-    if (!copiedPhrase) return;
-    const phraseToClear = copiedPhrase;
-    copiedPhrase = '';
-    overwriteClipboard({
-      phrase: phraseToClear,
-      read: () => navigator.clipboard.readText(),
-      write: (text) => navigator.clipboard.writeText(text)
-    }).catch(() => {});
-  }
-
+  /* The phrase is meant to be pasted into the next step, so the clipboard is left alone: clearing it
+     after the copy is what emptied the box the check step asks a person to paste into. What the page
+     keeps in memory is dropped when the sheet closes; the system clipboard belongs to the person. */
   copyButton.addEventListener('click', async () => {
     const copied = phrase;
 
     try {
       await navigator.clipboard.writeText(copied);
       feedback('Copied', true);
-      scheduleClipboardClear(copied);
       return;
     } catch {
       /* Fall through to the selection-based copy. */
@@ -3086,7 +3132,6 @@ function openCreateModal() {
 
     if (copyWithSelection()) {
       feedback('Copied', true);
-      scheduleClipboardClear(copied);
       return;
     }
 
@@ -3097,15 +3142,9 @@ function openCreateModal() {
   regenerateButton.addEventListener('click', () => {
     phrase = generateStrongPhrase();
     text.textContent = phrase;
-    saved.checked = false;
-    createButton.disabled = true;
     clearTimeout(feedbackTimer);
     copyButton.textContent = 'Copy phrase';
     copyButton.classList.remove('copied');
-  });
-
-  saved.addEventListener('change', () => {
-    createButton.disabled = !saved.checked;
   });
 
   const modal = openModal({
@@ -3113,7 +3152,7 @@ function openCreateModal() {
     body: [
       el('p', {
         class: 'modal-note',
-        text: 'These twenty words are the vault. They are shown once and are not stored anywhere. Copy them, or write them down, before continuing.'
+        text: 'These twenty words are the vault. This is the only time they are shown, and they are stored nowhere. Copy them, or write them down, before going on.'
       }),
       text,
       el('div', { class: 'phrase-actions' }, [copyButton, regenerateButton]),
@@ -3121,90 +3160,192 @@ function openCreateModal() {
       el('p', {
         class: 'modal-note',
         text: 'There is no recovery. Anyone with these words can read the vault; anyone without them, including this server, cannot.'
-      }),
-      el('label', { class: 'confirm-saved' }, [
-        saved,
-        el('span', { text: 'I have saved these twenty words somewhere safe.' })
-      ]),
-      el('label', { class: 'remember' }, [
-        rememberNew,
-        el('span', { text: 'Stay unlocked on this device' })
-      ]),
-      usageChoice
+      })
     ],
-    actions: [createButton],
-    onClose: clearCopiedPhrase
+    actions: [nextButton]
   });
 
-  createButton.addEventListener('click', async () => {
-    createButton.disabled = true;
-    createButton.textContent = 'Creating…';
+  nextButton.addEventListener('click', async () => {
+    nextButton.disabled = true;
+    nextButton.textContent = 'Preparing…';
     try {
-      await createNewVault(phrase, rememberNew.checked);
-      const chosen = usageChoice.querySelector('input[name="usage-choice"]:checked')?.value ?? 'off';
-      setUsageTier(chosen);
-      if (chosen !== 'off') {
-        void sendUsage({
-          event: 'create',
-          app: runningVersion || 'unknown',
-          kdf: state.kdf,
-          count: state.document?.bookmarks?.length ?? 0,
-          sync: syncEnabled(),
-          force: true
-        });
-      }
+      const prepared = await deriveNewVault(phrase);
       modal.close();
-      void offerBackupAfterCreation();
+      showPhraseCheck(prepared, () => openCreateModal());
     } catch (error) {
-      createButton.disabled = false;
-      createButton.textContent = 'Create vault';
+      nextButton.disabled = false;
+      nextButton.textContent = 'Next';
+      announce(`Could not prepare the vault: ${messageFor(error)}`, { duration: 6000 });
+    }
+  });
+}
+
+/**
+ * Step two: the words are typed back.
+ *
+ * The vault was derived and sealed on the step before but written nowhere. Typing the phrase
+ * derives it again and opens that sealed copy, so the check is the reader itself: if this opens,
+ * the words on the screen are the words that will open the vault later.
+ */
+function showPhraseCheck(prepared, onStartOver) {
+  const answer = el('textarea', {
+    class: 'phrase-input',
+    rows: '3',
+    autocomplete: 'off',
+    autocapitalize: 'none',
+    autocorrect: 'off',
+    spellcheck: false,
+    placeholder: 'Type the twenty words you were just shown'
+  });
+  const error = el('p', { class: 'modal-error', role: 'alert', hidden: true });
+  const proceed = el('button', { class: 'button button-primary', type: 'button', text: 'Proceed' });
+  const again = el('button', { class: 'button button-quiet', type: 'button', text: 'Start over' });
+
+  const modal = openModal({
+    title: 'Type the twenty words',
+    body: [
+      el('p', {
+        class: 'modal-note',
+        text: 'Type or paste the phrase you were just shown. This proves you have it, and it opens the vault you are about to keep.'
+      }),
+      answer,
+      error
+    ],
+    actions: [again, proceed]
+  });
+
+  answer.focus();
+
+  async function check() {
+    if (answer.value.trim() === '') {
+      error.hidden = false;
+      error.textContent = 'Type the twenty words first.';
+      answer.focus();
+      return;
+    }
+    proceed.disabled = true;
+    proceed.textContent = 'Checking…';
+    error.hidden = true;
+
+    const opens = await phraseOpensVault(answer.value, prepared);
+
+    proceed.disabled = false;
+    proceed.textContent = 'Proceed';
+    if (!opens) {
+      error.hidden = false;
+      error.textContent = 'That is not the phrase. Check the words, or start over to generate a new one.';
+      answer.select();
+      return;
+    }
+    modal.close();
+    showPhraseConfirm(prepared);
+  }
+
+  proceed.addEventListener('click', () => void check());
+  again.addEventListener('click', () => {
+    modal.close();
+    onStartOver();
+  });
+}
+
+/**
+ * Step three: the warning, then the vault.
+ *
+ * Nothing has been written yet. The box is the last gate: it records that the person knows the
+ * words will not be shown again, and only then is the sealed vault saved to the device.
+ */
+function showPhraseConfirm(prepared) {
+  const saved = el('input', { type: 'checkbox' });
+  const create = el('button', {
+    class: 'button button-primary',
+    type: 'button',
+    text: 'Create vault',
+    disabled: true
+  });
+  saved.addEventListener('change', () => {
+    create.disabled = !saved.checked;
+  });
+
+  const modal = openModal({
+    title: 'These words will not be shown again',
+    body: [
+      el('p', {
+        class: 'modal-note',
+        text: 'They are not stored on this device, on the server, or anywhere else. If you lose them, nothing can open this vault — not this browser, and not the person running the server.'
+      }),
+      el('label', { class: 'confirm-saved confirm-card' }, [
+        saved,
+        el('span', {
+          text: 'I have saved these twenty words somewhere safe, and I understand they cannot be recovered.'
+        })
+      ])
+    ],
+    actions: [create]
+  });
+
+  create.addEventListener('click', async () => {
+    create.disabled = true;
+    create.textContent = 'Creating…';
+    try {
+      await commitNewVault(prepared);
+      modal.close();
+    } catch (error) {
+      create.disabled = false;
+      create.textContent = 'Create vault';
       announce(`Could not create the vault: ${messageFor(error)}`, { duration: 6000 });
     }
   });
 }
 
 /**
- * A vault a moment old has no backup, and the checkbox only says the words were saved.
+ * Derive the vault and seal an empty document, without storing it.
  *
- * Offered once, right after creation, as a question rather than a gate: a person can start using the vault and make the
- * file later from Settings. The warning is in the question either way.
+ * Creation is three steps, and a vault is written only on the last one: a phrase the person
+ * cannot type back a moment later leaves nothing behind.
  */
-async function offerBackupAfterCreation() {
-  const save = await askModal({
-    title: 'Save a backup of this vault?',
-    body: [
-      el('p', {
-        class: 'modal-note',
-        text: 'A sealed backup is a copy you keep yourself. The twenty words open it, and without those words nothing can — not this server, not the person running it.'
-      }),
-      el('p', {
-        class: 'modal-note',
-        text: 'You can skip this and download one later from Settings → Advanced → Sealed backup.'
-      })
-    ],
-    confirmLabel: 'Download backup',
-    cancelLabel: 'Not now'
-  });
-  if (save) {
-    await exportSealedBackup();
-    return;
-  }
-  announce('No backup yet. Settings → Advanced → Sealed backup makes one whenever you want.', { duration: 6000 });
-}
-
-async function createNewVault(phrase, remember) {
+async function deriveNewVault(phrase) {
   /* A vault made now is worth the current floor. The count is recorded beside it, so a device (or a backup) that opens
      it later derives at the same one; nothing about the phrase's id depends on it. */
-  const { accountId, serverId, vaultKey, authKey, proofKey, proofKeyText, proofAlg, iterations, kdf } =
-    await deriveAccount(phrase, { kdf: 'argon2id' });
+  const derived = await deriveAccount(phrase, { kdf: 'argon2id' });
   const vaultDocument = createDocument();
-  const sealed = await sealVault(vaultKey, vaultDocument, accountId, 1);
-  sealed.iterations = iterations;
-  sealed.kdf = kdf;
+  const sealed = await sealVault(derived.vaultKey, vaultDocument, derived.accountId, 1);
+  sealed.iterations = derived.iterations;
+  sealed.kdf = derived.kdf;
+  return { ...derived, vaultDocument, sealed, version: 1 };
+}
+
+/** Does the phrase typed on the check step open the copy sealed a moment before? */
+async function phraseOpensVault(typed, prepared) {
+  try {
+    const derived = await deriveAccount(typed, { kdf: prepared.kdf });
+    if (derived.accountId !== prepared.accountId) return false;
+    await openVault(derived.vaultKey, prepared.sealed, prepared.accountId, 1, {
+      iterations: derived.iterations,
+      kdf: derived.kdf
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function commitNewVault(prepared) {
+  const {
+    accountId,
+    serverId,
+    vaultKey,
+    authKey,
+    proofKey,
+    proofKeyText,
+    proofAlg,
+    iterations,
+    kdf,
+    sealed,
+    vaultDocument
+  } = prepared;
 
   await store.save(accountId, sealed, 1, { iterations, kdf });
-  if (remember) await store.remember(accountId, vaultKey, authKey, { serverId, proofKey });
-  else await store.forget();
+  await store.forget();
 
   enter({
     accountId,
@@ -3221,6 +3362,7 @@ async function createNewVault(phrase, remember) {
     document: vaultDocument
   });
   announce('Vault created. Add a bookmark, or import a file from Settings.');
+  maybeAskUsage();
 }
 
 function pickFile(accept) {
@@ -3271,7 +3413,7 @@ async function handleRestore() {
     try {
       sealed = parseSealed(await file.text());
     } catch (error) {
-      showLockError(messageFor(error));
+      showLockError(restoreProblem(error));
       return;
     }
     pendingRestore = { sealed, name: file.name };
@@ -3294,7 +3436,6 @@ async function handleRestore() {
        drawn, and the only way to find it was pressing "I have 13 words" — a door that reads as a different choice. The
        backup is chosen, so the form is the next step. */
     lockWelcome.hidden = true;
-    lockNote.hidden = false;
     lockForm.hidden = false;
     newVaultButton.hidden = true;
     deviceNote.hidden = true;
@@ -7171,6 +7312,7 @@ function bindEvents() {
     lockForm.requestSubmit();
   });
   newVaultButton.addEventListener('click', openCreateModal);
+  forgetButton.addEventListener('click', forgetDeviceVault);
   restoreButton.addEventListener('click', handleRestore);
   restorePendingOther.addEventListener('click', () => {
     forgetPendingRestore();
@@ -7184,14 +7326,12 @@ function bindEvents() {
   });
 
   /* "I have 13 words" is the same form, shown when it is asked for: the welcome is a door, not a replacement. */
-  welcomeOpen.addEventListener('click', () => {
-    lockWelcome.hidden = true;
-    lockNote.hidden = false;
-    lockForm.hidden = false;
-    phraseInput.focus();
-  });
+  welcomeOpen.addEventListener('click', openPhraseForm);
   welcomeCreate.addEventListener('click', openCreateModal);
-  welcomeRestore.addEventListener('click', handleRestore);
+  welcomeRestore.addEventListener('click', () => {
+    openPhraseForm();
+    void handleRestore();
+  });
 
   /* The toolbar has carried a lock button with no handler bound to it: drawn, named, and inert. */
   lockButton.addEventListener('click', () => void requestLock());
