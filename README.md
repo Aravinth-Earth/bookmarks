@@ -52,6 +52,10 @@ the uninstall path. `extension/INSTALL.md` is the same thing written for the per
 invitation itself — one message, one code, and the first day's list — is operator material and lives outside
 this repository, in `local/`.
 
+Firefox uses the same folder: `npm run package:extension:firefox` writes a parcel whose manifest declares an
+event page, a Gecko id and the host permission Firefox asks for. `docs/firefox-extension.md` covers the build,
+the temporary install and that permission step.
+
 ## Layout
 
 ```

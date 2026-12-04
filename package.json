@@ -13,7 +13,8 @@
     "test:e2e": "playwright test",
     "test:e2e:install": "playwright install chromium",
     "extension:dev": "node scripts/dev-extension.mjs",
-    "package:extension": "node scripts/package-extension.mjs"
+    "package:extension": "node scripts/package-extension.mjs",
+    "package:extension:firefox": "node scripts/package-extension.mjs --browser firefox"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
