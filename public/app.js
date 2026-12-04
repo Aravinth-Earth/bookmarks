@@ -55,7 +55,7 @@ import {
   usageDetail,
   usageTier
 } from './usage.js';
-import { CLIPBOARD_CLEAR_MS, clearPhraseField } from './hygiene.js';
+import { clearPhraseField } from './hygiene.js';
 import { createLockSignal } from './lock-signal.js';
 import { SETTINGS_ROUTE, paneFromRoute, routeForPane, settingsRouteOpen } from './settings-route.js';
 import { documentForSeal } from './sealed-copy.js';
@@ -316,7 +316,8 @@ const settingsView = $('settings-view');
 const settingsBody = $('settings-body');
 const settingsBack = $('settings-back');
 const lockWelcome = $('lock-welcome');
-const lockNote = $('lock-note');
+const forgetRow = $('lock-forget');
+const forgetButton = $('forget-vault');
 const welcomeCreate = $('welcome-create');
 const welcomeOpen = $('welcome-open');
 const welcomeRestore = $('welcome-restore');
@@ -2126,9 +2127,9 @@ function showLock(message = '', { hasVault = null } = {}) {
      unlock form, and no offer to create a second one, which this browser cannot hold. */
   if (hasVault === false) {
     lockWelcome.hidden = false;
-    lockNote.hidden = true;
     lockForm.hidden = true;
     newVaultButton.hidden = true;
+    forgetRow.hidden = true;
     deviceNote.hidden = true;
     showLockError('');
     welcomeCreate.focus();
@@ -2136,14 +2137,15 @@ function showLock(message = '', { hasVault = null } = {}) {
   }
 
   lockWelcome.hidden = true;
-  lockNote.hidden = false;
   lockForm.hidden = false;
   if (hasVault === true) {
     newVaultButton.hidden = true;
+    forgetRow.hidden = false;
     deviceNote.textContent = 'This device holds a vault. Enter its phrase to open it.';
     deviceNote.hidden = false;
   } else {
     newVaultButton.hidden = false;
+    forgetRow.hidden = true;
     deviceNote.hidden = true;
   }
   showLockError(message);
@@ -2960,6 +2962,70 @@ function maybeAskUsage() {
   }, 1200);
 }
 
+/**
+ * Delete the vault this browser holds and start again.
+ *
+ * The way out for a phrase that is gone: the device keeps a sealed copy nobody can open, and the
+ * only thing the screen offers is "enter the phrase". Clearing here removes that copy, its history,
+ * the remembered key and this page's settings, then reloads into the welcome screen.
+ */
+function forgetDeviceVault() {
+  const sure = el('input', { type: 'checkbox' });
+  const remove = el('button', {
+    class: 'button button-danger',
+    type: 'button',
+    text: 'Delete and start fresh',
+    disabled: true
+  });
+  sure.addEventListener('change', () => {
+    remove.disabled = !sure.checked;
+  });
+
+  const modal = openModal({
+    title: 'Delete this vault from this browser?',
+    body: [
+      el('p', {
+        class: 'modal-note',
+        text: 'The sealed vault, its history, the remembered key and this browser\u2019s settings for the app are deleted. The phrase is not stored anywhere, so this cannot be undone here.'
+      }),
+      el('p', {
+        class: 'modal-note',
+        text: 'A copy on the server is not deleted by this. It stays until it is deleted with the phrase. Without the phrase, this browser cannot open the vault again.'
+      }),
+      el('label', { class: 'confirm-saved confirm-card' }, [
+        sure,
+        el('span', {
+          text: 'I understand this vault is deleted from this browser, and I cannot open it here again.'
+        })
+      ])
+    ],
+    actions: [
+      el('button', {
+        class: 'button button-quiet',
+        type: 'button',
+        text: 'Cancel',
+        onclick: () => modal.close()
+      }),
+      remove
+    ]
+  });
+
+  remove.addEventListener('click', async () => {
+    remove.disabled = true;
+    remove.textContent = 'Deleting…';
+    try {
+      await clearDevice({ vault: store });
+      /* Another tab still holds the key and would write the vault back to this device. */
+      lockSignal.broadcast();
+      location.reload();
+    } catch (error) {
+      remove.disabled = false;
+      remove.textContent = 'Delete and start fresh';
+      announce(`Could not delete the vault: ${messageFor(error)}`, { duration: 6000 });
+    }
+  });
+}
+
 function openCreateModal() {
   forgetPendingRestore();
   let phrase = generateStrongPhrase();
@@ -3029,36 +3095,15 @@ function openCreateModal() {
     }, 2400);
   }
 
-  /* The clipboard is the second place a phrase outlives its use. A copy is overwritten after a
-     short delay, and when the dialog closes, so a machine handed to someone else does not keep
-     the master secret on its clipboard. The write only happens while the clipboard still holds
-     the phrase: a person may have copied something else, and that is not ours to erase. */
-  let clipboardTimer = 0;
-  let copiedPhrase = '';
-
-  function scheduleClipboardClear(copied) {
-    copiedPhrase = copied;
-    clearTimeout(clipboardTimer);
-    clipboardTimer = setTimeout(clearCopiedPhrase, CLIPBOARD_CLEAR_MS);
-  }
-
-  function clearCopiedPhrase() {
-    clearTimeout(clipboardTimer);
-    if (!copiedPhrase) return;
-    copiedPhrase = '';
-    /* Overwrite without reading first. Reading the clipboard is a permission prompt, and a page that
-       has just shown a secret has no business asking to see what else is on it. The cost is that a
-       copy of something else, made while this sheet was open, is replaced too. */
-    navigator.clipboard?.writeText('').catch(() => {});
-  }
-
+  /* The phrase is meant to be pasted into the next step, so the clipboard is left alone: clearing it
+     after the copy is what emptied the box the check step asks a person to paste into. What the page
+     keeps in memory is dropped when the sheet closes; the system clipboard belongs to the person. */
   copyButton.addEventListener('click', async () => {
     const copied = phrase;
 
     try {
       await navigator.clipboard.writeText(copied);
       feedback('Copied', true);
-      scheduleClipboardClear(copied);
       return;
     } catch {
       /* Fall through to the selection-based copy. */
@@ -3066,7 +3111,6 @@ function openCreateModal() {
 
     if (copyWithSelection()) {
       feedback('Copied', true);
-      scheduleClipboardClear(copied);
       return;
     }
 
@@ -3097,8 +3141,7 @@ function openCreateModal() {
         text: 'There is no recovery. Anyone with these words can read the vault; anyone without them, including this server, cannot.'
       })
     ],
-    actions: [nextButton],
-    onClose: clearCopiedPhrase
+    actions: [nextButton]
   });
 
   nextButton.addEventListener('click', async () => {
@@ -3106,7 +3149,6 @@ function openCreateModal() {
     nextButton.textContent = 'Preparing…';
     try {
       const prepared = await deriveNewVault(phrase);
-      clearCopiedPhrase();
       modal.close();
       showPhraseCheck(prepared, () => openCreateModal());
     } catch (error) {
@@ -7250,6 +7292,7 @@ function bindEvents() {
     lockForm.requestSubmit();
   });
   newVaultButton.addEventListener('click', openCreateModal);
+  forgetButton.addEventListener('click', forgetDeviceVault);
   restoreButton.addEventListener('click', handleRestore);
   restorePendingOther.addEventListener('click', () => {
     forgetPendingRestore();

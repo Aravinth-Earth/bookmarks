@@ -89,7 +89,6 @@ test('a device that holds nothing explains itself, and a new vault lands on an e
   );
   await expect(page.locator('#remember')).not.toBeChecked();
   await expect(page.locator('#remember-hint')).toContainText(/stores this vault's key and a sign-in secret/i);
-  await expect(page.locator('.lock-note')).toContainText(/There is no recovery/i);
   await expect(page.locator('#lock-device-note')).toHaveText(
     'No vault on this device yet. Enter your 13 words to load a synced one, or create a new vault.'
   );

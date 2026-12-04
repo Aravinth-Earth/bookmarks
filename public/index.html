@@ -63,17 +63,6 @@
                 <p class="field-hint lock-guide"><a href="/docs/start">Read the guide</a> — what the vault keeps, and what it does not.</p>
             </div>
 
-            <p class="lock-note" id="lock-note">
-                <span class="lock-note-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" focusable="false">
-                        <path d="M12 3.8 2.9 20.2h18.2L12 3.8Z"/>
-                        <path d="M12 9.5v4.3M12 17.2v.1"/>
-                    </svg>
-                </span>
-                <span>There is no recovery. The phrase is the only key: lose it and the vault cannot be
-                opened by anyone, including whoever runs this server.</span>
-            </p>
-
             <form id="lock-form" class="lock-form" novalidate>
                 <div id="restore-pending" class="restore-pending" hidden>
                     <span class="restore-pending-icon" aria-hidden="true">
@@ -132,6 +121,10 @@
                     <button id="new-vault-button" class="button button-quiet" type="button">New vault</button>
                     <button id="restore-button" class="button button-quiet" type="button">Restore a backup</button>
                 </div>
+
+                <p class="lock-forget" id="lock-forget" hidden>
+                    <button id="forget-vault" class="link-button" type="button">Delete this vault from this browser and start fresh</button>
+                </p>
             </form>
 
 

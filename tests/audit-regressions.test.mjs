@@ -339,9 +339,18 @@ test('a new vault is not offered a backup before it holds anything', () => {
   assert.doesNotMatch(APP, /Save a backup of this vault\?/, 'no backup question on the create path');
 });
 
-test('the page never reads the clipboard', () => {
+test('the page never reads or empties the clipboard it asks people to paste from', () => {
   assert.doesNotMatch(APP, /clipboard\.readText/, 'reading is a permission prompt, not a check');
   assert.doesNotMatch(APP, /overwriteClipboard/, 'the read-then-write helper is not called');
+  assert.doesNotMatch(APP, /scheduleClipboardClear|clearCopiedPhrase/, 'the copy is left for the paste step');
+});
+
+test('a device whose phrase is lost can start fresh, behind a warning', () => {
+  const forget = body(APP, 'forgetDeviceVault');
+  assert.match(forget, /clearDevice\(\{ vault: store \}\)/, 'the vault and the device keys go together');
+  assert.match(forget, /I understand this vault is deleted/, 'the risk is acknowledged before the button works');
+  assert.match(APP, /forgetRow\.hidden = false/, 'the option is offered only when a vault is here');
+  assert.doesNotMatch(HTML, /lock-note/, 'the unlock screen no longer repeats the recovery warning');
 });
 
 test('a new vault is asked about usage after it lands', () => {

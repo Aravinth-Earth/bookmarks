@@ -308,14 +308,6 @@ body:has(#lock-view:not([hidden])) {
     box-shadow: 0 0 0 4px var(--accent-soft);
 }
 
-.lock-note {
-    margin: var(--space-4, 1rem) 0 0;
-    padding-top: var(--space-4, 1rem);
-    border-top: 1px solid var(--border, #21262d);
-    color: var(--text-muted, #8b949e);
-    font-size: var(--font-size-xs, 0.7rem);
-}
-
 /* A chosen backup is a state, not an error: the file, the phrase it needs, and a way to pick another
    sit above the field instead of in a red sentence. */
 .restore-pending {
@@ -3039,36 +3031,27 @@ body.modal-open {
     color: var(--text-primary, #c9d1d9);
 }
 
-/* The sentence that matters most sits above the field at normal contrast, not under the buttons in grey. */
-.lock-note {
-    display: flex;
-    align-items: flex-start;
-    gap: 0.6rem;
-    border: 1px solid color-mix(in srgb, var(--warning, #d29922) 45%, var(--border, #21262d));
-    background: color-mix(in srgb, var(--warning, #d29922) 8%, transparent);
-    color: var(--text-primary, #c9d1d9);
-    border-radius: var(--radius-lg, 8px);
-    padding: 0.7rem 0.8rem;
-    margin: 0 0 1rem;
-    font-size: var(--font-size-sm, 0.85rem);
-    line-height: 1.5;
+/* The way out when the phrase is gone: quiet, under the actions, and behind a warning sheet. */
+.lock-forget {
+    margin: 1rem 0 0;
+    text-align: center;
 }
 
-.lock-note-icon {
-    display: inline-flex;
-    flex: none;
-    margin-top: 0.1rem;
-    color: var(--warning, #d29922);
+.link-button {
+    padding: 0.35rem 0.2rem;
+    border: 0;
+    background: none;
+    color: var(--text-muted, #8b949e);
+    font: inherit;
+    font-size: var(--font-size-xs, 0.72rem);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+    cursor: pointer;
 }
 
-.lock-note-icon svg {
-    width: 1.1rem;
-    height: 1.1rem;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.8;
-    stroke-linecap: round;
-    stroke-linejoin: round;
+.link-button:hover,
+.link-button:focus-visible {
+    color: var(--danger, #f85149);
 }
 
 /* ---------------------------------------------------------------- control density (audit phase 2) */
