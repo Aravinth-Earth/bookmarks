@@ -1432,6 +1432,7 @@ export class Vault {
       seq: result.head,
       rows: ordered,
       applied: result.applied.length,
+      next: page.next,
       protocol: 'v2',
       ...(since > result.head ? { reset: true } : {})
     });

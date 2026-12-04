@@ -167,6 +167,11 @@ export function createVault(adapter, { now = () => Date.now() } = {}) {
     if (extras.proofKey !== undefined && extras.proofKey !== null) {
       record.proofKey = extras.proofKey;
     }
+    /* The v2 row-key HMAC. Absent on a record written before rows existed, and a v2 page that
+       finds it absent asks for the phrase once rather than deriving a second key here. */
+    if (extras.rowKey !== undefined && extras.rowKey !== null) {
+      record.rowKey = extras.rowKey;
+    }
     await adapter.put(REMEMBERED, record);
   }
 

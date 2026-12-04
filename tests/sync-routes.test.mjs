@@ -175,6 +175,7 @@ test('a push applies its row and the same round trip pulls it', async () => {
   assert.equal(answer.body.rows.length, 1);
   assert.equal(answer.body.rows[0].key, keyA);
   assert.equal(answer.body.rows[0].seq, 1);
+  assert.equal(answer.body.rows[0].v, 1);
   assert.equal(answer.body.protocol, 'v2');
 });
 

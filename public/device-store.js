@@ -21,6 +21,9 @@ export const THEME_KEY = 'site-theme';
    local settings, and a pause left behind made the next vault start paused without anyone asking. */
 export const PAUSE_KEY = 'bookmarks-paused-until';
 export const DEVICE_ID_KEY = 'bookmarks-device-id';
+/* The opt-in for the v2 record sync. `v1` is the default; a throwaway account sets this to `v2`
+   and reloads, and no production account is switched by a build. */
+export const SYNC_PROTOCOL_KEY = 'bookmarks-sync-protocol';
 export const COLLECTED_ICON_KEY = 'collected-icons';
 /* The account whose cloud copy this device deleted while keeping the local vault. Only this
    device may offer to re-create that id with a fresh code. */
@@ -37,7 +40,22 @@ export const ICON_CACHE_VERSION = 2;
  * profile copied before this version ran. They stay on the list so a leftover is removed with the
  * rest, and `forgetLegacyIconMaps` deletes both when a vault is opened.
  */
-export const DEVICE_KEYS = [ICON_TRIES_KEY, VIEW_KEY, SIZE_KEY, THEME_KEY, PAUSE_KEY, COLLECTED_ICON_KEY, DETACHED_KEY, ICON_CACHE_VERSION_KEY];
+export const DEVICE_KEYS = [ICON_TRIES_KEY, VIEW_KEY, SIZE_KEY, THEME_KEY, PAUSE_KEY, COLLECTED_ICON_KEY, DETACHED_KEY, ICON_CACHE_VERSION_KEY, SYNC_PROTOCOL_KEY];
+
+/**
+ * Which sync engine this profile asks for: `v1` (the one sealed blob) or `v2` (sealed rows).
+ *
+ * It is a device-local opt-in, not a vault setting: the row engine needs the phrase's row-key
+ * HMAC and an account that has been seeded, and the v1 path stays the default until the migration
+ * makes the switch for an account. A browser that cannot read storage gets v1.
+ */
+export function syncProtocol(storage = globalThis.localStorage) {
+  try {
+    return storage.getItem(SYNC_PROTOCOL_KEY) === 'v2' ? 'v2' : 'v1';
+  } catch {
+    return 'v1';
+  }
+}
 
 /**
  * This browser profile's own name, made once and kept.

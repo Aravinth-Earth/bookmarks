@@ -380,6 +380,9 @@ export async function deriveAuthSecret(input) {
  * `authSecret` is the base64url plaintext. It exists only because creating an account on the
  * server sends it once; nothing writes it to this device.
  *
+ * `rowKey` is the HMAC key behind the v2 row pseudonyms. It is a sibling HKDF output of the same
+ * master, non-extractable, and never sent.
+ *
  * `proofKey` and `proofKeyText` are the phrase's Ed25519 key pair: a non-extractable signing key
  * and its public half as text. A server that holds the text can check a proof and can never make
  * one, so an account created with it stores no credential worth stealing. They are additive
@@ -390,20 +393,25 @@ export async function deriveAuthSecret(input) {
  * the PBKDF2 salt, the vault's associated data and the local store's key, so it has to keep
  * deriving exactly what it always did.
  *
- * @returns {Promise<{accountId: string, vaultKey: CryptoKey, authKey: CryptoKey, authSecret: string, proofKey: CryptoKey, proofKeyText: string, serverId: string}>}
+ * @returns {Promise<{accountId: string, vaultKey: CryptoKey, authKey: CryptoKey, rowKey: CryptoKey, authSecret: string, proofKey: CryptoKey, proofKeyText: string, serverId: string}>}
  */
 export async function deriveAccount(input, { iterations = PBKDF2_ITERATIONS, kdf = 'pbkdf2', proofAlg } = {}) {
   const normalized = normalizePhrase(input);
   const accountId = await accountIdFromNormalized(normalized);
   const count = kdf === 'argon2id' ? 0 : workFactorOf(iterations);
   const { bits, salt } = await deriveMaster(normalized, accountId, count, kdf);
-  const [keyBits, authBits] = await Promise.all([
+  const [keyBits, authBits, rowBits] = await Promise.all([
     hkdf(bits, salt, `${LABELS.key}enc`),
-    hkdf(bits, salt, `${LABELS.auth}secret`)
+    hkdf(bits, salt, `${LABELS.auth}secret`),
+    /* The row-key HMAC is a sibling of the vault key, under its own label. The vault key is
+       non-extractable, so an HMAC of it is impossible; a second HKDF output gives the same
+       property — a key the server never sees. */
+    hkdf(bits, salt, `${LABELS.key}row`)
   ]);
-  const [vaultKey, authKey, proof] = await Promise.all([
+  const [vaultKey, authKey, rowKey, proof] = await Promise.all([
     crypto.subtle.importKey('raw', keyBits, 'AES-GCM', false, ['encrypt', 'decrypt']),
     crypto.subtle.importKey('raw', authBits, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']),
+    crypto.subtle.importKey('raw', rowBits, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']),
     deriveProofKey(bits, salt, proofAlg ?? (kdf === 'argon2id' ? 'mldsa44' : 'ed25519'))
   ]);
   return {
@@ -413,6 +421,8 @@ export async function deriveAccount(input, { iterations = PBKDF2_ITERATIONS, kdf
     kdf,
     vaultKey,
     authKey,
+    /* The HMAC behind every v2 row key; non-extractable, and never sent. */
+    rowKey,
     authSecret: toBase64Url(authBits),
     proofKey: proof.proofKey,
     proofKeyText: proof.proofKeyText,

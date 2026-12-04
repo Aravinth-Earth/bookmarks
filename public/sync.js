@@ -682,6 +682,83 @@ export class SyncClient {
   }
 
   /**
+   * Push pending rows and pull what changed since `since` in one round trip.
+   *
+   * The body is `{ since, rows }`; the answer is `{ seq, rows, next, applied, protocol }`. `next`
+   * is the sequence to continue the pull from when the feed page was full, or null when the
+   * answer already reaches the head.
+   */
+  async syncRows({ since = 0, rows = [] } = {}) {
+    this.requireSession();
+    const response = await this.request(`/a/${this.accountId}/sync`, {
+      method: 'POST',
+      token: this.token,
+      body: { since, rows }
+    });
+
+    if (response.status === 401) {
+      this.token = null;
+      throw new SyncError('UNAUTHORIZED', 'The session expired.');
+    }
+    if (response.status === 429) throw throttle(response);
+    if (response.status === 413) {
+      throw new SyncError('QUOTA', 'The server copy is full.', {
+        status: 413,
+        limit: Number(response.payload?.limit) || null,
+        used: Number(response.payload?.used) || null
+      });
+    }
+    if (!response.ok) {
+      throw new SyncError('SYNC_FAILED', 'Could not sync the rows.', {
+        status: response.status
+      });
+    }
+    return response.payload;
+  }
+
+  /** The rows whose last change is after `since`, one page at a time. */
+  async changes(since = 0, limit = 200) {
+    this.requireSession();
+    const response = await this.request(
+      `/a/${this.accountId}/changes?since=${encodeURIComponent(since)}&limit=${encodeURIComponent(limit)}`,
+      { token: this.token }
+    );
+
+    if (response.status === 401) {
+      this.token = null;
+      throw new SyncError('UNAUTHORIZED', 'The session expired.');
+    }
+    if (response.status === 429) throw throttle(response);
+    if (!response.ok) {
+      throw new SyncError('CHANGES_FAILED', 'Could not read the changes.', {
+        status: response.status
+      });
+    }
+    return response.payload;
+  }
+
+  /** Every current row in key order, for a place that has nothing local. */
+  async manifest(cursor = '', limit = 200) {
+    this.requireSession();
+    const response = await this.request(
+      `/a/${this.accountId}/manifest?cursor=${encodeURIComponent(cursor)}&limit=${encodeURIComponent(limit)}`,
+      { token: this.token }
+    );
+
+    if (response.status === 401) {
+      this.token = null;
+      throw new SyncError('UNAUTHORIZED', 'The session expired.');
+    }
+    if (response.status === 429) throw throttle(response);
+    if (!response.ok) {
+      throw new SyncError('MANIFEST_FAILED', 'Could not read the vault.', {
+        status: response.status
+      });
+    }
+    return response.payload;
+  }
+
+  /**
    * End this sign-in, from the list of places.
    *
    * The current token authorizes the call; the place is named by the public id the list gave

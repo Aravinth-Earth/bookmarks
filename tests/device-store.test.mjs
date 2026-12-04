@@ -22,6 +22,7 @@ import {
   ICON_TRIES_KEY,
   PAUSE_KEY,
   SIZE_KEY,
+  SYNC_PROTOCOL_KEY,
   THEME_KEY,
   VIEW_KEY,
   clearDeviceStorage,
@@ -163,7 +164,7 @@ test('a sweep that cannot reach storage is not an error', () => {
 test('the page lists every key a clear has to reach, and the device name outlives it', () => {
   assert.deepEqual(
     [...DEVICE_KEYS],
-    [ICON_TRIES_KEY, VIEW_KEY, SIZE_KEY, THEME_KEY, PAUSE_KEY, COLLECTED_ICON_KEY, DETACHED_KEY, ICON_CACHE_VERSION_KEY],
+    [ICON_TRIES_KEY, VIEW_KEY, SIZE_KEY, THEME_KEY, PAUSE_KEY, COLLECTED_ICON_KEY, DETACHED_KEY, ICON_CACHE_VERSION_KEY, SYNC_PROTOCOL_KEY],
     'a key absent from this list is a key a clear cannot reach'
   );
   assert.equal(
@@ -172,6 +173,27 @@ test('the page lists every key a clear has to reach, and the device name outlive
     'the device name outlives a wipe: a new name would count the same visits twice'
   );
   assert.equal(ICON_TRIES_KEY, 'bookmarks-icon-tries');
+});
+
+test('the sync protocol is v1 unless this device opted in', async () => {
+  const { syncProtocol } = await import('../public/device-store.js');
+  const map = new Map();
+  const storage = {
+    getItem: (key) => (map.has(key) ? map.get(key) : null)
+  };
+
+  assert.equal(syncProtocol(storage), 'v1');
+  map.set(SYNC_PROTOCOL_KEY, 'v2');
+  assert.equal(syncProtocol(storage), 'v2');
+  assert.equal(
+    syncProtocol({
+      getItem() {
+        throw new Error('denied');
+      }
+    }),
+    'v1',
+    'a profile that cannot read storage stays on the engine it had'
+  );
 });
 
 test('a device names itself once, keeps the name, and is cleared with the rest', async () => {
