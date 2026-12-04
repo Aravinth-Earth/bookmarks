@@ -1,0 +1,149 @@
+# Sync v2 — the encrypted row model
+
+The hosted copy is moving from one sealed document to independently sealed **rows**. The server
+stores a row's pseudonymous key, its kind, its revision, its sequence and its ciphertext. It never
+sees a URL, a name, a device label or a count, and it never merges content.
+
+This document is the contract `public/records.js` implements. The server side reads the same
+contract in phase 2.
+
+## Rows
+
+| kind       | one row per            | payload (sealed)                                    |
+| ---------- | ---------------------- | --------------------------------------------------- |
+| `bookmark` | bookmark               | id, URL, name, created/updated, tombstone, display fields |
+| `count`    | bookmark × device      | id, device, the device's running total, the moment  |
+| `device`   | device                 | device, first seen, last seen, optional label       |
+| `meta`     | account (one row)      | preferences and the activity log                    |
+
+A visit writes **one count cell for the device that saw it**. No other device writes that cell, so
+a visit cannot conflict and the server never adds counts. A new bookmark writes one `bookmark` row
+and one `count` row for the device that added it. A delete is a `bookmark` row with `deletedAt`;
+the tombstone outlives the record for 180 days.
+
+`meta` is the one concession to a document-shaped remainder: preferences and the activity ring are
+one sealed row. It converges last-write-wins. The activity log is a courtesy; a rare concurrent
+preference edit can replace a few log lines, never a bookmark or a count.
+
+## Keys
+
+The phrase derives a master (PBKDF2 or Argon2id). Two sibling HKDF outputs come from it:
+
+```text
+K_enc = HKDF(master, salt, "bmk1:key:enc")   the AES-256-GCM vault key (existing)
+K_row = HKDF(master, salt, "bmk1:key:row")   the row-key HMAC key (new)
+```
+
+The vault key is non-extractable and cannot be used as HMAC material, which is why the row key is
+a sibling rather than an HMAC of the vault key. It is never sent to the server. It must be added to
+the remembered-device record when the v2 client is wired, so an unlock from a remembered key can
+still name rows.
+
+A row key is:
+
+```text
+rowKey = base64url(HMAC-SHA256(K_row, label))
+
+bookmark: "bookmark:" + id
+count:    "count:" + id + ":" + device
+device:   "device:" + device
+meta:     "meta:document"
+```
+
+Ids and device ids are limited to letters, digits, hyphens and underscores, so the `:` separators
+cannot be produced by an id. The server sees stable pseudonyms: the same bookmark keeps the same
+key, a guessed URL cannot be tested without `K_row`, and two accounts with the same URL get
+different keys.
+
+## Revisions and sequences
+
+`rev` is a client logical stamp, plaintext only so the server can compare it:
+
+```text
+rev = <milliseconds base36, 9 digits>-<sequence base36, 4 digits>-<nonce, 8 base64url chars>
+```
+
+Fixed widths make lexicographic order the same as numeric order. `nextRevision` never moves
+backwards when the clock does: the moment is `max(now, last.at)`, the sequence rises inside one
+millisecond, and the nonce is generated once per edit so a retry is the same revision.
+
+`seq` is the server's monotonic per-account order. It is used by the change feed; it is not part
+of the GCM associated data and carries no client meaning.
+
+## Sealing
+
+Each payload is sealed with AES-256-GCM under `K_enc`, with a fresh 12-byte IV. The associated data
+is:
+
+```text
+bookmarks-row:1\n<kind>\n<rowKey>\n<rev>
+```
+
+The tag therefore binds the ciphertext to its key, kind and revision. Moving it to another row,
+another kind or another revision fails to open. The server can reorder rows; it cannot relabel
+them.
+
+`openRow` checks the subject a second time after decryption: it recomputes `rowKeyFor` from the
+decrypted id/device and refuses a row whose stored key names a different subject. That closes the
+case where a server swaps two rows that share a revision.
+
+Rows use the unpadded seal (`sealUnpadded`) rather than the document's 1 KiB envelope. A count cell
+is a few hundred bytes; padding every one to a kilobyte would make the row store larger than the
+blob it replaces.
+
+## Merge rules
+
+| case                         | rule                                                        |
+| ---------------------------- | ----------------------------------------------------------- |
+| bookmark metadata            | higher `rev` wins (LWW); equal revisions choose the larger key |
+| tombstone vs edit            | higher `rev` wins; a later edit is a deliberate re-add      |
+| count cell, same device      | the larger `n` wins; the higher `rev` is kept               |
+| two devices, same bookmark   | separate cells; the total is the client's sum               |
+| device row                   | higher `rev` wins                                           |
+| meta row                     | higher `rev` wins                                           |
+
+A count cell is monotonic for its own device. A retried cell with a lower revision, or a device
+whose local counter went backwards, cannot lower the number the server already holds. The server
+never sums; `totalCount` runs after decryption on the client.
+
+## Retention
+
+A tombstone is a `bookmark` row with `deletedAt`. Clients hide the bookmark immediately and keep
+the tombstone for `TOMBSTONE_DAYS` (180). Count cells for that bookmark are removed after the same
+window. A device offline longer than the window can resurrect the bookmark; that is the deliberate
+trade against a tombstone list that grows forever.
+
+## What the server holds
+
+```text
+rows: key (43 chars), kind, rev, seq, iv, ct
+```
+
+It can count rows, see which kind moved and when, and page the feed. It cannot read a URL, a name,
+a count, a device label or the preferences. Row length still leaks a little about the payload
+size; that is accepted for the single-vault case and can be padded later if the shape itself
+becomes the concern.
+
+## Migration
+
+A v1 client reads its sealed document, splits it into rows, and sends them once. The mapping is:
+
+- one `bookmark` row per bookmark (without `uses`, `clickCount`, icons or activity);
+- one `count` row per `uses` slot;
+- the old `clickCount` becomes one `count` row under the reserved `legacy` device;
+- one `device` row per device seen;
+- one `meta` row with the document's preferences and activity.
+
+The conversion is idempotent: a second client finds the account already on v2 and hydrates from the
+manifest instead of converting again. The v1 blob stays readable until every place has reported
+v2, then it is retired.
+
+## Efficiency
+
+| operation            | v1 (one blob)            | v2 (rows)                    |
+| -------------------- | ------------------------ | ---------------------------- |
+| idle client          | 76.7 KB every 10 s       | 0 (socket); one small read on a change |
+| one visit            | whole-blob PUT           | one ~200–400 B cell          |
+| one new bookmark     | whole-blob PUT           | one bookmark row + one cell  |
+| conflicts            | 409 storm                | none for counts; rare LWW for metadata |
+| local work per poll  | decrypt and merge all    | decrypt only the rows that moved |

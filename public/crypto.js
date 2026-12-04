@@ -105,6 +105,7 @@ function toBase64Url(bytes) {
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
+export { toBase64Url };
 
 function fromBase64Url(text, what) {
   if (typeof text !== 'string' || text === '' || !/^[A-Za-z0-9_-]+$/.test(text)) {
@@ -613,12 +614,54 @@ export async function open(key, sealed, associated) {
 }
 
 /**
+ * Seal one small value without the 1 KiB envelope the whole document uses.
+ *
+ * A sync row is a few hundred bytes; padding every count cell to a kilobyte would make the row
+ * store larger than the blob it replaces. The caller still binds the row's identity and revision
+ * through the associated data, so the ciphertext cannot be moved to another row or another
+ * revision without failing to open.
+ */
+export async function sealUnpadded(key, value, associated) {
+  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
+  const ciphertext = await crypto.subtle.encrypt(
+    gcmParams(iv, associated),
+    key,
+    encoder.encode(JSON.stringify(value))
+  );
+  return { iv: toBase64Url(iv), ct: toBase64Url(new Uint8Array(ciphertext)) };
+}
+
+/** Open a value sealed by `sealUnpadded`; the GCM tag is the whole check. */
+export async function openUnpadded(key, sealed, associated) {
+  if (!sealed || typeof sealed.iv !== 'string' || typeof sealed.ct !== 'string') {
+    throw new Error('bookmarks: a sealed value carries an iv and a ct');
+  }
+  const iv = fromBase64Url(sealed.iv, 'the iv');
+  if (iv.length !== IV_BYTES) {
+    throw new Error(`bookmarks: a sealed value carries a ${IV_BYTES}-byte iv`);
+  }
+  const ciphertext = fromBase64Url(sealed.ct, 'the ciphertext');
+
+  let plaintext;
+  try {
+    plaintext = await crypto.subtle.decrypt(gcmParams(iv, associated), key, ciphertext);
+  } catch {
+    throw new Error('bookmarks: this value was not sealed under this key');
+  }
+
+  try {
+    return JSON.parse(decoder.decode(plaintext));
+  } catch {
+    throw new Error('bookmarks: a sealed value carries JSON');
+  }
+}
+
+/**
  * The associated data of a vault blob: the account it belongs to and the version it was sealed
  * at. The version is what a server cannot change without the blob refusing to open, so an older
  * ciphertext replayed under a newer number is a refusal rather than a resurrected deletion.
  */
-export function vaultAssociated(accountId, version) {
-  if (typeof accountId !== 'string' || accountId === '') {
+export function vaultAssociated(accountId, version) {  if (typeof accountId !== 'string' || accountId === '') {
     throw new Error('bookmarks: a vault blob names the account it belongs to');
   }
   if (!Number.isInteger(version) || version < 1) {
