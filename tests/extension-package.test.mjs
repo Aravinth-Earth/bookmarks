@@ -205,3 +205,39 @@ test('the parcel unpacks into a folder a browser can load unpacked', () => {
   assert.ok(wanted.length > 0, 'the manifest names the files it loads');
   for (const name of wanted) assert.ok(names.includes(name), `${name} is in the parcel`);
 });
+
+test('a Firefox parcel keeps the files and declares the event page it needs', () => {
+  const built = buildExtensionZip({
+    outDir: mkdtempSync(join(tmpdir(), 'bookmarks-parcel-firefox-')),
+    browser: 'firefox'
+  });
+  assert.equal(basename(built.file), `bookmarks-extension-firefox-${built.version}.zip`);
+
+  const entries = readZip(built.bytes);
+  assert.deepEqual(
+    entries.map((entry) => entry.name),
+    walk(EXTENSION),
+    'the same files, in the same order'
+  );
+
+  const manifestEntry = entries.find((entry) => entry.name === 'manifest.json');
+  assert.ok(manifestEntry, 'the parcel carries its manifest');
+  const manifest = JSON.parse(manifestEntry.data.toString('utf8'));
+
+  assert.deepEqual(manifest.background, { scripts: ['background.js'], type: 'module' });
+  assert.equal(manifest.minimum_chrome_version, undefined, 'Chrome-only keys are gone');
+  assert.equal(
+    manifest.browser_specific_settings.gecko.id,
+    'bookmarks-collected-links@332321.xyz'
+  );
+  assert.ok(manifest.browser_specific_settings.gecko.strict_min_version, 'a floor is named');
+  assert.deepEqual(
+    manifest.host_permissions,
+    ['https://bookmarks.332321.xyz/*'],
+    'the host the bridge runs on is a permission there'
+  );
+
+  /* The Chromium source manifest is not rewritten by a Firefox build. */
+  const source = JSON.parse(readFileSync(join(EXTENSION, 'manifest.json'), 'utf8'));
+  assert.equal(source.background.service_worker, 'background.js', 'the source stays the Chromium one');
+});
