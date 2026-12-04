@@ -1,0 +1,13 @@
+# Normalise text to LF on commit, and never touch binary assets.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.zip binary
+
+# A lockfile is generated; keep it out of language statistics and diffs by hand.
+package-lock.json linguist-generated=true

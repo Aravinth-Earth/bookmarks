@@ -1,0 +1,57 @@
+name: Bug report
+description: Something in the app, the guide or the extension does not work.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste a vault phrase, a session token, a backup, or anyone's bookmarks.
+        A security issue goes through [SECURITY.md](https://github.com/Aravinth-Earth/bookmarks/blob/main/SECURITY.md), not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The result you saw, in your own words.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps, starting from a fresh tab.
+      placeholder: |
+        1. Open the app
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Browser and version
+      placeholder: Brave 1.82 on Linux, or Safari 19 on iOS
+    validations:
+      required: true
+  - type: dropdown
+    id: with-extension
+    attributes:
+      label: Is the companion extension installed?
+      options:
+        - "No"
+        - "Yes, at the current release"
+        - "Yes, at an older release"
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Console errors, a screenshot, or the exact text the page showed.
+    validations:
+      required: false
