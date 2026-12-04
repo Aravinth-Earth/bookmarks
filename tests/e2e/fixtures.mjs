@@ -231,7 +231,7 @@ export async function launch({ withExtension = true, slowMo = 0 } = {}) {
   const dir = profileDir();
   /* The shipped manifest has no loopback bridge, on purpose. The suite tests against a local vault, so it loads the
      development copy, which is the real folder plus the one reviewed `127.0.0.1` match. */
-  const extensionDir = withExtension ? buildDevExtension({ outDir: profileDir() }) : null;
+  const extensionDir = withExtension ? buildDevExtension({ outDir: profileDir(), localOrigin: BASE_URL }) : null;
   const context = await chromium.launchPersistentContext(dir, {
     channel: 'chromium',
     headless: true,

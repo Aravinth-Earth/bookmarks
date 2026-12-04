@@ -841,11 +841,18 @@ export class Vault {
           ? await hashCode(body.value.invite)
           : '';
 
+      /* The Worker marks a request that reached it on loopback from a server started with
+         LOCAL=true. Both are checked here as well: a missing env cannot be talked into
+         admitting an account by a header alone. */
+      const local =
+        request.headers.get('x-local-admission') === '1' &&
+        (this.env?.LOCAL === 'true' || this.env?.LOCAL === true);
+
       const reserved = await stub.fetch(
         new Request('https://registry/reserve', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ accountId, inviteHash })
+          body: JSON.stringify({ accountId, inviteHash, local })
         })
       );
       if (reserved.ok) {
