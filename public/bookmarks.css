@@ -3616,3 +3616,263 @@ body.settings-open .masthead {
         grid-column: auto;
     }
 }
+
+/* ---------------------------------------------------------------- the ledger
+ *
+ * The v2 state, in the sequence-first shape the owner chose: one chip under the list's line, and
+ * a panel whose facts, places and recent changes are read only when the chip is opened. The chip
+ * is the only always-visible part; the list keeps the page.
+ */
+.ledger-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+    margin: 0 0 var(--space-2, 0.5rem);
+}
+
+.ledger-bar[hidden] {
+    display: none;
+}
+
+.ledger-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-height: 2.2rem;
+    padding: 0.15rem 0.6rem;
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-full, 999px);
+    background: var(--bg-inset, #0d1117);
+    color: var(--text-muted, #8b949e);
+    font: inherit;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: var(--font-size-xs, 0.72rem);
+    cursor: pointer;
+}
+
+.ledger-chip:hover {
+    border-color: var(--border-strong, #30363d);
+}
+
+.ledger-chip strong {
+    color: var(--text-primary, #c9d1d9);
+    font-weight: 600;
+}
+
+.ledger-chip[data-state="queued"] .ledger-dot,
+.ledger-chip[data-state="waiting"] .ledger-dot {
+    background: var(--warning, #d29922);
+    box-shadow: 0 0 0 3px rgb(210 153 34 / 16%);
+}
+
+.ledger-chip[data-state="offline"] .ledger-dot {
+    background: var(--text-muted, #8b949e);
+    box-shadow: none;
+}
+
+.ledger-dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--success, #3fb950);
+    box-shadow: 0 0 0 3px rgb(63 185 80 / 16%);
+    flex: none;
+}
+
+.ledger-seq,
+.ledger-hint {
+    color: var(--text-muted, #8b949e);
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-variant-numeric: tabular-nums;
+    font-size: var(--font-size-xs, 0.72rem);
+}
+
+.ledger-chevron {
+    opacity: 0.7;
+}
+
+.ledger {
+    display: grid;
+    grid-template-columns: minmax(12rem, 0.9fr) minmax(0, 1.3fr);
+    gap: 0.9rem 1.2rem;
+    margin: 0 0 var(--space-3, 0.75rem);
+    padding: 0.9rem 1rem;
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 10px);
+    background: var(--bg-inset, #0d1117);
+}
+
+.ledger[hidden] {
+    display: none;
+}
+
+.ledger-seal {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+}
+
+.ledger-seal strong {
+    display: block;
+    color: var(--text-primary, #c9d1d9);
+    font-size: var(--font-size-sm, 0.85rem);
+}
+
+.ledger-seal p {
+    margin: 0.1rem 0 0;
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.72rem);
+    line-height: 1.35;
+}
+
+.ledger-ring {
+    display: grid;
+    place-items: center;
+    width: 2.4rem;
+    height: 2.4rem;
+    flex: none;
+    border: 1px dashed var(--success, #3fb950);
+    border-radius: 50%;
+    background: rgb(63 185 80 / 8%);
+    color: var(--success, #3fb950);
+    font-size: 0.95rem;
+}
+
+.ledger-facts {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.3rem 0.8rem;
+    margin: 0;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: var(--font-size-xs, 0.72rem);
+}
+
+.ledger-facts div {
+    display: contents;
+}
+
+.ledger-facts dt {
+    color: var(--text-muted, #8b949e);
+}
+
+.ledger-facts dd {
+    margin: 0;
+    text-align: right;
+    color: var(--text-primary, #c9d1d9);
+    font-variant-numeric: tabular-nums;
+}
+
+.ledger-places h3,
+.ledger-recent h3 {
+    margin: 0 0 0.35rem;
+    color: var(--text-muted, #8b949e);
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 0.6rem;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+    font-weight: 600;
+}
+
+.ledger-places ul,
+.ledger-recent ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ledger-place {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.15rem 0.6rem;
+    padding: 0.35rem 0;
+    border-top: 1px solid var(--border, #21262d);
+    font-size: var(--font-size-xs, 0.74rem);
+}
+
+.ledger-place:first-child {
+    border-top: 0;
+}
+
+.ledger-place small {
+    display: block;
+    color: var(--text-muted, #8b949e);
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 0.66rem;
+}
+
+.ledger-place .place-badge {
+    align-self: center;
+    font-size: 0.6rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 0.1rem 0.4rem;
+    border: 1px solid var(--border-strong, #30363d);
+    border-radius: var(--radius-full, 999px);
+    color: var(--text-muted, #8b949e);
+    white-space: nowrap;
+}
+
+.ledger-place .place-badge.active {
+    color: var(--success, #3fb950);
+    border-color: rgb(63 185 80 / 40%);
+    background: rgb(63 185 80 / 8%);
+}
+
+.ledger-recent li {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.6rem;
+    padding: 0.28rem 0;
+    border-top: 1px dashed var(--border, #21262d);
+    color: var(--text-muted, #8b949e);
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 0.68rem;
+}
+
+.ledger-recent li:first-child {
+    border-top: 0;
+}
+
+.ledger-recent li b {
+    color: var(--text-primary, #c9d1d9);
+    font-weight: 500;
+}
+
+.ledger-note {
+    grid-column: 1 / -1;
+    margin: 0;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border, #21262d);
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+    line-height: 1.4;
+}
+
+@media (max-width: 720px) {
+    .ledger {
+        grid-template-columns: 1fr;
+    }
+
+    .ledger-note {
+        grid-column: auto;
+    }
+
+    .ledger-facts {
+        border-top: 1px solid var(--border, #21262d);
+        padding-top: 0.6rem;
+    }
+}
+
+/* A settings row that states a fact has no hover or action affordance. */
+.settings-item.settings-static {
+    cursor: default;
+}
+
+.settings-item.settings-static:hover {
+    border-color: var(--border, #21262d);
+}
+
+.field-hint.count-breakdown {
+    margin-top: -0.25rem;
+}

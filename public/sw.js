@@ -13,7 +13,7 @@
  * The API is never cached: a stale vault read would be worse than no answer at all.
  */
 
-const CACHE_NAME = 'bookmarks-be35b592c2';
+const CACHE_NAME = 'bookmarks-a6f59529c6';
 const SHELL = [
   '/',
   '/index.html',
@@ -36,6 +36,7 @@ const SHELL = [
   '/records.js',
   '/row-store.js',
   '/row-engine.js',
+  '/ledger.js',
   '/import-export.js',
   '/tiles.js',
   '/stamps.js',
