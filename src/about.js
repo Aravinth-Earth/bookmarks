@@ -127,7 +127,7 @@ export function aboutPage(pathname) {
   <section id="collected">
     <p class="about-kicker">In private testing</p>
     <h2>Let the browser tell you what it opened</h2>
-    <p>The companion extension is currently shared with invited testers from the guide, not published in a browser store. It keeps a second, local list of the addresses this browser opened. It is not part of the vault. Nothing enters your bookmarks until you decide a row is worth keeping and add it.</p>
+    <p>The companion extension is currently shared with invited testers from the guide, not published in a browser store. It keeps a second, local list of the addresses this browser opened. It is not part of the vault. Nothing enters your bookmarks until you decide a row is worth keeping and add it. The build and the four install steps are on the <a href="https://github.com/Aravinth-Earth/bookmarks/releases">GitHub releases page</a>.</p>
     ${figure('/docs/img/collected.png', 'The collected section listing addresses this browser opened, with their visits.', 'Collected links sit under your list, clearly separate from it.')}
     <p>It records the address only — never the page text, forms or keystrokes — and it makes no network request. You can pause it, exclude sites, and remove it whenever you like.</p>
   </section>
