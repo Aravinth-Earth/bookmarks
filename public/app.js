@@ -461,6 +461,19 @@ function messageFor(error) {
   return message;
 }
 
+/**
+ * The sentence for a file the restore path refused.
+ *
+ * A plain export and a sealed backup are both `.json`, so the picker cannot tell them apart. A file
+ * that arrives unsealed is told where the other road is, rather than only that it was not JSON.
+ */
+function restoreProblem(error) {
+  if (error?.code === 'INVALID_VAULT') {
+    return 'That file is not a sealed backup. Choose the .json file from Settings → Advanced → Sealed backup; a plain export is imported from Settings → Import.';
+  }
+  return messageFor(error);
+}
+
 function labelOf(bookmark) {
   return bookmark.name || bookmark.search || bookmark.hostname;
 }
@@ -2111,6 +2124,14 @@ function showLockError(message) {
   lockError.hidden = !message;
 }
 
+/** Draw the phrase form over the first-run welcome: the door for "I have a phrase", and the
+    screen a chosen backup is restored from. */
+function openPhraseForm() {
+  lockWelcome.hidden = true;
+  lockForm.hidden = false;
+  phraseInput.focus();
+}
+
 /**
  * The lock screen for two different situations: a device that holds a vault and is locked, and a
  * device that holds nothing and is being asked for a phrase that belongs to a server copy. The
@@ -3392,7 +3413,7 @@ async function handleRestore() {
     try {
       sealed = parseSealed(await file.text());
     } catch (error) {
-      showLockError(messageFor(error));
+      showLockError(restoreProblem(error));
       return;
     }
     pendingRestore = { sealed, name: file.name };
@@ -3415,7 +3436,6 @@ async function handleRestore() {
        drawn, and the only way to find it was pressing "I have 13 words" — a door that reads as a different choice. The
        backup is chosen, so the form is the next step. */
     lockWelcome.hidden = true;
-    lockNote.hidden = false;
     lockForm.hidden = false;
     newVaultButton.hidden = true;
     deviceNote.hidden = true;
@@ -7306,14 +7326,12 @@ function bindEvents() {
   });
 
   /* "I have 13 words" is the same form, shown when it is asked for: the welcome is a door, not a replacement. */
-  welcomeOpen.addEventListener('click', () => {
-    lockWelcome.hidden = true;
-    lockNote.hidden = false;
-    lockForm.hidden = false;
-    phraseInput.focus();
-  });
+  welcomeOpen.addEventListener('click', openPhraseForm);
   welcomeCreate.addEventListener('click', openCreateModal);
-  welcomeRestore.addEventListener('click', handleRestore);
+  welcomeRestore.addEventListener('click', () => {
+    openPhraseForm();
+    void handleRestore();
+  });
 
   /* The toolbar has carried a lock button with no handler bound to it: drawn, named, and inert. */
   lockButton.addEventListener('click', () => void requestLock());

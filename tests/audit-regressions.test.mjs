@@ -353,6 +353,22 @@ test('a device whose phrase is lost can start fresh, behind a warning', () => {
   assert.doesNotMatch(HTML, /lock-note/, 'the unlock screen no longer repeats the recovery warning');
 });
 
+test('the welcome screen opens the phrase form, not a blank page', () => {
+  assert.doesNotMatch(APP, /lockNote/, 'no handler reaches for the removed notice');
+  assert.match(
+    APP,
+    /lockWelcome\.hidden = true;\s*lockForm\.hidden = false;\s*phraseInput\.focus\(\);/,
+    'the phrase door draws the field'
+  );
+});
+
+test('a refused restore file says where the other import lives', () => {
+  const problem = body(APP, 'restoreProblem');
+  assert.match(problem, /INVALID_VAULT/);
+  assert.match(problem, /not a sealed backup/);
+  assert.match(problem, /Settings → Import/);
+});
+
 test('a new vault is asked about usage after it lands', () => {
   const commit = body(APP, 'commitNewVault');
   assert.match(commit, /maybeAskUsage\(\)/, 'the consent sheet follows creation');

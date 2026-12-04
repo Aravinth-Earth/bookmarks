@@ -140,7 +140,7 @@ test('the lock screen gives every control a name and starts with a way past the 
 
   await expect(page.getByRole('button', { name: 'Unlock' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'New vault' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Restore a backup' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Restore a sealed backup' })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Stay unlocked on this device' })).toBeVisible();
   await expect(page.getByRole('textbox', { name: /^Your phrase$/i })).toBeVisible();
 
