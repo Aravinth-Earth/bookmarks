@@ -498,3 +498,24 @@ test('a chosen backup can be abandoned before the phrase is entered', () => {
     'Cancel forgets the chosen file without opening the picker again'
   );
 });
+
+test('a conflict that adds nothing does not write another version', () => {
+  const reconcile = body(APP, 'reconcile');
+  assert.match(reconcile, /const localOnly =/, 'the conflict path compares what the merge adds');
+  assert.match(reconcile, /if \(!localOnly\) return absorbed;/, 'and skips the second push');
+  assert.match(
+    reconcile,
+    /state\.remoteVersion = result\.version;/,
+    'a completed push adopts the version the server returned'
+  );
+});
+
+test('a throttle or a conflict holds the next attempt', () => {
+  assert.match(APP, /let syncHoldUntil = 0;/, 'the hold exists');
+  const syncNow = body(APP, 'syncNow');
+  assert.match(syncNow, /Date\.now\(\) < syncHoldUntil/, 'the visible-page tick respects it');
+  assert.match(syncNow, /syncHoldUntil = 0;/, 'a success clears it');
+  const handle = body(APP, 'handleSyncError');
+  assert.match(handle, /syncHoldUntil = Date\.now\(\)/, 'a failure sets it');
+  assert.match(handle, /failure\.retryAfter \|\| 60/, 'a throttle uses the wait it named');
+});

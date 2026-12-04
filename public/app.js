@@ -254,6 +254,9 @@ const state = {
 const sync = new SyncClient();
 let syncBusy = false;
 let syncQueued = false;
+/* A limiter or a conflict names a wait; the visible-page tick must not spend the next attempt
+   inside it. Zero means no hold. */
+let syncHoldUntil = 0;
 let syncTimer = 0;
 let syncLabel = '';
 /* The cap the account's copy is measured against, when the server has said; null for a vault that is not synced. */
@@ -1676,6 +1679,18 @@ function handleSyncError(error) {
 
   const failure = describeSyncFailure(error);
 
+  /* A throttle names its wait; a conflict is transient. Hold the next attempt for that long, with
+     a little jitter so several open profiles do not retry in lockstep. */
+  const wait =
+    failure.kind === 'throttled'
+      ? Math.max(1, failure.retryAfter || 60)
+      : failure.kind === 'conflict'
+        ? 10
+        : 0;
+  if (wait > 0) {
+    syncHoldUntil = Date.now() + wait * 1000 + Math.floor(Math.random() * 1000);
+  }
+
   if (failure.kind === 'cap') {
     setSyncStatus(failure.label);
     showSyncRefusal();
@@ -1902,6 +1917,9 @@ async function sealedForPush(baseVersion) {
  */
 async function syncNow({ background = false } = {}) {
   if (!syncEnabled() || !state.key || !authMaterial()) return;
+  /* A throttle or a conflict named a wait. Polling through it spends the next attempt on the same
+     refusal; the tick that lands after the hold is the one that moves. */
+  if (Date.now() < syncHoldUntil) return;
   /* A sweep edits the in-memory list and the device picture store. A merge landing in the middle
      would decide from a half-filled list; the next poll after the sweep catches up instead. */
   if (iconsBusy) return;
@@ -1937,6 +1955,8 @@ async function syncNow({ background = false } = {}) {
     }
 
     markSynced();
+    /* The wait is over: the next tick is allowed. */
+    syncHoldUntil = 0;
     if (absorbed) announce('Updated from another device.');
   } catch (error) {
     handleSyncError(error);
@@ -2085,11 +2105,19 @@ async function reconcile() {
       const merged = mergeDocuments(state.document, conflictDocument, Date.now, {
         device: deviceId()
       }).document;
-      state.document = applyIcons(merged, deviceIcons());
+      const mergedWithIcons = applyIcons(merged, deviceIcons());
+      /* A conflict the local copy adds nothing to is not a reason to write a version: the server
+         already holds everything this device has. Pushing anyway turned one 409 into a write every
+         ten seconds across the open profiles, each write conflicting the next. */
+      const localOnly =
+        fingerprint(documentForSeal(mergedWithIcons)) !==
+        fingerprint(documentForSeal(conflictDocument));
+      state.document = mergedWithIcons;
       absorbed = true;
       applyPrefs();
       render();
       await saveNow({ push: false });
+      if (!localOnly) return absorbed;
     }
     result = await sync.push(state.remoteVersion, await sealedForPush(state.remoteVersion));
     if (result.conflict) {
