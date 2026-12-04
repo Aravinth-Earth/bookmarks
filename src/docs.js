@@ -394,6 +394,7 @@ export const DOCS_PAGES = [
         body: [
           'The server answers on loopback only. Binding it to <code>0.0.0.0</code> would put an HTTP server on your network, and the app’s cryptography needs a secure context — a bare LAN address is not one. For one machine, nothing else is needed.',
           'Changing the port or the host makes a different origin, and a different vault. Pick one and keep it.',
+          'Deleting <code>.wrangler/local-state</code> deletes the server’s copy. The copies on your devices are still there: the next sync from any profile recreates the account and uploads that profile’s copy.',
           'Stopping the server does not stop the app: every profile still opens its own copy, and sync catches up when the server is back.'
         ]
       }
