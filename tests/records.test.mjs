@@ -27,6 +27,7 @@ import {
   nextRevision,
   openRow,
   parseRevision,
+  pruneCountRecords,
   pruneDeletedRecords,
   rowAssociated,
   rowKeyFor,
@@ -267,6 +268,20 @@ test('a tombstone is kept for the window and then pruned', () => {
   assert.deepEqual(
     pruneDeletedRecords([dead, live], T1 + (TOMBSTONE_DAYS + 1) * DAY).map((r) => r.payload.id),
     ['bm-2']
+  );
+});
+
+test('count cells are removed only after the tombstone window, and a re-add keeps them', () => {
+  const dead = record('k', revision(T1), bookmark({ deletedAt: iso(T1) }));
+  const count = record('c', revision(T1), { id: 'bm-1', device: 'dev-1', n: 5 });
+
+  assert.equal(pruneCountRecords([count], [dead], T1 + 30 * DAY).length, 1);
+  assert.equal(pruneCountRecords([count], [dead], T1 + (TOMBSTONE_DAYS + 1) * DAY).length, 0);
+
+  const readded = record('k', revision(T2), bookmark({ name: 'Back' }));
+  assert.equal(
+    pruneCountRecords([count], [dead, readded], T1 + (TOMBSTONE_DAYS + 1) * DAY).length,
+    1
   );
 });
 
