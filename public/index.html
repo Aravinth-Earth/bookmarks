@@ -238,6 +238,40 @@
             </form>
 
             <p id="vault-status" class="vault-status" role="status" aria-live="polite"></p>
+            <div class="ledger-bar" id="ledger-bar" hidden>
+                <button class="ledger-chip" id="ledger-chip" type="button" aria-expanded="false" aria-controls="ledger">
+                    <span class="ledger-dot" aria-hidden="true"></span>
+                    <strong id="ledger-state">Live</strong>
+                    <span class="ledger-seq" id="ledger-seq">seq 0</span>
+                    <span class="ledger-chevron" aria-hidden="true">⌄</span>
+                </button>
+                <span class="ledger-hint" id="ledger-hint">Connected</span>
+            </div>
+            <section class="ledger" id="ledger" aria-label="Sync ledger" hidden>
+                <div class="ledger-seal">
+                    <span class="ledger-ring" aria-hidden="true">✓</span>
+                    <div>
+                        <strong>Sealed</strong>
+                        <p>The server holds ciphertext it cannot read.</p>
+                    </div>
+                </div>
+                <dl class="ledger-facts">
+                    <div><dt>Head sequence</dt><dd id="ledger-head">seq 0</dd></div>
+                    <div><dt>Last change</dt><dd id="ledger-last">—</dd></div>
+                    <div><dt>Waiting</dt><dd id="ledger-waiting">0</dd></div>
+                    <div><dt>Sealed size</dt><dd id="ledger-size">—</dd></div>
+                    <div><dt>Protocol</dt><dd>v2 rows</dd></div>
+                </dl>
+                <div class="ledger-places">
+                    <h3>Places</h3>
+                    <ul id="ledger-place-list"></ul>
+                </div>
+                <div class="ledger-recent">
+                    <h3>Recent changes</h3>
+                    <ol id="ledger-recent"></ol>
+                </div>
+                <p class="ledger-note">Each line is one sealed row. A change moves the head; a place that was closed catches up from its own sequence.</p>
+            </section>
             <button id="icon-suggestion" class="button button-quiet icon-suggestion" type="button" hidden></button>
 
             <p id="view-hint" class="view-hint" hidden>

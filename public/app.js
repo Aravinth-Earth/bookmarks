@@ -96,6 +96,7 @@ import { OUTCOME_VALUE, fetchIconOutcome, fetchPageTitle, isAnswer, retryDelayMs
 import { SyncClient, SyncError, describeSyncFailure } from './sync.js';
 import { createRowStore, indexedDbRowAdapter } from './row-store.js';
 import { createRowEngine } from './row-engine.js';
+import { countBreakdown, ledgerState, placeState, seqLabel } from './ledger.js';
 import { DEFAULT_VIEW, VIEW_NAMES, isView, nextView, viewToggleState } from './views.js';
 import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp } from './stamps.js';
 import { createBridge, isSnapshot } from './collector.js';
@@ -246,6 +247,13 @@ const state = {
   rowEngine: null,
   rowHydrated: false,
   rowSocket: null,
+  /* The ledger's live facts. They are set by the v2 reconcile and the socket, never inferred from
+     the v1 blob. */
+  rowSeq: 0,
+  rowPending: 0,
+  rowLastChangeAt: 0,
+  rowPlaces: null,
+  rowError: '',
   /* The code an invite-only server asks for before it will create an account, and whether one is
      owed. Both live in memory for one attempt: a code is spent when it is used, so a copy kept
      anywhere would be a copy left behind. */
@@ -327,6 +335,18 @@ const sortInput = $('sort');
 const settingsButton = $('settings-button');
 const lockButton = $('lock-button');
 const syncIndicator = $('sync-indicator');
+const ledgerBar = $('ledger-bar');
+const ledgerChip = $('ledger-chip');
+const ledgerPanel = $('ledger');
+const ledgerStateNode = $('ledger-state');
+const ledgerSeq = $('ledger-seq');
+const ledgerHint = $('ledger-hint');
+const ledgerHead = $('ledger-head');
+const ledgerLast = $('ledger-last');
+const ledgerWaiting = $('ledger-waiting');
+const ledgerSize = $('ledger-size');
+const ledgerPlaces = $('ledger-place-list');
+const ledgerRecent = $('ledger-recent');
 const iconSuggestion = $('icon-suggestion');
 const settingsView = $('settings-view');
 const settingsBody = $('settings-body');
@@ -788,6 +808,7 @@ function updateStatusLine() {
      did nothing. */
   updateSyncIndicator();
   updateIconSuggestion();
+  updateLedger();
 
   /* The icon button carries the sweep's count. The status line stays the vault's own line, so
      the same progress is not printed twice. */
@@ -809,8 +830,123 @@ function updateStatusLine() {
       : saveStamp
         ? ` · saved ${saveStamp}`
         : ' · stored on this device';
-  const syncSuffix = syncEnabled() ? ` · ${syncLabel || 'Not synced'}` : '';
+  /* The v2 line takes its state from the ledger, so it cannot say "Synced" over a queued row. The
+     v1 line keeps its old sentence. */
+  const syncSuffix = syncEnabled()
+    ? ` · ${state.protocol === 'v2' ? ledgerStatus().label : syncLabel || 'Not synced'}`
+    : '';
   setVaultStatus(`${count} ${noun}${suffix}${syncSuffix}`);
+}
+
+/** The one place the four states are chosen; the chip, the line and the tests share it. */
+function ledgerStatus() {
+  return ledgerState({
+    now: Date.now(),
+    online: navigator.onLine !== false,
+    pending: state.rowPending,
+    holdUntil: syncHoldUntil,
+    socketOpen: state.rowSocket?.readyState === 1,
+    syncedAt: lastSyncedAt,
+    error: state.rowError
+  });
+}
+
+function renderLedgerPlaces() {
+  if (!ledgerPlaces) return;
+  const sessions = Array.isArray(state.rowPlaces) ? state.rowPlaces : null;
+  if (!sessions) {
+    ledgerPlaces.replaceChildren(el('li', { class: 'ledger-place', text: 'Open the ledger to load this account’s places.' }));
+    return;
+  }
+  if (sessions.length === 0) {
+    ledgerPlaces.replaceChildren(el('li', { class: 'ledger-place', text: 'No places signed in.' }));
+    return;
+  }
+  ledgerPlaces.replaceChildren(
+    ...sessions.map((session) => {
+      const stateName = placeState(session, Date.now());
+      const active = stateName === 'active';
+      const label = `${placeName(session.client)}${session.current ? ' · this device' : ''}`;
+      return el('li', { class: 'ledger-place' }, [
+        el('span', {}, [
+          el('strong', { text: label }),
+          el('small', {
+            text: active ? 'active now' : `last seen ${whenTime(session.lastSeenAt)}`
+          })
+        ]),
+        el('span', {
+          class: `place-badge${active ? ' active' : ''}`,
+          text: active ? 'active' : session.protocol === 'v2' ? 'signed in · v2' : 'signed in · v1'
+        })
+      ]);
+    })
+  );
+}
+
+function renderLedgerRecent() {
+  if (!ledgerRecent) return;
+  const events = Array.isArray(state.document?.activity) ? state.document.activity.slice(0, 4) : [];
+  if (events.length === 0) {
+    ledgerRecent.replaceChildren(el('li', { text: 'No changes on this device yet.' }));
+    return;
+  }
+  ledgerRecent.replaceChildren(
+    ...events.map((event) =>
+      el('li', {}, [
+        el('b', { text: event.cause ?? 'change' }),
+        el('span', { text: whenTime(Date.parse(event.at)) })
+      ])
+    )
+  );
+}
+
+function updateLedger() {
+  if (!ledgerBar) return;
+  const show = syncEnabled() && Boolean(state.key) && state.protocol === 'v2';
+  ledgerBar.hidden = !show;
+  if (!show) {
+    if (ledgerPanel) ledgerPanel.hidden = true;
+    ledgerChip?.setAttribute('aria-expanded', 'false');
+    return;
+  }
+
+  const status = ledgerStatus();
+  ledgerChip.dataset.state = status.state;
+  ledgerStateNode.textContent = status.label;
+  ledgerSeq.textContent = seqLabel(state.rowSeq);
+  ledgerHint.textContent = status.detail;
+  ledgerHead.textContent = seqLabel(state.rowSeq);
+  ledgerWaiting.textContent = String(state.rowPending);
+  ledgerLast.textContent = state.rowLastChangeAt ? formatClock(state.rowLastChangeAt) : '—';
+  const sealedChars = state.sealed?.ct?.length ?? 0;
+  ledgerSize.textContent = sealedChars ? `${sealedChars.toLocaleString('en-US')} chars` : '—';
+  renderLedgerPlaces();
+  renderLedgerRecent();
+}
+
+/** Load the place list once when the ledger opens; the sheet and the ledger read the same answer. */
+async function loadLedgerPlaces() {
+  if (!sync.signedIn || !syncEnabled()) return;
+  try {
+    const data = await sync.sessions();
+    state.rowPlaces = data.sessions;
+    placesCount = data.count;
+    updateLedger();
+    if (settingsOpen()) repaintSettings();
+  } catch {
+    /* A ledger that cannot load places still shows the sequence and the queue. */
+  }
+}
+
+function toggleLedger(open) {
+  if (!ledgerPanel) return;
+  const next = open === undefined ? ledgerPanel.hidden : open;
+  ledgerPanel.hidden = !next;
+  ledgerChip?.setAttribute('aria-expanded', String(next));
+  if (next) {
+    updateLedger();
+    void loadLedgerPlaces();
+  }
 }
 
 /* --------------------------------------------------------------- app version */
@@ -1273,11 +1409,14 @@ function placeRow(session, { modal, refresh }) {
      never an address. A row written before this existed simply says less. */
   const hardware = [session.browser, session.os, session.country].filter(Boolean).join(' · ');
   const label = `${name}${session.current ? ' · this device' : ''}`;
+  const active = placeState(session, Date.now()) === 'active';
+  const protocol = session.protocol === 'v2' ? 'v2 rows' : 'v1 blob';
   const row = el('li', { class: 'places-row' }, [
     el('strong', { text: label }),
     el('span', {
       text:
-        `signed in ${whenTime(session.createdAt)} · last active ${whenTime(session.lastSeenAt)}` +
+        `${active ? 'active now' : `signed in ${whenTime(session.createdAt)} · last active ${whenTime(session.lastSeenAt)}`}` +
+        ` · ${protocol}` +
         (hardware === '' ? '' : ` · ${hardware}`)
     })
   ]);
@@ -1336,7 +1475,12 @@ async function openPlaces() {
      come from one reading of the server rather than from an edit made here. */
   const paint = (payload) => {
     placesCount = payload.count;
-    note.textContent = placesSummary(payload.count);
+    const onBlob = payload.sessions.filter((session) => session.protocol !== 'v2').length;
+    note.textContent =
+      placesSummary(payload.count) +
+      (onBlob > 0
+        ? ' A place still on the sealed-blob protocol keeps the rollback copy; sign it out when it is done.'
+        : '');
     rows.replaceChildren(
       ...payload.sessions.map((session) => placeRow(session, { modal, refresh }))
     );
@@ -1627,6 +1771,11 @@ async function forgetDeletedVault(message) {
   closeRowSocket();
   state.rowEngine = null;
   state.rowHydrated = false;
+  state.rowSeq = 0;
+  state.rowPending = 0;
+  state.rowLastChangeAt = 0;
+  state.rowPlaces = null;
+  state.rowError = '';
   forgetInvite();
   state.key = null;
   state.version = 0;
@@ -1693,9 +1842,11 @@ function clearSyncing() {
 function markSynced() {
   lastSyncedAt = Date.now();
   lastSyncNotice = '';
+  state.rowError = '';
   clearSyncing();
   const at = formatClock(lastSyncedAt);
   setSyncStatus(`Synced ${at}`);
+  updateLedger();
 }
 
 function handleSyncError(error) {
@@ -1704,6 +1855,8 @@ function handleSyncError(error) {
   if (!syncEnabled()) return;
 
   const failure = describeSyncFailure(error);
+  state.rowError = failure.kind;
+  updateLedger();
 
   /* A throttle names its wait; a conflict is transient. Hold the next attempt for that long, with
      a little jitter so several open profiles do not retry in lockstep. */
@@ -2236,8 +2389,14 @@ function ensureRowSocket() {
       }
     });
 
+    socket.addEventListener('open', () => {
+      state.rowError = '';
+      updateLedger();
+    });
+
     socket.addEventListener('close', () => {
       if (state.rowSocket === socket) state.rowSocket = null;
+      updateLedger();
       if (state.protocol !== 'v2' || !syncEnabled() || !state.key) return;
       setTimeout(() => {
         if (state.protocol === 'v2' && syncEnabled() && state.key) ensureRowSocket();
@@ -2272,9 +2431,11 @@ async function pullRowManifest() {
   let cursor = '';
   for (;;) {
     const page = await sync.manifest(cursor, 200);
-    await engine.applyServer(page.rows ?? []);
+    if (await engine.applyServer(page.rows ?? [])) state.rowLastChangeAt = Date.now();
     if (!page.next) {
       await engine.setSeq(page.seq);
+      state.rowSeq = page.seq;
+      updateLedger();
       return;
     }
     cursor = page.next;
@@ -2291,9 +2452,11 @@ async function pullRowChanges(since) {
       await pullRowManifest();
       return;
     }
-    await engine.applyServer(page.rows ?? []);
+    if (await engine.applyServer(page.rows ?? [])) state.rowLastChangeAt = Date.now();
     const next = page.next ?? page.seq;
     await engine.setSeq(next);
+    state.rowSeq = next;
+    updateLedger();
     if (!page.next) return next;
     cursor = page.next;
   }
@@ -2318,6 +2481,9 @@ async function reconcileRows() {
        rows before the rebuilt document replaces the screen. */
     const hydrated = await engine.hydrate();
     state.rowHydrated = true;
+    state.rowPending = await engine.pendingCount();
+    state.rowSeq = await engine.seq();
+    updateLedger();
 
     if (!hydrated) {
       let account = null;
@@ -2366,13 +2532,19 @@ async function reconcileRows() {
   }
 
   if (migrate) localStorage.setItem(ROW_MIGRATING_KEY, '1');
-  await engine.capture(state.document, { migrate });
+  const captured = await engine.capture(state.document, { migrate });
+  if (captured.length > 0) state.rowLastChangeAt = Date.now();
   const pending = await engine.pending();
+  state.rowPending = pending.length;
+  updateLedger();
 
   if (pending.length > 0) {
     const answer = await sync.syncRows({ since: await engine.seq(), rows: pending });
     const rows = Array.isArray(answer.rows) ? answer.rows : [];
-    absorbed = (await engine.applyServer(rows)) || absorbed;
+    if (await engine.applyServer(rows)) {
+      absorbed = true;
+      state.rowLastChangeAt = Date.now();
+    }
 
     /* Only a row the server sent back is acknowledged; a reset or a partial answer leaves the
        rest queued for the next attempt. */
@@ -2380,11 +2552,15 @@ async function reconcileRows() {
     await engine.ack(
       pending.filter((row) => acknowledged.has(row.key)).map((row) => row.key)
     );
+    state.rowPending = await engine.pendingCount();
+    updateLedger();
 
     if (answer.reset) {
       await pullRowManifest();
     } else {
       await engine.setSeq(answer.next ?? answer.seq);
+      state.rowSeq = answer.next ?? answer.seq;
+      updateLedger();
       if (answer.next) await pullRowChanges(answer.next);
     }
   } else {
@@ -2392,8 +2568,10 @@ async function reconcileRows() {
   }
 
   if (applyRowsToState(engine.document())) absorbed = true;
+  state.rowError = '';
   if (migrate) localStorage.removeItem(ROW_MIGRATING_KEY);
   if (absorbed) await saveNow({ push: false });
+  updateLedger();
   return absorbed;
 }
 
@@ -2499,6 +2677,11 @@ function enter({
   closeRowSocket();
   state.rowEngine = null;
   state.rowHydrated = false;
+  state.rowSeq = 0;
+  state.rowPending = 0;
+  state.rowLastChangeAt = 0;
+  state.rowPlaces = null;
+  state.rowError = '';
   state.iterations = workFactorOf(iterations);
   state.kdf = kdf === 'argon2id' ? 'argon2id' : 'pbkdf2';
   state.key = key;
@@ -4016,6 +4199,14 @@ function splitSentence({ here, elsewhere, total }) {
   if (elsewhere === 0) return `${total} ${noun} in total, all counted on this device.`;
   const other = elsewhere === 1 ? 'another device' : 'other devices';
   return `${total} ${noun} in total: ${here} counted on this device, ${elsewhere} on ${other}.`;
+}
+
+/** The ledger's split: this device, the legacy aggregate, and how many earlier devices contributed. */
+function breakdownSentence({ here, earlier, total, devices }) {
+  if (total === 0) return 'This device · no uses counted yet.';
+  const use = (count) => `${count} ${count === 1 ? 'use' : 'uses'}`;
+  if (earlier === 0) return `This device · ${use(here)}.`;
+  return `This device · ${use(here)} · ${devices} earlier ${devices === 1 ? 'device' : 'devices'} · ${use(earlier)}.`;
 }
 
 /* Every count change the vault records, in the words a person reads rather than the field names
@@ -5795,6 +5986,10 @@ function openEditModal(bookmark) {
       /* The row shows only the sum; this is where the sum is explained — what this device counted and what the
          other devices that share the vault counted. */
       el('p', { class: 'field-hint', text: splitSentence(useSplit(bookmark, deviceId())) }),
+      el('p', {
+        class: 'field-hint count-breakdown',
+        text: breakdownSentence(countBreakdown(bookmark, deviceId()))
+      }),
       /* The switchable row options come before the read-only timeline, so they are reachable without
          scrolling past a long history. */
       el('div', { class: 'edit-options' }, [
@@ -6345,6 +6540,17 @@ function openSettings() {
     if (setting) button.dataset.setting = setting;
     button.addEventListener('click', onClick);
     return button;
+  };
+
+  /** A row that states a fact and has no action. */
+  const staticItem = (title, detail, { mono = false } = {}) => {
+    const detailNode = mono
+      ? el('span', { class: 'settings-value', text: detail })
+      : el('span', { text: detail });
+    return el('div', { class: 'settings-item settings-static' }, [
+      el('strong', { text: title }),
+      detailNode
+    ]);
   };
 
   /* A change says so in its own row instead of closing the sheet and opening it again: the sheet used to jump back to
@@ -6976,6 +7182,24 @@ function openSettings() {
         /* The field that answers an invite-only server, in the section whose switch asked it: a
            question about creating the account has to be on the page, not behind a chip. */
         ...(state.inviteNeeded ? [inviteRow()] : []),
+        staticItem('Protocol', state.protocol === 'v2' ? 'Rows (v2)' : 'Sealed blob (v1)', {
+          mono: true
+        }),
+        ...(state.protocol === 'v2'
+          ? [
+              staticItem(
+                'Server copy',
+                state.rowPending > 0
+                  ? `${state.rowPending} change${state.rowPending === 1 ? '' : 's'} waiting · saved here`
+                  : 'Rows, sealed · the server cannot read them'
+              ),
+              staticItem(
+                'Head sequence',
+                state.rowSeq > 0 ? state.rowSeq.toLocaleString('en-US') : 'not synced yet',
+                { mono: true }
+              )
+            ]
+          : []),
         item('Sync now', 'Reconcile with the server immediately.', async () => {
           /* Nothing to reconcile, so nothing closes: the answer belongs where the row is, not on the list behind it. */
           if (!syncEnabled()) {
@@ -7539,6 +7763,11 @@ async function lockVault({ broadcast = true } = {}) {
   closeRowSocket();
   state.rowEngine = null;
   state.rowHydrated = false;
+  state.rowSeq = 0;
+  state.rowPending = 0;
+  state.rowLastChangeAt = 0;
+  state.rowPlaces = null;
+  state.rowError = '';
   /* A code is a secret like the phrase, so a lock drops it with everything else the page held. */
   forgetInvite();
   state.key = null;
@@ -7702,6 +7931,10 @@ function bindEvents() {
      changed without opening anything. */
   syncIndicator.addEventListener('click', () => {
     void toggleSyncEnabled();
+  });
+
+  ledgerChip?.addEventListener('click', () => {
+    toggleLedger();
   });
 
   iconSuggestion?.addEventListener('click', () => {
