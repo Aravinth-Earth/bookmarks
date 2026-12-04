@@ -5,6 +5,10 @@ how much space each holds, how it was admitted, first setup, last sign-in, the
 number of live places, and whether the account is disabled. It lives in `admin/` of this repository and
 deploys as its own Worker, separate from the public app.
 
+`admin/` here is the source of the operator Worker. The separate
+`Aravinth-Earth/bookmarks-admin` repository is archived; Workers Builds builds this folder (root
+`admin`) from the same repository as the public app.
+
 The Worker must never expose vault content. A row is identified by the first six hex characters
 of the SHA-256 of the account id; no bookmark, name, URL, icon, key, auth secret, session token
 or sealed blob is read out, held, logged or rendered. The JSON summary never carries a full

@@ -1,11 +1,15 @@
 name: admin-ci
 
-# The operator view has its own gate: the node tests and a bundle proof, run only when `admin/`
-# changes. The public app's gate is ci.yml and stays untouched by this one.
+# The operator view has its own gate: the node tests and a bundle proof. The public app's gate is
+# ci.yml and stays untouched by this one.
+#
+# The job is named `admin-verify`, not `verify`, so it can be a required check without colliding
+# with the app's `verify`. A required check has to report on every PR, so the workflow runs on
+# every pull request and the `scope` step decides whether `admin/**` changed; when it did not, the
+# remaining steps are skipped and the check still finishes green in seconds.
 
 on:
   pull_request:
-    paths: ["admin/**", ".github/workflows/admin-ci.yml"]
   push:
     branches: [main]
     paths: ["admin/**", ".github/workflows/admin-ci.yml"]
@@ -18,7 +22,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
+  admin-verify:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -26,17 +30,34 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: scope
+        id: scope
+        if: github.event_name == 'pull_request'
+        working-directory: .
+        run: |
+          git fetch --no-tags origin "${{ github.base_ref }}" --depth=1
+          changed="$(git diff --name-only FETCH_HEAD HEAD)" || { echo "::error::could not diff the pull request"; exit 1; }
+          if printf '%s\n' "$changed" | grep -q '^admin/'; then
+            echo "admin=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "admin=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: github.event_name == 'push' || steps.scope.outputs.admin == 'true'
         with:
           node-version-file: ".nvmrc"
           cache: npm
           cache-dependency-path: admin/package-lock.json
 
       - name: install
+        if: github.event_name == 'push' || steps.scope.outputs.admin == 'true'
         run: npm ci --no-audit --no-fund
 
       - name: test
+        if: github.event_name == 'push' || steps.scope.outputs.admin == 'true'
         run: npm test
 
       - name: bundle check
+        if: github.event_name == 'push' || steps.scope.outputs.admin == 'true'
         run: npx wrangler deploy --dry-run --outdir "$RUNNER_TEMP/dry-run"
