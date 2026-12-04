@@ -48,23 +48,23 @@
    current — the default "GitHub blue" palette
    -------------------------------------------------------------------------- */
 [data-theme="current"] {
-  --bg-primary: #0a0c10;
-  --bg-secondary: #121620;
-  --bg-elevated: #0d1117;
-  --bg-inset: #0d1117;
-  --bg-hover: rgba(22, 27, 34, 0.85);
-  --text-primary: #c9d1d9;
-  --text-secondary: #8b949e;
-  --text-muted: #8b949e;
-  --accent: #58a6ff;
-  --accent-hover: #79c0ff;
-  --accent-contrast: #0a0c10;
-  --accent-alt: #a371f7;
-  --border: rgba(88, 166, 255, 0.15);
-  --border-strong: #30363d;
-  --bg-gradient-end: rgba(13, 17, 23, 0.95);
-  --success: #26a641;
-  --success-text: #7ee787;
+  --bg-primary: #0b0a08;
+  --bg-secondary: #12100c;
+  --bg-elevated: #17140f;
+  --bg-inset: #17140f;
+  --bg-hover: rgba(201, 162, 74, 0.10);
+  --text-primary: #efe8d9;
+  --text-secondary: #b8ae9b;
+  --text-muted: #857c6a;
+  --accent: #c9a24a;
+  --accent-hover: #e0bc63;
+  --accent-contrast: #14110b;
+  --accent-alt: #c9a8ff;
+  --border: rgba(201, 162, 74, 0.16);
+  --border-strong: #403a2d;
+  --bg-gradient-end: rgba(18, 16, 12, 0.95);
+  --success: #4f9a5b;
+  --success-text: #9ed9a8;
 }
 
 /* --------------------------------------------------------------------------

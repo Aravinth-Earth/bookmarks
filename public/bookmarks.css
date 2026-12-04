@@ -108,8 +108,11 @@ body {
 
 .masthead h1 {
     margin: 0;
-    font-size: var(--font-size-xl, 1.5rem);
-    letter-spacing: -0.01em;
+    font-family: var(--font-serif, Georgia, serif);
+    font-weight: 400;
+    font-size: clamp(1.75rem, 3.2vw, 2.35rem);
+    line-height: 1.1;
+    letter-spacing: -0.02em;
 }
 
 .lede {
@@ -201,6 +204,8 @@ body:has(#lock-view:not([hidden])) {
 
 .lock-welcome-title {
     margin: 0;
+    font-family: var(--font-serif, Georgia, serif);
+    font-weight: 400;
     font-size: clamp(1.35rem, 2.2vw, 1.65rem);
     line-height: 1.2;
     letter-spacing: -0.02em;
@@ -3419,6 +3424,8 @@ body.modal-open {
 
 .settings-pane-title {
     margin: 0;
+    font-family: var(--font-serif, Georgia, serif);
+    font-weight: 400;
     font-size: 1.15rem;
     letter-spacing: -0.01em;
 }
