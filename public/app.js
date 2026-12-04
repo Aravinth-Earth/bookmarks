@@ -55,7 +55,7 @@ import {
   usageDetail,
   usageTier
 } from './usage.js';
-import { CLIPBOARD_CLEAR_MS, clearPhraseField, overwriteClipboard } from './hygiene.js';
+import { CLIPBOARD_CLEAR_MS, clearPhraseField } from './hygiene.js';
 import { createLockSignal } from './lock-signal.js';
 import { SETTINGS_ROUTE, paneFromRoute, routeForPane, settingsRouteOpen } from './settings-route.js';
 import { documentForSeal } from './sealed-copy.js';
@@ -3045,13 +3045,11 @@ function openCreateModal() {
   function clearCopiedPhrase() {
     clearTimeout(clipboardTimer);
     if (!copiedPhrase) return;
-    const phraseToClear = copiedPhrase;
     copiedPhrase = '';
-    overwriteClipboard({
-      phrase: phraseToClear,
-      read: () => navigator.clipboard.readText(),
-      write: (text) => navigator.clipboard.writeText(text)
-    }).catch(() => {});
+    /* Overwrite without reading first. Reading the clipboard is a permission prompt, and a page that
+       has just shown a secret has no business asking to see what else is on it. The cost is that a
+       copy of something else, made while this sheet was open, is replaced too. */
+    navigator.clipboard?.writeText('').catch(() => {});
   }
 
   copyButton.addEventListener('click', async () => {
@@ -3301,6 +3299,7 @@ async function commitNewVault(prepared) {
     document: vaultDocument
   });
   announce('Vault created. Add a bookmark, or import a file from Settings.');
+  maybeAskUsage();
 }
 
 function pickFile(accept) {

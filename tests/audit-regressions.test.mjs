@@ -339,6 +339,16 @@ test('a new vault is not offered a backup before it holds anything', () => {
   assert.doesNotMatch(APP, /Save a backup of this vault\?/, 'no backup question on the create path');
 });
 
+test('the page never reads the clipboard', () => {
+  assert.doesNotMatch(APP, /clipboard\.readText/, 'reading is a permission prompt, not a check');
+  assert.doesNotMatch(APP, /overwriteClipboard/, 'the read-then-write helper is not called');
+});
+
+test('a new vault is asked about usage after it lands', () => {
+  const commit = body(APP, 'commitNewVault');
+  assert.match(commit, /maybeAskUsage\(\)/, 'the consent sheet follows creation');
+});
+
 test('the first run names Sync and the invite code, without a field', () => {
   assert.match(APP, /Sync across devices is optional — a server may ask for an invite code\./);
   assert.match(APP, /If the server is invite-only, turning it on asks for a code here\./);
