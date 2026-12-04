@@ -36,7 +36,8 @@ jobs:
         working-directory: .
         run: |
           git fetch --no-tags origin "${{ github.base_ref }}" --depth=1
-          if git diff --name-only "FETCH_HEAD...HEAD" | grep -q '^admin/'; then
+          changed="$(git diff --name-only FETCH_HEAD HEAD)" || { echo "::error::could not diff the pull request"; exit 1; }
+          if printf '%s\n' "$changed" | grep -q '^admin/'; then
             echo "admin=true" >> "$GITHUB_OUTPUT"
           else
             echo "admin=false" >> "$GITHUB_OUTPUT"
