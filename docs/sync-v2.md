@@ -106,6 +106,72 @@ A count cell is monotonic for its own device. A retried cell with a lower revisi
 whose local counter went backwards, cannot lower the number the server already holds. The server
 never sums; `totalCount` runs after decryption on the client.
 
+## Server API
+
+All routes sit on the account object under `/api/a/<accountId>/` and require the same
+`Authorization: Bearer <session>` header as the v1 routes. The object answers `401 unauthorized`
+without a session, `404 no_account` when the account is gone, and `410` for a deleted or removed
+account.
+
+### `POST /sync`
+
+```json
+{ "since": 42, "rows": [ { "v": 1, "kind": "count", "key": "...", "rev": "...", "iv": "...", "ct": "..." } ] }
+```
+
+The body is `application/json`, at most 4 MB and 500 rows. Each row is checked for shape only:
+the server cannot open it. A key keeps the higher revision; every accepted row gets the next
+sequence. The answer is:
+
+```json
+{ "seq": 108, "rows": [ ... ], "applied": 1, "protocol": "v2" }
+```
+
+`rows` is everything changed after `since`, plus the server's current row for any push it refused
+as stale. A stale push therefore learns the winner in the same round trip. If `since` is ahead of
+the head (a restored account), the answer carries `"reset": true` and the client hydrates from the
+manifest.
+
+### `GET /changes?since=<seq>&limit=<n>`
+
+Returns `{ seq, rows, next, protocol }`, ordered by sequence. `limit` defaults to 200 and is capped
+at 500. `next` is the sequence for the next page, or null when this page ended the feed. A row is
+returned once with its latest content; the feed is the set of current rows whose last change is
+after `since`, not an unbounded event log.
+
+### `GET /manifest?limit=<n>&cursor=<key>`
+
+Returns `{ seq, rows, next, protocol }`, ordered by key. A fresh place pages through it once to
+build the vault; later refreshes use the change feed. `limit` defaults to 200 and is capped at 500.
+
+### `GET /socket`
+
+A WebSocket upgrade. The browser cannot set an `Authorization` header on a WebSocket, so the
+session travels in the offered subprotocol:
+
+```text
+Sec-WebSocket-Protocol: bookmarks.v2, bearer.<session token>
+```
+
+The accepted socket is a Durable Object WebSocket Hibernation socket; it costs no duration while
+idle. On connect it receives `{"type":"hello","seq":<head>}`, on an accepted write
+`{"type":"change","seq":<head>}`, and a `{"type":"ping"}` is answered with
+`{"type":"pong","seq":<head>}`. The page then fetches `/changes?since=<its seq>`; the socket
+carries no rows.
+
+### Storage and cap
+
+Rows live in the account's SQLite-backed Durable Object:
+
+```sql
+rows(key TEXT PRIMARY KEY, kind, rev, seq INTEGER UNIQUE, iv, ct, bytes)
+row_state(name TEXT PRIMARY KEY, value INTEGER)   -- seq
+```
+
+The byte cap is the same one the v1 blob uses. A batch that would pass it writes nothing and
+answers `413 {"error":"quota","limit":…,"used":…}`. Deleting an account removes the rows with the
+rest of the object's storage.
+
 ## Retention
 
 A tombstone is a `bookmark` row with `deletedAt`. Clients hide the bookmark immediately and keep
