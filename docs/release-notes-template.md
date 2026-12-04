@@ -70,7 +70,8 @@ sha256sum bookmarks-extension-{{VERSION}}.zip          # Linux
 ```
 
 A rebuild from the same tree is byte-identical, so a mismatch means the file did not arrive as it was built.
-To rebuild:
+The release also carries `{{FILE}}.sha256`, the same digest in a file, for a script that checks the
+download without reading this page. To rebuild:
 
 ```sh
 git worktree add /tmp/parcel extension-v{{VERSION}}

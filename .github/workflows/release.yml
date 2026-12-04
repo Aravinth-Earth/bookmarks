@@ -1,8 +1,9 @@
 name: release
 
 # The extension parcel is built here, not on anyone's machine. A tag push names the release; the
-# run builds `extension/`, attaches the zip, and writes the body from the same build, so the size
-# and the digest in the notes are the file the reader downloads.
+# run checks the tag against the manifest, builds `extension/`, and publishes the zip, its checksum
+# file and the body written from the same build. There is no draft step: the tag is the decision,
+# and a tag that does not match the manifest stops before anything is uploaded.
 on:
   push:
     tags:
@@ -10,11 +11,15 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish"
-        default: "extension-v0.2.15"
+        description: "Release tag to rebuild and republish (extension-vX.Y.Z)"
+        required: true
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -33,14 +38,42 @@ jobs:
 
       - run: npm ci
 
+      # A tag that names a version the manifest does not carry would publish a file whose card
+      # reads a different number. Refuse before the build, so nothing is attached to it.
+      - name: the tag names the manifest version
+        run: |
+          node - <<'NODE'
+          const { readFileSync } = require('node:fs');
+          const version = JSON.parse(readFileSync('extension/manifest.json', 'utf8')).version;
+          const tag = process.env.TAG.replace(/^extension-v/, '');
+          if (tag !== version) {
+            console.error(`tag ${process.env.TAG} does not match extension/manifest.json ${version}`);
+            process.exit(1);
+          }
+          NODE
+
       - run: npm run package:extension
+
+      # The same digest the body prints, in a file a script can check without reading the page.
+      - name: write the checksum beside the parcel
+        run: |
+          cd dist
+          file=$(ls bookmarks-extension-*.zip)
+          sha256sum "$file" > "$file.sha256"
 
       - run: node scripts/release-body.mjs > "$RUNNER_TEMP/body.md"
 
-      - name: attach the parcel and the generated body
+      - name: publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "Collected links ${TAG#extension-v} — the parcel"
-          gh release upload "$TAG" dist/*.zip --clobber
-          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/body.md"
+          title="Collected links ${TAG#extension-v} — the parcel"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.zip dist/*.sha256 --clobber
+            gh release edit "$TAG" --title "$title" --notes-file "$RUNNER_TEMP/body.md" --draft=false
+          else
+            gh release create "$TAG" --verify-tag --latest \
+              --title "$title" \
+              --notes-file "$RUNNER_TEMP/body.md" \
+              dist/*.zip dist/*.sha256
+          fi
