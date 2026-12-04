@@ -838,3 +838,34 @@ test('a full list of spent codes does not throw away the code just minted', asyn
   );
   assert.equal(reserved.status, 200);
 });
+
+test('a local server admits an account without a code, and records how it came in', async () => {
+  const { registry } = harness();
+
+  const local = await json(await registry.fetch(reserve({ accountId: accountId(7), local: true })));
+  assert.equal(local.status, 200);
+  assert.equal(local.body.ok, true);
+  assert.equal(local.body.via, 'local');
+  assert.equal(local.body.count, 1);
+
+  /* The same id again is the same slot, not a second one. */
+  const again = await json(await registry.fetch(reserve({ accountId: accountId(7), local: true })));
+  assert.equal(again.status, 200);
+  assert.equal(again.body.alreadyReserved, true);
+
+  /* A public request is untouched: no code, no account. */
+  const publicOne = await json(await registry.fetch(reserve({ accountId: accountId(8) })));
+  assert.equal(publicOne.status, 403);
+  assert.equal(publicOne.body.error, 'invite_required');
+});
+
+test('a local admission still meets the cap', async () => {
+  const { registry } = harness({ MAX_ACCOUNTS: 1 });
+
+  const first = await json(await registry.fetch(reserve({ accountId: accountId(1), local: true })));
+  assert.equal(first.status, 200);
+
+  const second = await json(await registry.fetch(reserve({ accountId: accountId(2), local: true })));
+  assert.equal(second.status, 429);
+  assert.equal(second.body.error, 'full');
+});

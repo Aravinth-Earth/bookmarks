@@ -18,7 +18,7 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const DEFAULT_OUT = join(ROOT, 'dist', 'extension-dev');
 const LOOPBACK_MATCH = 'http://127.0.0.1/*';
 
-export function buildDevExtension({ outDir = DEFAULT_OUT } = {}) {
+export function buildDevExtension({ outDir = DEFAULT_OUT, localOrigin = 'http://127.0.0.1:8787' } = {}) {
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(dirname(outDir), { recursive: true });
   cpSync(join(ROOT, 'extension'), outDir, { recursive: true });
@@ -31,6 +31,21 @@ export function buildDevExtension({ outDir = DEFAULT_OUT } = {}) {
   }
 
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+  /* A match pattern cannot carry a port, so the toolbar's address cannot come from the manifest.
+     This copy gets the origin the server actually runs on; the shipped bytes are untouched. */
+  const workerPath = join(outDir, 'background.js');
+  const worker = readFileSync(workerPath, 'utf8');
+  const home = `${new URL(localOrigin).origin}/`;
+  const patched = worker.replace(
+    /const VAULT_HOME_URL = \(\(\) => \{[\s\S]*?\}\)\(\);/,
+    `const VAULT_HOME_URL = ${JSON.stringify(home)};`
+  );
+  if (patched === worker) {
+    throw new Error('dev-extension: background.js no longer carries the VAULT_HOME_URL block');
+  }
+  writeFileSync(workerPath, patched);
+
   return outDir;
 }
 

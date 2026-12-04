@@ -7,6 +7,7 @@
   "license": "AGPL-3.0-or-later",
   "scripts": {
     "dev": "wrangler dev",
+    "local": "wrangler dev --ip 127.0.0.1 --port 8787 --persist-to .wrangler/local-state --var LOCAL:true --infer-origin-from-routes=false",
     "test": "node --test tests/*.test.mjs",
     "check": "node scripts/check.mjs",
     "deploy": "wrangler deploy",

@@ -804,6 +804,30 @@ function updateStatusLine() {
    because a stored one would outlive the deploy it describes. */
 let runningVersion = '';
 
+/* Whether this page is served by a server started for this machine. Only then does a new vault
+   begin with sync on; the hosted server keeps asking, as it always has. */
+let localServer = false;
+
+/**
+ * Ask the server whether it is the local kind.
+ *
+ * Read before anything is created, so the create flow can seal a vault that is ready to sync.
+ * A failed answer, or a build from before this question, leaves the hosted default in place.
+ */
+async function loadServerMode() {
+  try {
+    const response = await fetch('/api/health', {
+      headers: { accept: 'application/json' },
+      cache: 'no-store'
+    });
+    if (!response.ok) return;
+    const payload = await response.json();
+    localServer = payload?.local === true;
+  } catch {
+    /* Offline, or no server to ask: a vault is still made, it just starts as it always did. */
+  }
+}
+
 async function loadVersion() {
   try {
     const response = await fetch('/api/health', {
@@ -3308,6 +3332,9 @@ async function deriveNewVault(phrase) {
      it later derives at the same one; nothing about the phrase's id depends on it. */
   const derived = await deriveAccount(phrase, { kdf: 'argon2id' });
   const vaultDocument = createDocument();
+  /* On a server that says it is local, the vault is ready to sync the moment it exists: the
+     server is this machine, and a second profile is the reason it was started. */
+  if (localServer) vaultDocument.prefs = { ...vaultDocument.prefs, sync: true };
   const sealed = await sealVault(derived.vaultKey, vaultDocument, derived.accountId, 1);
   sealed.iterations = derived.iterations;
   sealed.kdf = derived.kdf;
@@ -6678,6 +6705,15 @@ function openSettings() {
           await syncNow();
           announce(syncLabel || 'Synced.');
         }),
+        item(
+          localServer ? 'This is a local server' : 'Move to a local server…',
+          localServer
+            ? 'The app and the copy it syncs to are both on this machine.'
+            : 'Run the app on this machine and sync browser profiles through it, with no hosted copy.',
+          async () => {
+            window.open('/docs/local', '_blank', 'noopener');
+          }
+        ),
         item('Connected places', placesDetail(), async () => {
           if (!syncEnabled()) {
             announce('Sync is off, so this vault is not signed in anywhere.');
@@ -7516,6 +7552,9 @@ function boot() {
   bindEvents();
   applyAppearance();
   registerServiceWorker();
+  /* Asked first, so a vault created a moment later knows whether it is being made on a server
+     that belongs to this machine. */
+  void loadServerMode();
   takeCollectorSetupLink();
   /* The pictures live on this device, so they are read before a vault that may open without a phrase; `tryRemembered`
      waits for them, because a remembered device that unlocked first would draw letters until the next render. */

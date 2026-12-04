@@ -251,6 +251,22 @@ export class Registry {
       return json({ error: 'full', max: cap.max }, 429);
     }
 
+    /* A server started for this machine admits its own loopback request without a code: the
+       person is the operator, the vault is on their disk, and an invite would be a second copy of
+       the same trust. The cap above still holds, and the admission is recorded so the operator
+       view can tell it apart. */
+    if (body.value?.local === true) {
+      accounts.push(accountId);
+      await this.storage.put('accounts', accounts);
+      return json({
+        ok: true,
+        via: 'local',
+        count: accounts.length,
+        max: await this.max(),
+        capChars: await this.defaultCap()
+      });
+    }
+
     /* A new account is admitted by a code. The code is spent in the same object that owns
        the list, so two creations cannot use it, and the answer records how the account came in.
        An account that already exists was answered above and is never asked for a code again. */

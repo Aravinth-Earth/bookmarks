@@ -246,8 +246,12 @@ async function sourceDigest(request, accountId) {
 }
 
 /** The caller's request again, at the object, carrying the source the Worker decided on. */
-function forwardTo(stub, target, request, source) {
+function forwardTo(stub, target, request, source, { local = false } = {}) {
   const headers = new Headers(request.headers);
+  /* A caller can send any header, so the admission is removed first and only the Worker's own
+     answer puts it back: a public request must not be able to claim it came from this machine. */
+  headers.delete('x-local-admission');
+  if (local) headers.set('x-local-admission', '1');
   headers.set('x-vault-source', source);
 
   const init = { method: request.method, headers };
@@ -1540,7 +1544,9 @@ async function handleApi(request, env, url) {
        caller's mistake worth reporting instead of answering with the same JSON. The answer names
        liveness only; the version lives in the repository, not on a public endpoint. */
     if (request.method !== 'GET') return methodNotAllowed(['GET']);
-    return json({ ok: true });
+    /* A server started on this machine with LOCAL=true says so, and only then does a new vault
+       begin with sync on. Nothing else is named: no version, no account. */
+    return json(isLocalServer(env, url) ? { ok: true, local: true } : { ok: true });
   }
 
   if (path === '/usage') {
@@ -1634,7 +1640,9 @@ async function handleApi(request, env, url) {
 
       const stub = env.VAULTS.get(env.VAULTS.idFromName(accountId));
       const target = new URL(`https://vault${forward}`, 'https://vault');
-      return forwardTo(stub, target, request, await sourceDigest(request, accountId));
+      return forwardTo(stub, target, request, await sourceDigest(request, accountId), {
+        local: isLocalServer(env, url)
+      });
     });
   }
 
@@ -1648,6 +1656,15 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 function onItsOwnHost(hostname) {
   return hostname === APP_HOST || LOOPBACK_HOSTS.has(hostname);
+}
+
+/* The one moment a server admits an account without an invite: it was started for this machine
+   (`LOCAL=true`) and the request arrived on loopback. Both halves are required, so a deployed
+   Worker with the var set still answers the public host with the invite it always asked for.
+   The value is accepted as the string the CLI writes or the boolean a config may hold. */
+function isLocalServer(env, url) {
+  const mode = env?.LOCAL;
+  return (mode === 'true' || mode === true) && LOOPBACK_HOSTS.has(url.hostname);
 }
 
 export default {

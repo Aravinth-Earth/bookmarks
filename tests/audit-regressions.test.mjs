@@ -369,6 +369,15 @@ test('a refused restore file says where the other import lives', () => {
   assert.match(problem, /Settings → Import/);
 });
 
+test('only a server that says it is local starts a vault with sync on', () => {
+  assert.match(APP, /async function loadServerMode\(\)/, 'the mode is asked for');
+  const boot = body(APP, 'boot');
+  assert.match(boot, /void loadServerMode\(\);/, 'before a vault can be created');
+  const derive = body(APP, 'deriveNewVault');
+  assert.match(derive, /if \(localServer\) vaultDocument\.prefs =/, 'the default is gated by the answer');
+  assert.match(APP, /\/docs\/local/, 'the settings row points at the guide');
+});
+
 test('a new vault is asked about usage after it lands', () => {
   const commit = body(APP, 'commitNewVault');
   assert.match(commit, /maybeAskUsage\(\)/, 'the consent sheet follows creation');
