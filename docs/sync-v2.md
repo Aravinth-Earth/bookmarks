@@ -14,16 +14,16 @@ contract in phase 2.
 | `bookmark` | bookmark               | id, URL, name, created/updated, tombstone, display fields |
 | `count`    | bookmark × device      | id, device, the device's running total, the moment  |
 | `device`   | device                 | device, first seen, last seen, optional label       |
-| `meta`     | account (one row)      | preferences and the activity log                    |
+| `meta`     | account (one row)      | preferences                                         |
 
 A visit writes **one count cell for the device that saw it**. No other device writes that cell, so
 a visit cannot conflict and the server never adds counts. A new bookmark writes one `bookmark` row
 and one `count` row for the device that added it. A delete is a `bookmark` row with `deletedAt`;
 the tombstone outlives the record for 180 days.
 
-`meta` is the one concession to a document-shaped remainder: preferences and the activity ring are
-one sealed row. It converges last-write-wins. The activity log is a courtesy; a rare concurrent
-preference edit can replace a few log lines, never a bookmark or a count.
+`meta` is the one concession to a document-shaped remainder: the preferences. They converge
+last-write-wins. The activity log, bookmark icons, collected pictures and the icon-retry map stay
+on the device; `documentForSeal` already stripped them, so the sealed copy never carried them.
 
 ## Keys
 
@@ -172,6 +172,29 @@ The byte cap is the same one the v1 blob uses. A batch that would pass it writes
 answers `413 {"error":"quota","limit":…,"used":…}`. Deleting an account removes the rows with the
 rest of the object's storage.
 
+## Client
+
+`public/row-store.js` keeps the sealed rows in IndexedDB `bookmarks-rows`: a `rows` store, a
+`pending` store for rows not yet acknowledged and a `meta` store for the sequence. A copy of the
+browser profile holds ciphertext; plaintext exists in the page while a vault is open.
+
+`public/row-engine.js` is the adapter:
+
+- `hydrate()` opens the stored rows with the vault key and rebuilds the v1 document shape;
+- `capture(document)` diffs the document against the rows and seals only what changed — a click is
+  one count cell, a rename is one bookmark row, a preference edit is one meta row;
+- `applyServer(rows)` merges the server's rows with the same rules as the model and rebuilds the
+  document;
+- `document()` returns the shape the existing list and Settings render.
+
+The v2 engine is opt-in per device: set `bookmarks-sync-protocol` to `v2` in localStorage and
+reload. Without it, `v1` stays the default. The row-key HMAC is derived with the vault key and is
+stored in the remembered-device record, so a remembered unlock can name rows; a record written
+before rows existed asks for the phrase once.
+
+The page opens one WebSocket per place and skips the visible-page poll while it is open. If the
+socket cannot be made, the poll remains the fallback.
+
 ## Retention
 
 A tombstone is a `bookmark` row with `deletedAt`. Clients hide the bookmark immediately and keep
@@ -198,7 +221,7 @@ A v1 client reads its sealed document, splits it into rows, and sends them once.
 - one `count` row per `uses` slot;
 - the old `clickCount` becomes one `count` row under the reserved `legacy` device;
 - one `device` row per device seen;
-- one `meta` row with the document's preferences and activity.
+- one `meta` row with the document's preferences.
 
 The conversion is idempotent: a second client finds the account already on v2 and hydrates from the
 manifest instead of converting again. The v1 blob stays readable until every place has reported

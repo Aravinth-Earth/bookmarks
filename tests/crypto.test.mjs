@@ -292,6 +292,22 @@ test('a phrase derives one Ed25519 proof key, and its public half is determinist
   assert.equal(again.accountId, await accountIdFromPhrase(PHRASE_A));
 });
 
+test('the row key is a separate HMAC, deterministic and never exportable', async () => {
+  const first = await deriveAccount(PHRASE_A);
+  const again = await deriveAccount(PHRASE_A);
+  const other = await deriveAccount(PHRASE_B);
+  const message = new TextEncoder().encode('bookmark:one');
+
+  assert.equal(first.rowKey.algorithm.name, 'HMAC');
+  assert.equal(first.rowKey.extractable, false);
+  const a = new Uint8Array(await crypto.subtle.sign('HMAC', first.rowKey, message));
+  const b = new Uint8Array(await crypto.subtle.sign('HMAC', again.rowKey, message));
+  const c = new Uint8Array(await crypto.subtle.sign('HMAC', other.rowKey, message));
+  assert.deepEqual(a, b, 'the same phrase names the same row');
+  assert.notDeepEqual(a, c, 'another phrase names another row');
+  await assert.rejects(() => crypto.subtle.exportKey('raw', first.rowKey), /not extractable/i);
+});
+
 test('the server id commits to the public key, and the account id does not move', async () => {
   const first = await deriveAccount(PHRASE_A);
   const again = await deriveAccount(PHRASE_A);

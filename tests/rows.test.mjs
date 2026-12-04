@@ -65,6 +65,7 @@ test('a new row gets the next sequence and the head moves with it', () => {
   assert.equal(store.head(), 1);
   assert.equal(store.count(), 1);
   assert.equal(store.get(keyA).seq, 1);
+  assert.equal(store.get(keyA).v, 1, 'a row read back names the envelope schema');
 });
 
 test('a newer revision replaces the row and takes a new sequence', () => {
@@ -82,6 +83,7 @@ test('a newer revision replaces the row and takes a new sequence', () => {
   const page = store.changesSince(1, 10);
   assert.equal(page.rows.length, 1);
   assert.equal(page.rows[0].rev, revision(2));
+  assert.equal(page.rows[0].v, 1, 'the feed keeps the envelope schema');
 });
 
 test('a stale or equal revision is ignored and its winner is returned', () => {

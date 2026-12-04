@@ -64,6 +64,12 @@ function rowChars(row) {
   return row.key.length + row.iv.length + row.ct.length;
 }
 
+/* The client's envelope names its schema. The table does not need a column for it — every stored
+   row is schema 1 by validation — so it is added back on every read. */
+function withSchema(row) {
+  return row ? { v: ROW_SCHEMA, ...row } : row;
+}
+
 /**
  * The row table and the sequence.
  *
@@ -123,7 +129,7 @@ export class RowStore {
       'SELECT key, kind, rev, seq, iv, ct, bytes FROM rows WHERE key = ?',
       key
     ).toArray();
-    return rows[0] ?? null;
+    return withSchema(rows[0] ?? null);
   }
 
   /**
@@ -208,7 +214,8 @@ export class RowStore {
         since,
         limit
       )
-      .toArray();
+      .toArray()
+      .map(withSchema);
     return { rows, next: rows.length === limit ? rows[rows.length - 1].seq : null };
   }
 
@@ -224,7 +231,8 @@ export class RowStore {
         cursor,
         limit
       )
-      .toArray();
+      .toArray()
+      .map(withSchema);
     return { rows, next: rows.length === limit ? rows[rows.length - 1].key : null };
   }
 

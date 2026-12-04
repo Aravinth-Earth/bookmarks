@@ -21,7 +21,7 @@ function stub(routes) {
   const calls = [];
   const fetch = async (url, options = {}) => {
     const path = new URL(url, 'https://example.test').pathname;
-    calls.push({ path, method: options.method ?? 'GET', body: options.body, headers: options.headers });
+    calls.push({ url, path, method: options.method ?? 'GET', body: options.body, headers: options.headers });
     const route = routes[path];
     if (!route) return new Response('{}', { status: 404 });
     const [status, payload] = route;
@@ -70,6 +70,29 @@ function creationServer({
   };
   return { fetch, bodies };
 }
+
+test('the v2 row routes send their body and their query', async () => {
+  const account = ACCOUNT.accountId;
+  const server = stub({
+    [`/api/a/${account}/sync`]: [200, { seq: 3, rows: [], next: null }],
+    [`/api/a/${account}/changes`]: [200, { seq: 3, rows: [], next: null }],
+    [`/api/a/${account}/manifest`]: [200, { seq: 3, rows: [], next: null }]
+  });
+  const client = new SyncClient({ fetch: server.fetch });
+  client.accountId = account;
+  client.token = 't'.repeat(32);
+
+  const pushed = await client.syncRows({ since: 1, rows: [{ key: 'k' }] });
+  assert.equal(pushed.seq, 3);
+  assert.equal(server.calls[0].method, 'POST');
+  assert.deepEqual(JSON.parse(server.calls[0].body), { since: 1, rows: [{ key: 'k' }] });
+
+  await client.changes(2, 50);
+  assert.equal(new URL(server.calls[1].url, 'https://example.test').search, '?since=2&limit=50');
+
+  await client.manifest('abc', 25);
+  assert.equal(new URL(server.calls[2].url, 'https://example.test').search, '?cursor=abc&limit=25');
+});
 
 test('the device kind is one word, and unknown when it cannot be told', () => {
   assert.ok(['mobile', 'desktop', 'unknown'].includes(clientKind()));

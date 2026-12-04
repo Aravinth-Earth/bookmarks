@@ -71,7 +71,8 @@ import {
   deviceId,
   hostKey,
   forgetLegacyIconMaps,
-  pruneIconTries
+  pruneIconTries,
+  syncProtocol
 } from './device-store.js';
 import { createVault, indexedDbAdapter } from './vault.js';
 import {
@@ -93,6 +94,8 @@ import { activityFor, mergeActivity, stripActivity } from './activity-local.js';
 import { createLocalLog } from './local-log.js';
 import { OUTCOME_VALUE, fetchIconOutcome, fetchPageTitle, isAnswer, retryDelayMs, stampAnswers, sweepHosts, ICON_RETRY_ATTEMPTS } from './icons.js';
 import { SyncClient, SyncError, describeSyncFailure } from './sync.js';
+import { createRowStore, indexedDbRowAdapter } from './row-store.js';
+import { createRowEngine } from './row-engine.js';
 import { DEFAULT_VIEW, VIEW_NAMES, isView, nextView, viewToggleState } from './views.js';
 import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp } from './stamps.js';
 import { createBridge, isSnapshot } from './collector.js';
@@ -233,6 +236,16 @@ const state = {
      read back out. The secret itself is never kept — the creation is described by `proofKeyText`
      and a sign-in by this key, so nothing on the page needs it. */
   authKey: null,
+  /* The HMAC behind the v2 row pseudonyms, derived with the vault key and never sent. A
+     remembered record written before rows existed has none, and a v2 page asks for the phrase
+     once rather than inventing one. */
+  rowKey: null,
+  /* Which sync engine this profile asked for. `v1` is the default; a throwaway account opts in
+     with the device flag. */
+  protocol: syncProtocol(),
+  rowEngine: null,
+  rowHydrated: false,
+  rowSocket: null,
   /* The code an invite-only server asks for before it will create an account, and whether one is
      owed. Both live in memory for one attempt: a code is spent when it is used, so a copy kept
      anywhere would be a copy left behind. */
@@ -881,13 +894,15 @@ async function saveNow({ push = true } = {}) {
       state.document = fitActivity(state.document);
       state.version += 1;
       /* Sealed at the number the server will give it, so a later read under any other number
-         refuses instead of handing back older bytes. */
+         refuses instead of handing back older bytes. The v2 local copy has no server blob: it is
+         sealed at its own device version, which is the number the local record stores. */
+      const sealAt = state.protocol === 'v2' ? state.version : state.remoteVersion + 1;
       const sealed = await sealVault(
         state.key,
         /* What is sealed is the list; the pictures and the log are this device's and are stored beside it. */
         documentForSeal(state.document),
         state.accountId,
-        state.remoteVersion + 1
+        sealAt
       );
       void rememberLocalIcons();
       void rememberActivity();
@@ -1036,11 +1051,13 @@ async function toggleSyncEnabled() {
     state.proofKeyText = derived.proofKeyText;
     state.proofAlg = derived.proofAlg;
     state.authKey = derived.authKey;
+    state.rowKey = derived.rowKey;
     const remembered = await store.readRemembered();
     if (remembered) {
       await store.remember(state.accountId, remembered.key, derived.authKey, {
         serverId: derived.serverId,
-        proofKey: derived.proofKey
+        proofKey: derived.proofKey,
+        rowKey: derived.rowKey
       });
     }
   }
@@ -1050,6 +1067,7 @@ async function toggleSyncEnabled() {
   await saveNow({ push: false });
 
   if (!syncEnabled()) {
+    closeRowSocket();
     /* Best-effort marker: the operator can tell a paused cloud copy from an abandoned one.
        The logout is still done when the marker cannot be written. */
     await sync.pause();
@@ -1169,8 +1187,7 @@ async function submitInvite(code) {
    on each one. A successful sync clears this, so a later outage is news again. */
 let lastSyncNotice = '';
 
-/**
- * A stable comparison for "did this actually change". Merge order and array order are not
+/** A stable comparison for "did this actually change". Merge order and array order are not
  * meaningful, so both are normalised before the strings are compared; otherwise every sync
  * would look like a change and push the same blob back.
  */
@@ -1184,6 +1201,11 @@ function fingerprint(document) {
     tombstones,
     activity: document.activity ?? []
   });
+}
+
+/** The fingerprint of what a seal would carry: the list and preferences, without device state. */
+function sealedFingerprint(document) {
+  return fingerprint(documentForSeal(document));
 }
 
 function scheduleSync() {
@@ -1601,6 +1623,10 @@ async function forgetDeletedVault(message) {
   state.proofKey = null;
   state.proofKeyText = null;
   state.authKey = null;
+  state.rowKey = null;
+  closeRowSocket();
+  state.rowEngine = null;
+  state.rowHydrated = false;
   forgetInvite();
   state.key = null;
   state.version = 0;
@@ -1957,6 +1983,7 @@ async function syncNow({ background = false } = {}) {
     markSynced();
     /* The wait is over: the next tick is allowed. */
     syncHoldUntil = 0;
+    if (state.protocol === 'v2') ensureRowSocket();
     if (absorbed) announce('Updated from another device.');
   } catch (error) {
     handleSyncError(error);
@@ -1977,6 +2004,9 @@ const SYNC_POLL_MS = 10_000;
 
 setInterval(() => {
   if (document.visibilityState !== 'visible') return;
+  /* A live v2 socket already says when the sequence moved; the poll is only the fallback for a
+     browser whose socket could not open. */
+  if (state.protocol === 'v2' && state.rowSocket?.readyState === 1) return;
   if (!syncEnabled() || !state.key || syncBusy || syncQueued) return;
   void syncNow({ background: true });
 }, SYNC_POLL_MS);
@@ -2028,6 +2058,8 @@ async function reconcile() {
 
     applyPlan(session);
   }
+
+  if (state.protocol === 'v2') return reconcileRows();
 
   const remote = await sync.pull();
 
@@ -2129,6 +2161,191 @@ async function reconcile() {
   return absorbed;
 }
 
+/* ------------------------------------------------------------------ v2 rows */
+
+function ensureRowEngine() {
+  if (!state.rowEngine) {
+    state.rowEngine = createRowEngine({
+      vault: createRowStore(indexedDbRowAdapter()),
+      vaultKey: state.key,
+      hmacKey: state.rowKey,
+      device: deviceId(),
+      now: Date.now
+    });
+  }
+  return state.rowEngine;
+}
+
+function closeRowSocket() {
+  const socket = state.rowSocket;
+  state.rowSocket = null;
+  try {
+    socket?.close();
+  } catch {
+    /* A socket that was already gone is not a failure. */
+  }
+}
+
+/** Wipe this device's vault and its v2 rows together: both hold the same account. */
+async function clearDeviceAndRows() {
+  closeRowSocket();
+  await clearDevice({ vault: store });
+  try {
+    await createRowStore(indexedDbRowAdapter()).clear();
+  } catch {
+    /* A device with no IndexedDB holds no rows to clear. */
+  }
+  state.rowEngine = null;
+  state.rowHydrated = false;
+}
+
+/**
+ * The v2 socket: one connection per place, told when the sequence moved.
+ *
+ * The session token travels in the offered subprotocol because a browser cannot set an
+ * Authorization header on a WebSocket. If the connection cannot be made, the visible-page poll
+ * remains the fallback; a close retries after a short wait while the vault is still open.
+ */
+function ensureRowSocket() {
+  if (state.protocol !== 'v2' || !sync.signedIn || typeof sync.accountId !== 'string') return;
+  if (state.rowSocket && state.rowSocket.readyState <= 1) return;
+  if (typeof WebSocket !== 'function') return;
+
+  const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  try {
+    const socket = new WebSocket(
+      `${scheme}//${location.host}/api/a/${sync.accountId}/socket`,
+      ['bookmarks.v2', `bearer.${sync.token}`]
+    );
+    state.rowSocket = socket;
+
+    socket.addEventListener('message', (event) => {
+      try {
+        const value = JSON.parse(event.data);
+        if (value?.type === 'change') void syncNow({ background: true });
+      } catch {
+        /* A message this build does not read is not a reason to drop the socket. */
+      }
+    });
+
+    socket.addEventListener('close', () => {
+      if (state.rowSocket === socket) state.rowSocket = null;
+      if (state.protocol !== 'v2' || !syncEnabled() || !state.key) return;
+      setTimeout(() => {
+        if (state.protocol === 'v2' && syncEnabled() && state.key) ensureRowSocket();
+      }, 3000);
+    });
+
+    socket.addEventListener('error', () => socket.close());
+  } catch {
+    state.rowSocket = null;
+  }
+}
+
+/** Put a document rebuilt from rows into the shape the list and Settings already draw. */
+function applyRowsToState(next) {
+  const base = next ?? createDocument();
+  const withIcons = applyIcons(base, deviceIcons());
+  const filled = fitActivity({
+    ...withIcons,
+    activity: normaliseActivity(activityFor(withIcons, localActivity), Date.now)
+  });
+  const before = state.document ? sealedFingerprint(state.document) : '';
+  if (before === sealedFingerprint(filled)) return false;
+  state.document = filled;
+  applyPrefs();
+  render();
+  return true;
+}
+
+/** Every current row in key order; the one-time hydration for a place with nothing local. */
+async function pullRowManifest() {
+  const engine = ensureRowEngine();
+  let cursor = '';
+  for (;;) {
+    const page = await sync.manifest(cursor, 200);
+    await engine.applyServer(page.rows ?? []);
+    if (!page.next) {
+      await engine.setSeq(page.seq);
+      return;
+    }
+    cursor = page.next;
+  }
+}
+
+/** Pull every page after a sequence; a reset means the server's head is behind and the manifest wins. */
+async function pullRowChanges(since) {
+  const engine = ensureRowEngine();
+  let cursor = since;
+  for (;;) {
+    const page = await sync.changes(cursor, 200);
+    if (page.reset) {
+      await pullRowManifest();
+      return;
+    }
+    await engine.applyServer(page.rows ?? []);
+    const next = page.next ?? page.seq;
+    await engine.setSeq(next);
+    if (!page.next) return next;
+    cursor = page.next;
+  }
+}
+
+/**
+ * The v2 reconcile: seed or capture this device's changes, push and pull in one round trip, then
+ * rebuild the document from the rows. The sign-in and account creation above are shared with v1.
+ */
+async function reconcileRows() {
+  if (!state.rowKey) {
+    throw new SyncError('NEED_PHRASE', 'This device needs the phrase once to sync its rows.');
+  }
+
+  const engine = ensureRowEngine();
+  let absorbed = false;
+
+  if (!state.rowHydrated) {
+    /* Load the rows already on this device, but do not put them on screen yet: the local
+       document may hold an edit this device made offline, and capture below turns that edit into
+       rows before the rebuilt document replaces the screen. A place with no local vault at all
+       has nothing to preserve, so it takes the one-time manifest instead. */
+    const hydrated = await engine.hydrate();
+    state.rowHydrated = true;
+    if (!hydrated && holdsNothing()) {
+      await pullRowManifest();
+      absorbed = applyRowsToState(engine.document()) || absorbed;
+    }
+  }
+
+  await engine.capture(state.document);
+  const pending = await engine.pending();
+
+  if (pending.length > 0) {
+    const answer = await sync.syncRows({ since: await engine.seq(), rows: pending });
+    const rows = Array.isArray(answer.rows) ? answer.rows : [];
+    absorbed = (await engine.applyServer(rows)) || absorbed;
+
+    /* Only a row the server sent back is acknowledged; a reset or a partial answer leaves the
+       rest queued for the next attempt. */
+    const acknowledged = new Set(rows.map((row) => row.key));
+    await engine.ack(
+      pending.filter((row) => acknowledged.has(row.key)).map((row) => row.key)
+    );
+
+    if (answer.reset) {
+      await pullRowManifest();
+    } else {
+      await engine.setSeq(answer.next ?? answer.seq);
+      if (answer.next) await pullRowChanges(answer.next);
+    }
+  } else {
+    await pullRowChanges(await engine.seq());
+  }
+
+  if (applyRowsToState(engine.document())) absorbed = true;
+  if (absorbed) await saveNow({ push: false });
+  return absorbed;
+}
+
 /* ------------------------------------------------------------------ screens */
 
 /**
@@ -2208,6 +2425,7 @@ function enter({
   proofKeyText = null,
   proofAlg = null,
   authKey = null,
+  rowKey = null,
   key,
   iterations = PBKDF2_ITERATIONS,
   kdf = 'pbkdf2',
@@ -2224,6 +2442,12 @@ function enter({
   state.proofKeyText = proofKeyText;
   state.proofAlg = proofAlg;
   state.authKey = authKey ?? null;
+  state.rowKey = rowKey ?? null;
+  /* A new unlock is a new engine: the row store and its socket belong to the key that just
+     arrived, and a page that locked must not keep the previous account's queue open. */
+  closeRowSocket();
+  state.rowEngine = null;
+  state.rowHydrated = false;
   state.iterations = workFactorOf(iterations);
   state.kdf = kdf === 'argon2id' ? 'argon2id' : 'pbkdf2';
   state.key = key;
@@ -2450,6 +2674,7 @@ async function tryRemembered() {
       proofKey: remembered.proofKey ?? null,
       proofAlg: remembered.proofAlg ?? null,
       authKey: remembered.authKey ?? null,
+      rowKey: remembered.rowKey ?? null,
       key,
       /* The record holds the count this device sealed at; without it a remembered floor vault looked up as legacy on
          every later re-derivation (delete, sync prompt) and wrote its own count back wrong on the next save. */
@@ -2514,7 +2739,7 @@ async function handleUnlock(event) {
           return first !== candidate.accountId && (await sync.accountExists(candidate.accountId));
         }
       });
-    let { accountId, serverId, vaultKey, authKey, proofKey, proofKeyText, proofAlg, iterations, kdf: derivedKdf } = derived;
+    let { accountId, serverId, vaultKey, authKey, rowKey, proofKey, proofKeyText, proofAlg, iterations, kdf: derivedKdf } = derived;
     let stored = await store.load(accountId);
     let vaultDocument;
     let adopted = null;
@@ -2546,7 +2771,7 @@ async function handleUnlock(event) {
               vaultDocument = await openVault(alt.vaultKey, stored.sealed, accountId, localSealVersion(stored), {
                 allowLegacy: true
               });
-              ({ accountId, serverId, vaultKey, authKey, proofKey, proofKeyText, proofAlg, iterations } = alt);
+              ({ accountId, serverId, vaultKey, authKey, rowKey, proofKey, proofKeyText, proofAlg, iterations } = alt);
               stored = { ...stored, iterations };
               repaired = true;
               break;
@@ -2573,7 +2798,7 @@ async function handleUnlock(event) {
     /* A remembered device is remembered under both names, so it can sign in without the phrase:
        the vault key opens, the signing key proves, and the server's name is where it proves it. */
     if (rememberInput.checked) {
-      await store.remember(accountId, vaultKey, authKey, { serverId, proofKey });
+      await store.remember(accountId, vaultKey, authKey, { serverId, proofKey, rowKey });
     } else {
       await store.forget();
     }
@@ -2585,6 +2810,7 @@ async function handleUnlock(event) {
       proofKeyText,
       proofAlg,
       authKey,
+      rowKey,
       key: vaultKey,
       iterations,
       kdf: derivedKdf,
@@ -3063,7 +3289,7 @@ function forgetDeviceVault() {
     remove.disabled = true;
     remove.textContent = 'Deleting…';
     try {
-      await clearDevice({ vault: store });
+      await clearDeviceAndRows();
       /* Another tab still holds the key and would write the vault back to this device. */
       lockSignal.broadcast();
       location.reload();
@@ -3363,6 +3589,7 @@ async function commitNewVault(prepared) {
     serverId,
     vaultKey,
     authKey,
+    rowKey,
     proofKey,
     proofKeyText,
     proofAlg,
@@ -3382,6 +3609,7 @@ async function commitNewVault(prepared) {
     proofKeyText,
     proofAlg,
     authKey,
+    rowKey,
     key: vaultKey,
     iterations,
     kdf,
@@ -3483,7 +3711,7 @@ async function handleRestore() {
         : countPhraseWords(phrase) === 20
           ? 'argon2id'
           : 'pbkdf2';
-    const { accountId, serverId, vaultKey, authKey, proofKey, proofKeyText, proofAlg, iterations } =
+    const { accountId, serverId, vaultKey, authKey, rowKey, proofKey, proofKeyText, proofAlg, iterations } =
       await deriveAccount(phrase, {
         iterations: workFactorOf(sealed.iterations),
         kdf: backupKdf
@@ -3536,7 +3764,7 @@ async function handleRestore() {
     resealed.kdf = backupKdf;
     await store.save(accountId, resealed, version, { iterations: resealed.iterations, kdf: backupKdf });
     if (rememberInput.checked) {
-      await store.remember(accountId, vaultKey, authKey, { serverId, proofKey });
+      await store.remember(accountId, vaultKey, authKey, { serverId, proofKey, rowKey });
     } else {
       await store.forget();
     }
@@ -3548,6 +3776,7 @@ async function handleRestore() {
       proofKeyText,
       proofAlg,
       authKey,
+      rowKey,
       key: vaultKey,
       iterations,
       version,
@@ -5978,7 +6207,7 @@ function promptForSyncPhrase() {
       const typed = phrase.value;
       clearPhraseField(phrase);
       try {
-        const { accountId, serverId, authKey, proofKey, proofKeyText, proofAlg } = await deriveAccount(typed, {
+        const { accountId, serverId, authKey, rowKey, proofKey, proofKeyText, proofAlg } = await deriveAccount(typed, {
           iterations: state.iterations,
           kdf: state.kdf
         });
@@ -5986,7 +6215,7 @@ function promptForSyncPhrase() {
           throw new Error('That phrase does not match this vault.');
         }
         settled = true;
-        resolve({ serverId, authKey, proofKey, proofKeyText, proofAlg });
+        resolve({ serverId, authKey, rowKey, proofKey, proofKeyText, proofAlg });
         modal.close();
       } catch (problem) {
         error.textContent = clean(problem.message);
@@ -6822,7 +7051,7 @@ function openSettings() {
             danger: true
           });
           if (!sure) return;
-          await clearDevice({ vault: store });
+          await clearDeviceAndRows();
           /* Another tab still holds the key and would write the vault back to this device. */
           lockSignal.broadcast();
           location.reload();
@@ -7255,6 +7484,10 @@ async function lockVault({ broadcast = true } = {}) {
   state.proofKey = null;
   state.proofKeyText = null;
   state.authKey = null;
+  state.rowKey = null;
+  closeRowSocket();
+  state.rowEngine = null;
+  state.rowHydrated = false;
   /* A code is a secret like the phrase, so a lock drops it with everything else the page held. */
   forgetInvite();
   state.key = null;
