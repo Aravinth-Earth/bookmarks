@@ -11,11 +11,11 @@
  */
 
 /**
- * The extension build this server hands out.
+ * The extension build this server names.
  *
- * The file is served from this origin, so a friend can install without a store listing and without a GitHub account. The
- * digest is stated on the page and checked against the file by a test: a page that names one build while the server hands
- * out another is the worst kind of wrong, because both look fine.
+ * The parcel is published as a GitHub release, and GitHub serves the bytes; this origin serves no zip and the
+ * repository carries none. The page names the version, the size and the digest so a download can be checked, and
+ * `scripts/package-extension.mjs` prints those values from the build a release must attach.
  */
 const EXTENSION_REPO = 'Aravinth-Earth/bookmarks';
 const EXTENSION_VERSION = '0.2.15';
@@ -296,7 +296,7 @@ export const DOCS_PAGES = [
             `<tr><td>SHA-256</td><td><code class="digest">${EXTENSION_RELEASE.sha256}</code></td></tr>` +
             '</tbody></table>',
           `<a class="button" href="${EXTENSION_RELEASE.download}" rel="noopener">Download ${EXTENSION_RELEASE.file}</a>`,
-          'The file is attached to the GitHub release, and GitHub serves the bytes. Opening it does not install anything: it is the folder, zipped. Chrome, Brave and Edge on a desktop take it; a phone browser does not, and the vault works without it.'
+          'The file is attached to the GitHub release, and GitHub serves the bytes. This page names the version, the size and the digest above so the download can be checked. Opening it does not install anything: it is the folder, zipped. Chrome, Brave and Edge on a desktop take it; a phone browser does not, and the vault works without it.'
         ]
       },
       {
@@ -328,7 +328,7 @@ export const DOCS_PAGES = [
       {
         heading: 'Why there is no store listing',
         body: [
-          'A listing asks for a publisher account and a review, and it puts the extension in front of people who were not invited to a small test. Until then the build is a file, handed out here, and the guide is the place it is named: <strong>this page is the only source</strong>, so a link to a file somebody else hosts is not this build.'
+          'A listing asks for a publisher account and a review, and it puts the extension in front of people who were not invited to a small test. Until then the build is attached to a GitHub release, and this page names the exact one: the version, the size and the SHA-256 above. Download it from that release, then compare the digest — a different value means the file is not this build, whatever it is called.'
         ]
       }
     ]
