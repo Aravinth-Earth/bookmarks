@@ -1,0 +1,495 @@
+/* The guide is a standard documentation page: a contents column that stays, an article beside it, and one field that
+   filters the contents. Nothing moves, nothing loads late. */
+:root {
+  color-scheme: dark;
+  --bg: #0b0f14; --panel: #11161d; --line: #222a33; --line-strong: #30363d;
+  --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.65 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+html { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); color: var(--text); }
+
+a { color: var(--accent); text-underline-offset: 2px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 1.05rem 1.5rem 0.95rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.brand { color: var(--text); font-weight: 700; text-decoration: none; letter-spacing: -0.01em; font-size: 1.02rem; }
+.app-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0.15rem 0.1rem;
+  color: var(--muted);
+  font-size: 0.86rem;
+  text-decoration: none;
+}
+.app-link:hover { color: var(--text); }
+
+.shell {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 44rem) minmax(8rem, 11rem);
+  gap: 2.5rem;
+  align-items: start;
+  max-width: 88rem;
+  margin: 0 auto;
+  padding: 1.5rem 1.5rem 3rem;
+}
+
+/* The guide's index has no "on this page" column, so the third track is an empty column and the cards stop short of
+   the room the page has. Only that page (no .toc) takes the wider middle track; an article keeps its measure. The
+   legal shell below has no .toc either, and its own rule replaces this one. */
+.shell:not(:has(.toc)) {
+  grid-template-columns: 15rem minmax(0, 52rem);
+  max-width: 73rem;
+}
+
+/* ---- the contents, and the search that filters it ---------------------------------------- */
+.side {
+  position: sticky;
+  top: 1rem;
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  padding-right: 0.5rem;
+  /* A long contents list scrolls; the native bar at full weight is the heaviest line on the page, so it is drawn
+     from the panel and line tokens instead. */
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.side::-webkit-scrollbar { width: 0.5rem; height: 0.5rem; }
+.side::-webkit-scrollbar-track { background: transparent; }
+.side::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
+.side::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+
+.side details > summary { display: none; }
+
+.side .search { display: block; margin: 0 0 1rem; }
+.side .search input {
+  inline-size: 100%;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.5rem;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88rem;
+}
+.side .search input::placeholder { color: #6b7480; }
+
+.side nav { display: grid; gap: 1.15rem; }
+.group .page { display: block; color: var(--text); font-weight: 600; font-size: 0.95rem; text-decoration: none; }
+.group.is-current .page { color: var(--accent); }
+.group ul {
+  list-style: none;
+  margin: 0.35rem 0 0;
+  padding: 0 0 0 0.05rem;
+  border-left: 1px solid var(--line);
+  display: grid;
+  gap: 0.1rem;
+}
+.group li a {
+  display: block;
+  padding: 0.26rem 0.65rem;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+.group li a:hover { color: var(--text); }
+.side .none {
+  display: grid;
+  justify-items: start;
+  gap: 0.4rem;
+  margin: 0.7rem 0 0.2rem;
+  padding: 0.9rem;
+  border: 1px dashed var(--line-strong);
+  border-radius: 0.55rem;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+.side .none[hidden] { display: none; }
+.side .none strong { color: var(--text); font-size: 0.92rem; }
+.none-mark {
+  display: grid;
+  place-items: center;
+  inline-size: 2rem;
+  block-size: 2rem;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  background: var(--panel-2);
+  color: var(--muted);
+}
+.none-mark svg {
+  inline-size: 1.1rem;
+  block-size: 1.1rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.none-clear {
+  margin-top: 0.15rem;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.45rem;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.none-clear:hover { border-color: var(--accent); background: var(--panel); }
+.group-set + .group-set { margin-top: 1.3rem; }
+.group-title {
+  margin: 0 0 0.5rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* ---- reading furniture ----------------------------------------------------------------------- */
+.crumbs { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.7rem; color: var(--muted); font-size: 0.82rem; }
+.crumbs a { color: var(--muted); text-decoration: none; }
+.crumbs a:hover { color: var(--accent); }
+
+.toc { position: sticky; top: 1rem; align-self: start; font-size: 0.84rem; }
+.toc-title { margin: 0 0 0.7rem; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.toc ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.55rem; }
+.toc a { color: var(--muted); text-decoration: none; line-height: 1.4; }
+.toc a:hover { color: var(--accent); }
+
+/* Legal pages use the same shell without a contents filter or a page index. The prose is given a reading measure
+   narrower than a guide article: 54rem ran to about a hundred characters a line. */
+.legal .shell { grid-template-columns: 13rem minmax(0, 42rem); max-width: 61rem; }
+.legal-side nav { display: grid; gap: 0.4rem; }
+.side-label { margin: 0 0 0.5rem; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.legal-link { color: var(--muted); text-decoration: none; font-size: 0.9rem; }
+.legal-link:hover, .legal-link.is-current { color: var(--text); }
+.legal-link.is-current { font-weight: 600; }
+.legal-article section { margin-bottom: 2rem; }
+.legal-article h2 { margin: 0 0 0.6rem; }
+.legal-article p, .legal-article li { max-width: 68ch; line-height: 1.7; text-wrap: pretty; }
+.legal-cards { list-style: none; padding: 0; display: grid; gap: 0.8rem; }
+.legal-cards a { display: block; padding: 1rem 1.1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); text-decoration: none; }
+.legal-cards strong { display: block; color: var(--text); }
+.legal-cards span { display: block; margin-top: 0.3rem; color: var(--muted); font-size: 0.9rem; line-height: 1.55; }
+
+/* ---- the article -------------------------------------------------------------------------- */
+main { min-width: 0; }
+.kicker { margin: 0; color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.1em; }
+h1 { margin: 0.2rem 0 0.4rem; font-size: 2rem; letter-spacing: -0.02em; line-height: 1.2; }
+.lede { margin: 0 0 1.9rem; color: #c3ccd6; font-size: 1.06rem; }
+section { margin: 0 0 2.1rem; scroll-margin-top: 1rem; }
+h2 { margin: 0 0 0.55rem; font-size: 1.2rem; letter-spacing: -0.01em; }
+p { margin: 0 0 0.8rem; }
+strong { color: #fff; }
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+  background: var(--panel);
+  padding: 0.1rem 0.3rem;
+  border-radius: 0.3rem;
+}
+
+/* A digest is sixty-four characters with nothing to break on; without this it widens the page on a phone. */
+code.digest { overflow-wrap: anywhere; }
+
+pre {
+  margin: 0 0 0.9rem;
+  padding: 0.6rem 0.8rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  overflow-x: auto;
+}
+pre code { background: none; padding: 0; font-size: 0.86rem; }
+
+/* The one thing a reader should take away from a section, set apart from the prose around it. */
+.callout {
+  margin: 1rem 0 1.2rem;
+  padding: 0.85rem 1rem;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 0.45rem 0.45rem 0;
+  background: linear-gradient(90deg, rgba(88, 166, 255, 0.1), transparent);
+}
+.callout p { margin: 0; color: var(--text); }
+
+/* The download is the one action on the releases page, so it looks like a button rather than a word in a sentence. */
+a.button {
+  display: inline-block;
+  margin: 0.2rem 0 0.9rem;
+  padding: 0.55rem 0.95rem;
+  border: 1px solid var(--accent);
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: #cfe8ff;
+  font-weight: 600;
+  font-size: 0.94rem;
+  text-decoration: none;
+}
+a.button:hover { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+
+img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0.4rem 0 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+table { width: 100%; border-collapse: collapse; margin: 0.4rem 0 0.9rem; font-size: 0.94rem; }
+th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; }
+
+.cards { display: grid; gap: 0.7rem; padding: 0; margin: 0; list-style: none; }
+.cards a { display: grid; gap: 0.2rem; padding: 0.9rem 1rem; border: 1px solid var(--line); border-radius: 0.65rem; background: var(--panel); text-decoration: none; color: var(--text); }
+.cards a:hover { border-color: var(--line-strong); }
+.cards strong { font-size: 1rem; }
+.cards span { color: var(--muted); font-size: 0.86rem; }
+.cards em { color: #6b7480; font-size: 0.75rem; font-style: normal; }
+
+.pager { display: flex; justify-content: space-between; gap: 1rem; margin: 2.5rem 0 0; padding-top: 1rem; border-top: 1px solid var(--line); font-size: 0.9rem; }
+.pager a { text-decoration: none; }
+
+footer { max-width: 72rem; margin: 0 auto; padding: 1rem 1.5rem 2.5rem; color: var(--muted); font-size: 0.82rem; border-top: 1px solid var(--line); }
+footer a { display: inline-block; padding-block: 0.2rem; }
+
+@media (max-width: 60rem) {
+  .shell { display: block; padding-top: 1rem; }
+  .toc { display: none; }
+  .side { position: static; max-height: none; margin-bottom: 1.6rem; }
+  .side details > summary {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    cursor: pointer;
+    padding: 0.5rem 0.7rem;
+    border: 1px solid var(--line-strong);
+    border-radius: 0.5rem;
+    background: var(--panel);
+    font-size: 0.9rem;
+  }
+  .side details[open] > summary { margin-bottom: 0.7rem; }
+  h1 { font-size: 1.6rem; }
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px; height: 1px;
+  margin: -1px; padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---- the product introduction -------------------------------------------------------------- */
+/* A product page, not a document: a centred composition, a visible picture above the fold, coloured bands and a
+   coloured section index. The palette is set here so the guide and the legal pages keep their quieter treatment. */
+.about {
+  --about-blue: #58a6ff;
+  --about-teal: #2dd4bf;
+  --about-violet: #a78bfa;
+  --about-amber: #fbbf24;
+  --about-rose: #fb7185;
+  background:
+    radial-gradient(1100px 520px at 12% -8%, rgba(88, 166, 255, 0.16), transparent 62%),
+    radial-gradient(900px 480px at 92% 8%, rgba(167, 139, 250, 0.14), transparent 60%),
+    var(--bg);
+}
+.about .bar { background: rgba(17, 22, 29, 0.85); border-bottom-color: rgba(88, 166, 255, 0.25); }
+.about-nav { display: flex; gap: 1.3rem; flex-wrap: wrap; }
+.about-nav a { color: var(--muted); font-size: 0.88rem; text-decoration: none; }
+.about-nav a:hover { color: var(--about-blue); }
+
+/* Four links and a brand do not fit one phone line at the desktop gap; the old header left
+   “Terms” alone on a third line. Slightly tighter spacing keeps the links together under the
+   brand at 320, where they wrap as a group rather than orphaning one word. */
+@media (max-width: 40rem) {
+  .about-nav { gap: 0.85rem; }
+  .about-nav a { font-size: 0.84rem; }
+}
+
+.about-shell { display: block; max-width: 74rem; margin: 0 auto; padding: 2rem clamp(1.25rem, 5vw, 3.5rem) 4rem; counter-reset: about; }
+.about-shell > section { counter-increment: about; margin: 0 0 clamp(2.5rem, 5vw, 4rem); }
+.about-shell h1 {
+  margin: 0.6rem 0 0;
+  font-size: clamp(2.2rem, 5vw, 3.5rem);
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  background: linear-gradient(96deg, var(--text) 18%, var(--about-blue) 68%, var(--about-violet));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.about-shell h2 { margin: 0 0 1rem; font-size: clamp(1.45rem, 2.4vw, 1.85rem); letter-spacing: -0.02em; color: var(--text); }
+.about-shell h3 { margin: 0 0 0.45rem; font-size: 1.05rem; color: var(--text); }
+.about-shell p { max-width: 46rem; margin: 0.8rem 0 0; color: #c3ccd6; }
+
+.about-index {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  margin: 0 0 2rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--line);
+  background: rgba(11, 15, 20, 0.93);
+}
+.about-index p { margin: 0 0 0.45rem !important; font-size: 0.7rem !important; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted) !important; }
+.about-index ol { display: flex; gap: 1.2rem; margin: 0; padding: 0 0.2rem 0.2rem; list-style: none; overflow-x: auto; }
+.about-index a { color: var(--muted); font-size: 0.82rem; text-decoration: none; white-space: nowrap; }
+.about-index a:hover { color: var(--about-blue); }
+
+/* Nine sections do not fit across a phone. The row already scrolls; a fade at the right edge says
+   so, and the padding keeps the last link out of the fade once the row is scrolled to the end. */
+@media (max-width: 40rem) {
+  .about-index ol {
+    padding-right: 1.5rem;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent);
+  }
+}
+
+.about-flow { display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; gap: 0.7rem; align-items: stretch; margin: 1.6rem 0; }
+.about-flow-box { padding: 1.1rem 1.2rem; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.about-flow-tag { display: block; margin-bottom: 0.5rem; font-size: 0.66rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.about-flow-box strong { display: block; color: var(--text); }
+.about-flow-box p { max-width: none; margin-top: 0.45rem; font-size: 0.86rem; line-height: 1.55; }
+.about-flow-box-browser { border-top: 3px solid var(--about-blue); }
+.about-flow-box-server { border-top: 3px solid var(--about-violet); }
+.about-flow-box-extension { border-top: 3px solid var(--about-teal); }
+.about-flow-arrow { display: grid; place-items: center; color: var(--about-blue); font-size: 1.3rem; }
+
+.about-kicker {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  margin: 0 !important;
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--about-blue) !important;
+}
+.about-kicker::before {
+  content: counter(about, decimal-leading-zero);
+  display: inline-grid;
+  place-items: center;
+  min-width: 2rem;
+  height: 2rem;
+  border-radius: 7px;
+  background: linear-gradient(135deg, var(--about-blue), var(--about-violet));
+  color: #06121f;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0;
+}
+.about-lede { font-size: 1.13rem; line-height: 1.7; color: var(--text) !important; }
+.about-actions { display: flex; gap: 0.9rem; flex-wrap: wrap; margin-top: 1.8rem !important; }
+.about-button { display: inline-flex; align-items: center; min-height: 2.7rem; padding: 0.5rem 1.3rem; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--text); text-decoration: none; }
+.about-button:hover { border-color: var(--about-blue); text-decoration: none; }
+.about-button-primary { background: linear-gradient(120deg, var(--about-blue), var(--about-violet)); border-color: transparent; color: #06121f; font-weight: 700; }
+.about-button-primary:hover { filter: brightness(1.12); }
+.about-note { font-size: 0.88rem; }
+
+.about-hero { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 3rem; align-items: center; padding: 1rem 0 2rem; }
+.about-hero-art {
+  padding: 1rem;
+  border: 1px solid rgba(88, 166, 255, 0.35);
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(88, 166, 255, 0.22), rgba(167, 139, 250, 0.16));
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+}
+.about-hero-art .about-shot { margin: 0; }
+
+.about-shell > section:not(.about-hero):not(.about-close) {
+  padding: 2rem 2.2rem 2.2rem;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--about-blue);
+  border-radius: 0 14px 14px 0;
+  background: linear-gradient(180deg, rgba(88, 166, 255, 0.05), transparent 55%), var(--panel);
+}
+.about-shell > section:nth-of-type(3n) { border-left-color: var(--about-teal); }
+.about-shell > section:nth-of-type(3n + 1) { border-left-color: var(--about-violet); }
+.about-shell > section:nth-of-type(4n) { border-left-color: var(--about-amber); }
+
+.about-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1rem; }
+.about-card { padding: 1.2rem 1.3rem; border: 1px solid var(--line); border-top: 3px solid var(--about-blue); border-radius: 10px; background: var(--bg); }
+.about-card:nth-child(2) { border-top-color: var(--about-teal); }
+.about-card:nth-child(3) { border-top-color: var(--about-amber); }
+.about-card p { font-size: 0.93rem; line-height: 1.6; }
+.about-shot { margin: 1.6rem 0 0; }
+.about-shot img { display: block; width: 100%; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 10px; }
+.about-shot figcaption { margin-top: 0.6rem; color: var(--muted); font-size: 0.86rem; }
+
+.about-close {
+  padding: 3rem 2rem;
+  border: 1px solid rgba(88, 166, 255, 0.35);
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(88, 166, 255, 0.18), rgba(167, 139, 250, 0.14) 55%, rgba(45, 212, 191, 0.12));
+  text-align: center;
+}
+.about-close p { margin-left: auto; margin-right: auto; }
+.about-close .about-kicker { justify-content: center; }
+.about-close .about-actions { justify-content: center; }
+
+.about-footer { margin-top: 3.5rem; padding-top: 1.6rem; border-top: 1px solid var(--line); text-align: center; }
+.about-footer p { font-size: 0.86rem; }
+.about-footer p:first-child { display: flex; justify-content: center; gap: 1rem; flex-wrap: wrap; }
+.about-footer a { color: var(--about-blue); }
+
+@media (max-width: 56rem) {
+  .about-hero { grid-template-columns: 1fr; gap: 2rem; }
+  .about-shell > section:not(.about-hero):not(.about-close) { padding: 1.5rem; }
+  .about-flow { grid-template-columns: 1fr; }
+  .about-flow-arrow { display: none; }
+}
+
+/* A guide is a document: printing it should give the words, not the site around them. Chrome that only works with a
+   pointer (the bar, the contents filter, the previous/next pager) is dropped, and an address worth keeping is spelled
+   out after its link because a printed link cannot be followed. */
+@media print {
+  body { background: #fff; color: #000; }
+  .bar, .side, .pager, footer { display: none; }
+  .crumbs, .toc, .group-title, .about-index, .about-flow-arrow { display: none; }
+  .shell { display: block; padding: 0; max-width: none; }
+  article { max-width: none; }
+  a { color: inherit; text-decoration: underline; }
+  a[href^="http"]::after { content: " (" attr(href) ")"; font-size: 0.82em; overflow-wrap: anywhere; }
+  img { max-width: 100%; height: auto; }
+  h1, h2, h3 { break-after: avoid; }
+  pre, table, figure { break-inside: avoid; }
+  code { background: #f2f2f2; color: #000; }
+}
+
+/* A table cannot shrink below its columns; on a phone it scrolls in its own box rather than widening the page. */
+.table-wrap { overflow-x: auto; max-width: 100%; }
+
+/* The privacy table has four columns of prose. Without a floor the browser gave every cell a
+   letter-wide column on a phone instead of scrolling the wrapper; 40rem is the width the prose
+   needs to stay words rather than one letter per line. */
+.legal-article .table-wrap > table { min-width: 40rem; }

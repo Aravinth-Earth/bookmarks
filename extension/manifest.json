@@ -1,0 +1,50 @@
+{
+  "manifest_version": 3,
+  "name": "Bookmarks — collected links",
+  "version": "0.2.15",
+  "description": "Optional companion for a bookmark vault. Keeps a local list of the addresses you open, so you can add the ones worth keeping.",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "tabs",
+    "storage",
+    "alarms",
+    "unlimitedStorage"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "incognito": "spanning",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_title": "Bookmarks — collected links",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png",
+      "48": "icons/48.png",
+      "128": "icons/128.png"
+    }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src 'none'"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://bookmarks.332321.xyz/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "optional_permissions": [
+    "history"
+  ]
+}

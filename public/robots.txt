@@ -1,0 +1,7 @@
+# The vault is for people who were given its address; the guide is public.
+User-agent: *
+Allow: /docs
+Allow: /docs/
+Disallow: /
+
+Sitemap: https://bookmarks.332321.xyz/sitemap.xml

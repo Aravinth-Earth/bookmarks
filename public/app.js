@@ -1,0 +1,7386 @@
+/**
+ * Bookmarks — the page.
+ *
+ * Three jobs: unlock the vault, render the list, and write every change back through the
+ * crypto and storage modules. Nothing here talks to a server, and nothing here puts a
+ * bookmark, a name or a note into `innerHTML`: rows are built as nodes and filled with
+ * `textContent`, because the vault is user data and a bookmark name must never be markup.
+ */
+
+import {
+  SEARCH_CLEAR_DELAY_MS,
+  activityEvent,
+  addBookmark,
+  appendActivity,
+  changedSlot,
+  collectedIconFor,
+  createDocument,
+  deleteBookmark,
+  filterBookmarks,
+  fitActivity,
+  fitIconTries,
+  MAX_BOOKMARKS,
+  MAX_URL_LENGTH,
+  mergeDocuments,
+  normaliseActivity,
+  recordClick,
+  recordOpenHere,
+  searchNarrowsList,
+  setBookmarkIcon,
+  sortBookmarks,
+  recordUses,
+  togglePin,
+  updateBookmark,
+  useCount,
+  useSplit,
+  withCollectedIcon
+} from './bookmarks.js';
+import {
+  deriveAccount,
+  generateStrongPhrase,
+  openVault,
+  phraseProblem,
+  sealVault,
+  PBKDF2_ITERATIONS,
+  accountIdFromPhrase,
+  workFactorOf,
+  workFactorsToTry
+} from './crypto.js';
+import { derivationFor, kdfForPhrase } from './unlock-count.js';
+import {
+  optOutUsage,
+  sendUsage,
+  setUsageTier,
+  usageDecided,
+  usageDetail,
+  usageTier
+} from './usage.js';
+import { CLIPBOARD_CLEAR_MS, clearPhraseField, overwriteClipboard } from './hygiene.js';
+import { createLockSignal } from './lock-signal.js';
+import { SETTINGS_ROUTE, paneFromRoute, routeForPane, settingsRouteOpen } from './settings-route.js';
+import { documentForSeal } from './sealed-copy.js';
+import {
+  DETACHED_KEY,
+  ICON_CACHE_VERSION,
+  ICON_CACHE_VERSION_KEY,
+  PAUSE_KEY,
+  SIZE_KEY,
+  VIEW_KEY,
+  clearDevice,
+  clearDeviceStorage,
+  deviceId,
+  hostKey,
+  forgetLegacyIconMaps,
+  pruneIconTries
+} from './device-store.js';
+import { createVault, indexedDbAdapter } from './vault.js';
+import {
+  MAX_IMPORT_BYTES,
+  exportBrowserBookmarks,
+  exportPlain,
+  exportSealed,
+  importBrowserBookmarks,
+  importPlain,
+  linkHref,
+  mergeInto,
+  parseSealed,
+  sanitizeDocument
+} from './import-export.js';
+import { tileFor } from './tiles.js';
+import { applyIcons, isDataIcon, localIconsOf } from './icon-local.js';
+import { createIconStore } from './icon-store.js';
+import { activityFor, mergeActivity, stripActivity } from './activity-local.js';
+import { createLocalLog } from './local-log.js';
+import { OUTCOME_VALUE, fetchIconOutcome, fetchPageTitle, isAnswer, retryDelayMs, stampAnswers, sweepHosts, ICON_RETRY_ATTEMPTS } from './icons.js';
+import { SyncClient, SyncError, describeSyncFailure } from './sync.js';
+import { DEFAULT_VIEW, VIEW_NAMES, isView, nextView, viewToggleState } from './views.js';
+import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp } from './stamps.js';
+import { createBridge, isSnapshot } from './collector.js';
+import { DEFAULT_ORDER, ORDERS, addressLabel, barState, exclusionValue, fold, openCounts, siteOf, summarise } from './collected.js';
+
+const store = createVault(indexedDbAdapter());
+
+/* A pause is this browser's: the extension that counts is this one, and pausing here must not stop the tablet in the
+   other room. It is a moment in time, not a flag, so a pause survives a reload and ends by itself. */
+
+function pausedUntil() {
+  try {
+    const at = Number(localStorage.getItem(PAUSE_KEY));
+    return Number.isFinite(at) && at > Date.now() ? at : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function setPausedUntil(at) {
+  try {
+    if (at > Date.now()) localStorage.setItem(PAUSE_KEY, String(at));
+    else localStorage.removeItem(PAUSE_KEY);
+  } catch {
+    /* A browser that refuses storage still gets the pause for this session's pushes below. */
+  }
+  pausedNow = at;
+  pushCollectorPolicy();
+}
+
+let pausedNow = pausedUntil();
+
+/* The pictures the vault no longer carries, and the retry map that belongs to this device: read once at boot, kept in
+   memory for rendering, written back when the document changes. A device that cannot store them draws lettered tiles. */
+const iconStore = createIconStore();
+let localIcons = { icons: {}, collected: {}, tries: {} };
+
+/* The activity log is this device's too: the counts are sealed and sync, the lines that explain them stay here. */
+const localLog = createLocalLog();
+let localActivity = [];
+
+async function loadLocalActivity() {
+  localActivity = await localLog.read().catch(() => []);
+}
+
+/** Keep the device's copy in step with the document it is drawing, and write it. */
+function rememberActivity() {
+  if (!state.document) return Promise.resolve();
+  localActivity = mergeActivity(localActivity, state.document.activity);
+  return localLog.write(localActivity).catch(() => null);
+}
+
+const iconsReady = Promise.all([loadLocalIcons(), loadLocalActivity()]);
+
+async function loadLocalIcons() {
+  try {
+    const [icons, collected, tries] = await Promise.all([iconStore.icons(), iconStore.collected(), iconStore.tries()]);
+    /* The retry map is pruned where it is read, not when a sweep next writes it: a map from a build that kept plaintext
+       hostnames here survived every save (it was applied into the in-memory document and written back), so the names it
+       was meant to remove stayed on the device until an icon was fetched. */
+    let cachedVersion = null;
+    try {
+      cachedVersion = localStorage.getItem(ICON_CACHE_VERSION_KEY);
+    } catch {
+      /* A storage refusal only means the stamps cannot be versioned this launch. */
+    }
+    const stale = cachedVersion !== String(ICON_CACHE_VERSION);
+    const pruned = stale ? { kept: {}, dropped: 1 } : pruneIconTries(tries ?? {});
+    localIcons = {
+      icons: Object.fromEntries(icons ?? []),
+      collected: Object.fromEntries(collected ?? []),
+      tries: pruned.kept
+    };
+    if (stale) {
+      try {
+        localStorage.setItem(ICON_CACHE_VERSION_KEY, String(ICON_CACHE_VERSION));
+      } catch {
+        /* If it cannot be written, the next launch repeats the one retry; the set is still bounded. */
+      }
+    }
+    if (pruned.dropped > 0) {
+      void iconStore
+        .remember({ icons: localIcons.icons, collected: localIcons.collected, tries: localIcons.tries })
+        .catch(() => null);
+    }
+  } catch {
+    /* No store: the list still works, with letters instead of pictures. */
+  }
+}
+
+/** Take the pictures out of the document, keep them for this device, and remember them. */
+function rememberLocalIcons() {
+  if (!state.document) return Promise.resolve();
+  const held = localIconsOf(state.document);
+  localIcons = {
+    icons: { ...localIcons.icons, ...held.icons },
+    collected: { ...localIcons.collected, ...held.collected },
+    tries: { ...localIcons.tries, ...held.tries }
+  };
+  return iconStore.remember(localIcons).catch(() => null);
+}
+
+/* The device's pictures plus any still on the in-memory document, without writing them. */
+function deviceIcons() {
+  if (!state.document) return localIcons;
+  const held = localIconsOf(state.document);
+  localIcons = {
+    icons: { ...localIcons.icons, ...held.icons },
+    collected: { ...localIcons.collected, ...held.collected },
+    tries: { ...localIcons.tries, ...held.tries }
+  };
+  return localIcons;
+}
+
+/* Every tab holds its own key, so a lock has to be told to the others rather than assumed
+   to reach them. See lock-signal.js. */
+const lockSignal = createLockSignal();
+
+const state = {
+  /* The phrase's own id: the PBKDF2 salt, the vault's associated data and this device's store key.
+     It is what seals and saves, and it is not what the server calls the account. */
+  accountId: null,
+  /* The server's name for this account — the id its public key commits to — and the signing key
+     that proves it. Both are absent on a device remembered before ids were committed to a key,
+     and the phrase's own id is the name used then. */
+  serverId: null,
+  proofKey: null,
+  /* The public half of the signing key, kept only until the account is created: the server is
+     given it once and there is no reason to hold it after that. A vault reopened from a
+     remembered record has `null` here, and that is what asks for the phrase when sync is turned
+     on. */
+  proofKeyText: null,
+  /* The algorithm the public half names: `ed25519` for a legacy phrase, `mldsa44` for a strong one.
+     A creation sends it with the key; the server reads a missing algorithm as ed25519. */
+  proofAlg: null,
+  /* The signing key, non-extractable, and the credential a phrase's own id is signed with: the
+     account's base64url secret is the same bytes, so this key proves the same thing and cannot be
+     read back out. The secret itself is never kept — the creation is described by `proofKeyText`
+     and a sign-in by this key, so nothing on the page needs it. */
+  authKey: null,
+  /* The code an invite-only server asks for before it will create an account, and whether one is
+     owed. Both live in memory for one attempt: a code is spent when it is used, so a copy kept
+     anywhere would be a copy left behind. */
+  invite: '',
+  inviteNeeded: false,
+  key: null,
+  /* The count this vault's material was derived at. It rides with the record, because a box sealed at one count does
+     not open at another, and the phrase's own id (which names the record) never depended on the count. */
+  iterations: PBKDF2_ITERATIONS,
+  /* The KDF the vault was sealed with. Legacy vaults say pbkdf2; new and migrated ones say argon2id. */
+  kdf: 'pbkdf2',
+  version: 0,
+  remoteVersion: 0,
+  sealed: null,
+  document: null,
+  lastDeleted: null
+};
+
+const sync = new SyncClient();
+let syncBusy = false;
+let syncQueued = false;
+let syncTimer = 0;
+let syncLabel = '';
+/* The cap the account's copy is measured against, when the server has said; null for a vault that is not synced. */
+let capChars = null;
+/* Icon runs: four hosts are folded into the vault together, so a save is not pushed per icon. This
+   number no longer decides how fast requests go out — the queue in icons.js does, paced by the
+   Worker's own ceiling — and it is not a reason to think of the run as parallel. */
+const ICON_BATCH = 4;
+const ICON_SAVE_EVERY = 5;
+/* A host that answered "no icon" is not asked again by an ordinary sweep for a week. */
+const ICON_NONE_MS = 7 * 24 * 60 * 60 * 1000;
+/* A refusal is not a failure of the host, so it is retried rather than stamped — this is how many
+   times, at the pauses icons.js derives (`retryDelayMs`), before the run gives up. */
+let iconsBusy = false;
+/* The live count of a sweep. It is separate from the sync sentence: icon saves are local and do
+   not push, so the sync line must not repaint as if a sync were moving while they run. */
+let iconProgress = null;
+/* True once a name has been typed for the bookmark being added, so a suggestion never wins. */
+let nameTouched = false;
+let lastSyncedAt = 0;
+/* How many places are signed in to this account, as of the last sign-in or the last check. */
+let placesCount = null;
+/* The account's own dates, as the sign-in answer carried them, in milliseconds. */
+let vaultCreatedAt = null;
+let lastActivityAt = null;
+
+let saving = false;
+let dirty = false;
+let saveStamp = '';
+/* The pending clear of an opened search, so typing again can cancel it. */
+let searchClearTimer = 0;
+
+/* ------------------------------------------------------------------ elements */
+
+const $ = (id) => document.getElementById(id);
+
+const lockView = $('lock-view');
+const appView = $('app-view');
+const lockForm = $('lock-form');
+const phraseInput = $('phrase');
+const phraseCount = document.querySelector('#phrase-count');
+const rememberInput = $('remember');
+const lockError = $('lock-error');
+const unlockButton = $('unlock-button');
+const newVaultButton = $('new-vault-button');
+const restoreButton = $('restore-button');
+const restorePending = $('restore-pending');
+const restorePendingName = $('restore-pending-name');
+const restorePendingOther = $('restore-pending-other');
+const restorePendingCancel = $('restore-pending-cancel');
+const restorePendingGo = $('restore-pending-go');
+
+const searchInput = $('search');
+const sortInput = $('sort');
+const settingsButton = $('settings-button');
+const lockButton = $('lock-button');
+const syncIndicator = $('sync-indicator');
+const iconSuggestion = $('icon-suggestion');
+const settingsView = $('settings-view');
+const settingsBody = $('settings-body');
+const settingsBack = $('settings-back');
+const lockWelcome = $('lock-welcome');
+const lockNote = $('lock-note');
+const welcomeCreate = $('welcome-create');
+const welcomeOpen = $('welcome-open');
+const welcomeRestore = $('welcome-restore');
+const deviceNote = $('lock-device-note');
+const viewToggle = $('view-toggle');
+const addForm = $('add-form');
+const addToggle = $('add-toggle');
+const addCancel = $('add-cancel');
+const addUrl = $('add-url');
+const addName = $('add-name');
+const addStart = $('add-start');
+const list = $('list');
+const empty = $('empty');
+const viewHint = $('view-hint');
+const collected = $('collected');
+const collectedList = $('collected-list');
+const collectedCount = $('collected-count');
+const collectedBar = $('collected-bar');
+const collectedBarCount = $('collected-bar-count');
+const collectedScope = $('collected-scope');
+const collectedAddButton = $('collected-add');
+const collectedDismissButton = $('collected-dismiss');
+const collectedExcludeButton = $('collected-exclude');
+const vaultStatus = $('vault-status');
+const status = $('status');
+const syncRefusal = $('sync-refusal');
+const syncRefusalDismiss = $('sync-refusal-dismiss');
+
+/* ------------------------------------------------------------------ appearance */
+
+/* How the list looks is a device preference, not vault data: it is not worth a write to the
+   sealed blob every time a size changes, and it must be readable before the vault is open. The
+   keys live in device-store.js with the rest of the device's own storage. */
+const VIEWS = new Set(VIEW_NAMES);
+const SIZES = new Set(['small', 'medium', 'large']);
+
+function readPref(key, allowed, fallback) {
+  try {
+    const value = localStorage.getItem(key);
+    return allowed.has(value) ? value : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writePref(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* Storage is unavailable; the choice lasts for this session only. */
+  }
+}
+
+let currentView = readPref(VIEW_KEY, VIEWS, DEFAULT_VIEW);
+let currentSize = readPref(SIZE_KEY, SIZES, 'medium');
+
+function applyAppearance() {
+  list.dataset.view = currentView;
+  /* The collected section is the same rows in the same two views, so it moves with the toggle instead of waiting
+     for the next render. */
+  collectedList.dataset.view = currentView;
+  applyListRoles();
+  document.documentElement.dataset.size = currentSize;
+  renderViewToggle();
+  /* Pills are for opening pages; editing and deleting live in the list, so say where they are. */
+  viewHint.hidden =
+    currentView !== 'pills' || (state.document?.bookmarks.length ?? 0) === 0;
+
+  /* The collected section is the same rows in the same two views, and the bar belongs to the list: toggling has to
+     repaint it now rather than waiting for the next render. */
+  if (state.document) renderCollected();
+  /* Rules are reference material for the table view only; the pill view stays a clean wall of pages. */
+  renderRules();
+}
+
+/**
+ * The toggle shows the view a tap moves to, so its icon and its accessible name always describe
+ * the next state. A hidden label would leave the button unnamed, which is why the name is set
+ * on the button itself.
+ */
+function renderViewToggle() {
+  const { target, label, title } = viewToggleState(currentView);
+  viewToggle.setAttribute('aria-label', label);
+  viewToggle.title = title;
+  viewToggle.dataset.view = currentView;
+  const path = viewToggle.querySelector('path');
+  path?.setAttribute('d', target === 'list' ? ICON_PATHS.list : ICON_PATHS.pills);
+}
+
+/** One tap, not two: the only other view is the one the toggle names. */
+function switchView() {
+  if (!state.document) return;
+  currentView = nextView(currentView);
+  writePref(VIEW_KEY, currentView);
+  applyAppearance();
+  /* The view is this device's, like the text size: it is a way of reading a list, not a fact about the vault. It used
+     to be written into the vault as well, so another device's choice — or the one a merge carried — replaced this
+     device's the next time the page opened. */
+}
+
+/* --------------------------------------------------------------- small helpers */
+
+function el(tag, props = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === 'class') node.className = value;
+    else if (key === 'text') node.textContent = value;
+    else if (key === 'dataset') Object.assign(node.dataset, value);
+    else if (key in node) node[key] = value;
+    else node.setAttribute(key, value);
+  }
+  for (const child of [].concat(children)) {
+    if (child !== null && child !== undefined && child !== false) node.append(child);
+  }
+  return node;
+}
+
+function clean(message) {
+  return String(message ?? '').replace(/^bookmarks:\s*/i, '');
+}
+
+function messageFor(error) {
+  const message = clean(error?.message ?? 'Something went wrong.');
+
+  /* One sentence for every refused phrase, so the wording names the attempt and not the
+     account. */
+  if (
+    /not registered on the server|does not open a vault on this server|refused the sign-in|bad_proof/i.test(
+      message
+    )
+  ) {
+    return 'That phrase does not open a vault. Check the words, or create a new vault.';
+  }
+
+  if (/holds a vault for a different phrase/.test(message)) {
+    return 'This device already holds a different vault. Clear it in Settings first, or enter the phrase that matches it.';
+  }
+  if (/was not sealed under this key/.test(message)) {
+    return 'That phrase does not open this vault.';
+  }
+  return message;
+}
+
+function labelOf(bookmark) {
+  return bookmark.name || bookmark.search || bookmark.hostname;
+}
+
+/**
+ * The sentence the import dialog uses for an entry it cannot read, for the same loss when the
+ * entry arrived with a document instead of a file: one refused URL is left out, never fatal.
+ */
+function droppedSentence(dropped) {
+  return `${dropped} could not be read and ${dropped === 1 ? 'was' : 'were'} left out.`;
+}
+
+const ICON_PATHS = {
+  pin: 'M12 3.6l2.5 5.1 5.6.8-4.1 4 1 5.6-5-2.6-5 2.6 1-5.6-4.1-4 5.6-.8z',
+  edit: 'M4 20h4L19 9l-4-4L4 16v4zM14.5 5.5l4 4',
+  remove: 'M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13',
+  /* The view toggle draws the view it switches to: three lines for the table, four tiles for
+     the pills. */
+  list: 'M4 7h16M4 12h16M4 17h16',
+  pills: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+  /* The empty screen's own marks: a saved page for a vault that has none, a looking glass for
+     a search that found nothing. */
+  bookmark: 'M6 4h12v16l-6-4-6 4z',
+  /* The server copy's mark, for the first-run choice between it and this device. */
+  cloud: 'M7.5 18.5h9a3.75 3.75 0 0 0 .4-7.48 5.5 5.5 0 0 0-10.7-1.05A3.75 3.75 0 0 0 7.5 18.5z',
+  search: 'M10.5 4.5a6 6 0 1 1 0 12a6 6 0 1 1 0-12M15.5 15.5 20 20',
+  /* The picture sweep's ask: a small sparkle, quiet enough to sit in a line of text. */
+  sparkle: 'M12 4l1.6 4.9L18.5 10.5l-4.9 1.6L12 17l-1.6-4.9L5.5 10.5l4.9-1.6z'
+};
+
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', ICON_PATHS[name]);
+  svg.append(path);
+  return svg;
+}
+
+/* ------------------------------------------------------------------- modals */
+
+let activeModal = null;
+
+function closeModal() {
+  activeModal?.close();
+}
+
+function openModal({ title, body = [], actions = [], onClose = null }) {
+  closeModal();
+
+  const root = $('modal-root');
+  const dialog = el('div', {
+    class: 'modal',
+    role: 'dialog',
+    'aria-modal': 'true',
+    'aria-label': title
+  });
+
+  const closeButton = el('button', {
+    class: 'modal-close',
+    type: 'button',
+    'aria-label': 'Close',
+    text: '✕'
+  });
+
+  dialog.append(
+    el('div', { class: 'modal-header' }, [
+      el('h2', { class: 'modal-title', text: title }),
+      closeButton
+    ]),
+    el('div', { class: 'modal-body' }, body)
+  );
+  if (actions.length) dialog.append(el('div', { class: 'modal-actions' }, actions));
+
+  const backdrop = el('div', { class: 'modal-backdrop' }, dialog);
+  root.append(backdrop);
+
+  const previousFocus = document.activeElement;
+  document.body.classList.add('modal-open');
+
+  function onKeydown(event) {
+    if (event.key === 'Escape') {
+      /* The page has its own Escape handlers; one keypress must not close the dialog and the form behind it. */
+      event.stopPropagation();
+      event.preventDefault();
+      close();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+
+    const focusable = [...dialog.querySelectorAll(
+      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+    )].filter((node) => !node.disabled);
+
+    if (focusable.length === 0) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  function close() {
+    if (!activeModal) return;
+    activeModal = null;
+    backdrop.remove();
+    document.body.classList.remove('modal-open');
+    document.removeEventListener('keydown', onKeydown, true);
+    previousFocus?.focus?.();
+    onClose?.();
+  }
+
+  closeButton.addEventListener('click', close);
+  backdrop.addEventListener('click', (event) => {
+    if (event.target === backdrop) close();
+  });
+  document.addEventListener('keydown', onKeydown, true);
+
+  activeModal = { close, dialog };
+  requestAnimationFrame(() => {
+    const body = dialog.querySelector('.modal-body');
+    const actions = dialog.querySelector('.modal-actions');
+    const target =
+      /* The chip row is a map of the sheet, not the first control: it is skipped when the keyboard is placed. */
+      body?.querySelector('input, textarea, select, .button-primary, button:not(.settings-chip)') ??
+      actions?.querySelector('.button-primary, button') ??
+      closeButton;
+    target?.focus();
+  });
+
+  return activeModal;
+}
+
+/** A yes/no question, resolved with the button the person chose (or false on close). */
+function askModal({ title, body, confirmLabel = 'Continue', cancelLabel = 'Cancel', danger = false }) {
+  return new Promise((resolve) => {
+    let settled = false;
+
+    function finish(value) {
+      if (settled) return;
+      settled = true;
+      modal.close();
+      resolve(value);
+    }
+
+    const modal = openModal({
+      title,
+      body,
+      actions: [
+        el('button', {
+          class: 'button button-quiet',
+          type: 'button',
+          text: cancelLabel,
+          onclick: () => finish(false)
+        }),
+        el('button', {
+          class: `button ${danger ? 'button-danger' : 'button-primary'}`,
+          type: 'button',
+          text: confirmLabel,
+          onclick: () => finish(true)
+        })
+      ],
+      onClose: () => {
+        if (!settled) {
+          settled = true;
+          resolve(false);
+        }
+      }
+    });
+  });
+}
+
+/* ------------------------------------------------------------------- status */
+
+let statusTimer = 0;
+
+/* The one way out of a stale write, repeated wherever the status line is written while it is true. */
+function staleOfferButton() {
+  return el('button', {
+    type: 'button',
+    text: 'Use the newer copy',
+    onclick: () => {
+      clearTimeout(statusTimer);
+      status.classList.remove('visible');
+      void adoptNewestCopy();
+    }
+  });
+}
+
+function announce(text, { action, onAction, duration = 3200 } = {}) {
+  clearTimeout(statusTimer);
+  status.hidden = false;
+  status.replaceChildren(document.createTextNode(text));
+
+  if (action) {
+    status.append(
+      el('button', {
+        type: 'button',
+        text: action,
+        onclick: () => {
+          clearTimeout(statusTimer);
+          status.classList.remove('visible');
+          onAction?.();
+        }
+      })
+    );
+  }
+
+  /* A tab that has not read the newer copy cannot get out of that state by waiting, so the offer stays with whatever
+     else the line is saying (an "Added …" from the next edit used to replace it) and the line does not fade. */
+  if (staleWrite && action !== 'Use the newer copy') status.append(staleOfferButton());
+  status.classList.add('visible');
+  statusTimer = staleWrite ? 0 : setTimeout(() => clearStatus(), duration);
+}
+
+/**
+ * Take the last message off the screen, button and all.
+ *
+ * The pill fades after its time; the Undo button inside it used to stay in the tab order and stay in the tree, so
+ * focus could vanish into something invisible. A locked vault also used to keep the last "Added …" sentence, which
+ * is a bookmark's name on a screen that is supposed to show nothing.
+ */
+function clearStatus() {
+  clearTimeout(statusTimer);
+  status.classList.remove('visible');
+  status.replaceChildren();
+  status.hidden = true;
+}
+
+function setVaultStatus(text) {
+  vaultStatus.textContent = text;
+}
+
+/**
+ * What the toolbar says about sync, without opening anything.
+ *
+ * Three states and no more: off, on, and a problem. The label carries the same words the title does, so a screen
+ * reader hears the state rather than a decorative cloud.
+ */
+function updateSyncIndicator() {
+  if (!syncIndicator) return;
+  const on = syncEnabled();
+  const problem = on && lastSyncNotice !== '';
+  const state = !on ? 'off' : problem ? 'error' : 'on';
+  const words = !on ? 'Sync is off' : problem ? `Sync: ${lastSyncNotice}` : 'Sync is on';
+  /* The state and the action, because the button now does something: a screen reader hears both, and the tooltip says
+     what a press will do rather than only what is true. */
+  const action = on ? 'Turn sync off' : 'Turn sync on';
+
+  syncIndicator.dataset.state = state;
+  syncIndicator.setAttribute('aria-label', `${words}. ${action}`);
+  syncIndicator.title = `${words} — ${action.toLowerCase()}`;
+}
+
+/**
+ * The pictures are this device's cache, not vault content, so a device that just loaded the vault has none.
+ * The app does not sweep hostnames by itself — that would tell the server every site in the vault without
+ * the person asking — so the way to get them is visible instead of buried in Settings.
+ */
+function updateIconSuggestion() {
+  if (!iconSuggestion) return;
+  const missing = state.document?.bookmarks.filter((bookmark) => !bookmark.icon).length ?? 0;
+  if (!state.key || missing === 0) {
+    iconSuggestion.hidden = true;
+    iconSuggestion.replaceChildren();
+    return;
+  }
+  /* The mark is decoration and the span carries the words, so the button's accessible name stays the
+     exact sentence a screen reader read before. The count is an action, not a floating label. */
+  iconSuggestion.replaceChildren(
+    icon('sparkle'),
+    el('span', {
+      class: 'icon-suggestion-text',
+      text: iconProgress
+        ? `Fetching icons… ${iconProgress.done}/${iconProgress.total}`
+        : `Fetch ${missing} missing icon${missing === 1 ? '' : 's'}`
+    })
+  );
+  iconSuggestion.hidden = false;
+  iconSuggestion.disabled = Boolean(iconProgress);
+  iconSuggestion.dataset.state = iconProgress ? 'busy' : 'idle';
+  iconSuggestion.setAttribute('aria-busy', iconProgress ? 'true' : 'false');
+  iconSuggestion.title = 'Asks this server for each site’s icon; the site names are sent in the request.';
+}
+
+function updateStatusLine() {
+  /* The toolbar's sync button is not part of the count sentence: it says its own state, and it has to say it for an
+     empty vault too — the early return below used to leave it reading the words in the HTML, so a press looked like it
+     did nothing. */
+  updateSyncIndicator();
+  updateIconSuggestion();
+
+  /* The icon button carries the sweep's count. The status line stays the vault's own line, so
+     the same progress is not printed twice. */
+
+  const count = state.document?.bookmarks.length ?? 0;
+  /* The empty state already says there are none, so the line under it would be a second sentence about a zero.
+     It comes back with the first bookmark. */
+  if (count === 0) {
+    setVaultStatus('');
+    return;
+  }
+  const noun = count === 1 ? 'bookmark' : 'bookmarks';
+  /* A refused write is the one state where the line must not say saved: the count on screen is this tab's, and the
+     device holds a version that does not include it. */
+  const suffix = staleWrite
+    ? ' · not saved — this tab is behind'
+    : saveFailed
+      ? ' · not saved — the change is in this tab only'
+      : saveStamp
+        ? ` · saved ${saveStamp}`
+        : ' · stored on this device';
+  const syncSuffix = syncEnabled() ? ` · ${syncLabel || 'Not synced'}` : '';
+  setVaultStatus(`${count} ${noun}${suffix}${syncSuffix}`);
+}
+
+/* --------------------------------------------------------------- app version */
+
+/* The Worker is the only place the running version is written down; the page keeps its answer
+   for the session and states it nowhere else. A failed answer leaves the version unstated,
+   because a stored one would outlive the deploy it describes. */
+let runningVersion = '';
+
+async function loadVersion() {
+  try {
+    const response = await fetch('/api/health', {
+      headers: { accept: 'application/json' }
+    });
+    if (!response.ok) return;
+
+    const payload = await response.json();
+    const version = typeof payload?.version === 'string' ? payload.version.trim() : '';
+    if (version === '') return;
+
+    runningVersion = version;
+    vaultStatus.title = `Version ${version}`;
+    /* The row that shows it is drawn before this answer arrives, so it is repainted where it stands rather than
+       waiting for the next time Settings is opened. */
+    const row = document.querySelector('[data-setting="version"] span');
+    if (row) row.textContent = `Version ${version}`;
+  } catch {
+    /* Offline, or the first run before the Worker answers: nothing is shown. */
+  }
+}
+
+/* -------------------------------------------------------------------- saving */
+
+/**
+ * A save the device refused because another tab had already moved the vault on.
+ *
+ * The write is not lost to a crash and not a bug in the seal: this tab is one version behind, and the copy that won
+ * is sitting on this device, readable with the key this tab already holds. Saying "saved" while that is true was
+ * the lie; the answer is a status line that says so and one action that reads the newer copy.
+ */
+let staleWrite = false;
+
+/* A write the device refused for any other reason — a quota, a closed database, a transient error. The change is on
+   screen and in this tab, and it is not on the device: the line under the list has to say that, and the page has to
+   try again by itself, because a transient quota often clears without the person touching anything. */
+let saveFailed = false;
+let saveRetryTimer = 0;
+const SAVE_RETRY_MS = 15000;
+
+function scheduleSaveRetry() {
+  if (saveRetryTimer) return;
+  saveRetryTimer = setTimeout(() => {
+    saveRetryTimer = 0;
+    if (state.key && saveFailed) void saveNow();
+  }, SAVE_RETRY_MS);
+}
+
+async function saveNow({ push = true } = {}) {
+  if (!state.key) return;
+  /* Another tab moved the vault on. This tab may not write until it has read the copy that won: the version it would
+     claim is behind, and a retry that invented the next number wrote this tab's older document over the newer one. */
+  if (staleWrite) return;
+  if (saving) {
+    dirty = true;
+    return;
+  }
+
+  saving = true;
+  let savedOk = false;
+  /* Nothing below may move the number this tab writes at unless the write lands: the seal and the version go together,
+     and a failed attempt that kept the increment let a later save skip past the copy it had refused to follow. */
+  const versionBefore = state.version;
+  try {
+    do {
+      dirty = false;
+      /* A lock may have arrived while the previous pass was still sealing. Nothing further is
+         written once the key is gone. */
+      if (!state.key) return;
+      /* A library near the free copy's size leaves the log less room; the oldest lines go before
+         the seal, so the log can never be why a push is refused. */
+      state.document = fitActivity(state.document);
+      state.version += 1;
+      /* Sealed at the number the server will give it, so a later read under any other number
+         refuses instead of handing back older bytes. */
+      const sealed = await sealVault(
+        state.key,
+        /* What is sealed is the list; the pictures and the log are this device's and are stored beside it. */
+        documentForSeal(state.document),
+        state.accountId,
+        state.remoteVersion + 1
+      );
+      void rememberLocalIcons();
+      void rememberActivity();
+      /* The count rides on the box and in the record: a backup exported from this page, and the device's own record,
+         both have to say how the material was derived before anything can be opened again. The derivation is the other
+         half of that sentence — a box sealed under Argon2id does not open under PBKDF2. */
+      sealed.iterations = state.iterations;
+      sealed.kdf = state.kdf === 'argon2id' ? 'argon2id' : 'pbkdf2';
+      await store.save(state.accountId, sealed, state.version, { iterations: state.iterations, kdf: state.kdf });
+      state.sealed = sealed;
+    } while (dirty);
+
+    saveStamp = formatClock(Date.now());
+    staleWrite = false;
+    saveFailed = false;
+    clearTimeout(saveRetryTimer);
+    saveRetryTimer = 0;
+    updateStatusLine();
+    savedOk = true;
+  } catch (error) {
+    state.version = versionBefore;
+    if (error?.code === 'STALE_WRITE') {
+      handleStaleWrite();
+    } else {
+      saveFailed = true;
+      updateStatusLine();
+      announce(`Could not save: ${clean(error.message)}`, { duration: 6000 });
+      scheduleSaveRetry();
+    }
+  } finally {
+    saving = false;
+  }
+
+  if (savedOk && push) scheduleSync();
+}
+
+function handleStaleWrite() {
+  staleWrite = true;
+  updateStatusLine();
+  announce('Another tab has a newer copy, so this change was not saved.', {
+    action: 'Use the newer copy',
+    duration: 15000,
+    onAction: () => void adoptNewestCopy()
+  });
+}
+
+/**
+ * Read the copy that won, with the key this tab already holds.
+ *
+ * No phrase: the tab is unlocked, the record is this account's, and the only thing that changed is which version is
+ * newest. What it costs is the change that was refused, which is why the offer named that before it was pressed.
+ */
+async function adoptNewestCopy() {
+  if (!state.key) return;
+  try {
+    const stored = await store.load(state.accountId);
+    if (!stored.sealed) throw new Error('this device holds no copy of the vault');
+    const next = await openVault(state.key, stored.sealed, state.accountId, localSealVersion(stored), {
+      allowLegacy: true
+    });
+    const { document: safeDocument, dropped } = sanitizeDocument(next);
+    state.document = fitActivity({
+      ...safeDocument,
+      activity: normaliseActivity(safeDocument.activity, Date.now)
+    });
+    /* The version the device holds is the one the next write has to follow; the server's number is unchanged by a
+       local conflict and is left alone. */
+    state.version = stored.version;
+    state.sealed = stored.sealed;
+    staleWrite = false;
+    /* Nothing was saved by this tab in the end, so the line loses the old saved time rather than wearing it: what it
+       can say honestly is that the vault is stored on this device. */
+    saveStamp = '';
+    applyPrefs();
+    render();
+    /* The adopted copy's preferences are the vault's now: the extension must be told, and an open Settings page still
+       shows the controls of the tab that lost (a min-visits select reading 2 over a vault that says 1). */
+    pushCollectorPolicy();
+    if (settingsOpen()) repaintSettings();
+    updateStatusLine();
+    announce(
+      dropped > 0
+        ? droppedSentence(dropped)
+        : 'Loaded the newer copy from this device. The change that could not be saved is not in it.'
+    );
+  } catch (error) {
+    announce(`Could not read the newer copy: ${clean(error.message)}`, { duration: 8000 });
+  }
+}
+
+/* -------------------------------------------------------------- preferences */
+
+const SORT_MODES = new Set(['clicks', 'recent', 'name', 'lastClicked']);
+
+/**
+ * The only writer for the preferences that travel with the vault.
+ *
+ * The whole object is stamped so a merge can tell which device changed it last. A write that did
+ * not stamp would lose to any copy that did, so every preference change goes through here.
+ */
+function setPrefs(patch) {
+  state.document = {
+    ...state.document,
+    prefs: { ...(state.document.prefs ?? {}), ...patch, updatedAt: Date.now() }
+  };
+}
+
+/**
+ * Put the document's preferences on the controls. Called on entry and after every merge: a
+ * preference that arrived in a merge has to reach the select and the view, otherwise the control
+ * shows a value the document does not hold until the next reload. A vault with no stored view
+ * keeps the one this browser last used.
+ */
+function applyPrefs() {
+  const prefs = state.document?.prefs ?? {};
+  sortInput.value = SORT_MODES.has(prefs.sort) ? prefs.sort : 'clicks';
+  /* `prefs.view` was a synced setting for a while. It is read for nothing now: the device keeps its own view. */
+  writePref(VIEW_KEY, currentView);
+  applyAppearance();
+  if (prefs.sync !== true) {
+    clearSyncRefusal({ reset: true });
+    forgetInvite();
+  }
+}
+
+/* ---------------------------------------------------------------------- sync */
+
+/**
+ * Turn sync on, or off — from the Settings row and from the toolbar's sync button.
+ *
+ * The two are the same action, so they are the same code: a toolbar button that only *looked* like a control was an
+ * empty box with a tooltip, and a second copy of this flow would be a second place for the rollback to drift. The
+ * Settings sheet stays where it is when it is open; a press from the toolbar closes nothing, because nothing is open.
+ */
+async function toggleSyncEnabled() {
+  const enable = !syncEnabled();
+  /* The creation is described by the committed name and the public half of the signing key, so the phrase is asked
+     for when this page does not hold them: a vault created a moment ago does, and one reopened from a remembered
+     record does not. */
+  if (enable && (typeof state.proofKeyText !== 'string' || !committedName(state.serverId))) {
+    const derived = await promptForSyncPhrase();
+    if (!derived) return;
+
+    state.serverId = derived.serverId;
+    state.proofKey = derived.proofKey;
+    state.proofKeyText = derived.proofKeyText;
+    state.proofAlg = derived.proofAlg;
+    state.authKey = derived.authKey;
+    const remembered = await store.readRemembered();
+    if (remembered) {
+      await store.remember(state.accountId, remembered.key, derived.authKey, {
+        serverId: derived.serverId,
+        proofKey: derived.proofKey
+      });
+    }
+  }
+
+  setPrefs({ sync: enable });
+  render();
+  await saveNow({ push: false });
+
+  if (!syncEnabled()) {
+    /* Best-effort marker: the operator can tell a paused cloud copy from an abandoned one.
+       The logout is still done when the marker cannot be written. */
+    await sync.pause();
+    await sync.logout();
+    setSyncStatus('');
+    clearSyncRefusal({ reset: true });
+    /* Off is not the same vault: the code was for a server this vault no longer talks to. */
+    forgetInvite();
+    if (settingsOpen()) repaintSettings();
+    announce('Sync is off. This vault stays on this device; the cloud copy is kept.');
+    return;
+  }
+
+  clearSyncRefusal({ reset: true });
+  await syncNow();
+
+  /* A creation that was refused leaves the preference on and nothing syncing, which is the state that made the switch
+     look like it lied. An invite question is a real reason to wait, so it keeps the preference; every other failure
+     puts it back and says so. */
+  if (!sync.signedIn && !state.inviteNeeded && !syncInFlightOkay()) {
+    setPrefs({ sync: false });
+    render();
+    await saveNow({ push: false });
+    /* The refusal keeps its own sentence; this only says the switch went back. */
+    announce('Sync could not be turned on. It is off again.');
+  } else {
+    announce(syncLabel || 'Sync is on for this vault.');
+  }
+  if (settingsOpen()) repaintSettings();
+}
+
+/**
+ * Whether the last reconcile actually left a session. `sync.signedIn` is the authority; this is only the question
+ * the settings switch asks before it decides to roll the preference back.
+ */
+function syncInFlightOkay() {
+  return sync.signedIn === true;
+}
+
+function syncEnabled() {
+  return state.document?.prefs?.sync === true;
+}
+
+/* This device deliberately deleted the cloud copy and kept the local vault. Only this device may
+   offer to re-create the same id with a fresh code; other devices still see an ended account. */
+function detachedHere() {
+  try {
+    return state.accountId !== null && localStorage.getItem(DETACHED_KEY) === String(state.accountId);
+  } catch {
+    return false;
+  }
+}
+
+function rememberDetached() {
+  try {
+    if (state.accountId !== null) localStorage.setItem(DETACHED_KEY, String(state.accountId));
+  } catch {
+    /* A storage refusal keeps the decision for this page's lifetime only. */
+  }
+}
+
+function forgetDetached() {
+  try {
+    localStorage.removeItem(DETACHED_KEY);
+  } catch {
+    /* Nothing to remove. */
+  }
+}
+
+/**
+ * A refusal to create the account is not a passing message, so it is not shown in the status
+ * pill: that fades, and this one has an address to read and a decision to make. It stays in the
+ * page until the person dismisses it or turns Sync off, and it never covers the vault.
+ */
+let syncRefusalDismissed = false;
+
+function showSyncRefusal() {
+  if (syncRefusalDismissed || !syncEnabled()) return;
+  syncRefusal.hidden = false;
+}
+
+function clearSyncRefusal({ reset = false } = {}) {
+  syncRefusal.hidden = true;
+  if (reset) syncRefusalDismissed = false;
+}
+
+/**
+ * Drop the invite question. A code opens one account and is spent doing it, so nothing about it
+ * outlives the attempt it was typed for: turning Sync off or locking the vault ends the question.
+ */
+function forgetInvite() {
+  state.invite = '';
+  state.inviteNeeded = false;
+}
+
+/**
+ * Give the code in the field to the creation route.
+ *
+ * `syncNow` reports its own failures and returns nothing, so the answer to "did this code open
+ * the server" is the session it left behind: a refused code leaves the client signed out and the
+ * refusal on the page, while an accepted one signs in before anything else can fail.
+ */
+async function submitInvite(code) {
+  state.invite = code;
+  await syncNow();
+  /* A reconcile already in flight queued this one rather than running it, and the answer belongs
+     to the attempt that actually ran. */
+  while (syncBusy || syncQueued) {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 40);
+    });
+  }
+  return sync.signedIn;
+}
+
+/* The vault syncs after every change; the same unreachable server must not re-announce itself
+   on each one. A successful sync clears this, so a later outage is news again. */
+let lastSyncNotice = '';
+
+/**
+ * A stable comparison for "did this actually change". Merge order and array order are not
+ * meaningful, so both are normalised before the strings are compared; otherwise every sync
+ * would look like a change and push the same blob back.
+ */
+function fingerprint(document) {
+  const bookmarks = [...document.bookmarks].sort((left, right) => left.id.localeCompare(right.id));
+  const tombstones = [...document.tombstones].sort((left, right) => left.id.localeCompare(right.id));
+  return JSON.stringify({
+    schema: document.schema,
+    prefs: document.prefs ?? {},
+    bookmarks,
+    tombstones,
+    activity: document.activity ?? []
+  });
+}
+
+function scheduleSync() {
+  if (!syncEnabled()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => {
+    syncNow();
+  }, 500);
+}
+
+/**
+ * The one line that says what sync is doing.
+ *
+ * `retryAfter` is the server's own number when it asked to be left alone. It is kept on the
+ * element rather than in the sentence because the person reading it does not need the count and
+ * the next attempt does: anything that repaints this line without one has no wait to honour and
+ * clears it.
+ */
+function setSyncStatus(label, { retryAfter = 0 } = {}) {
+  syncLabel = label;
+  if (retryAfter > 0) vaultStatus.dataset.retryAfter = String(retryAfter);
+  else delete vaultStatus.dataset.retryAfter;
+  updateStatusLine();
+}
+
+function applyPlan(payload) {
+  capChars = Number.isInteger(payload?.capChars) ? payload.capChars : null;
+  if (Number.isInteger(payload?.places)) placesCount = payload.places;
+  /* The same answer carries the account's own dates, so Settings needs no second request. Only a
+     proof of the phrase receives them, and this client has one by the time it reads them. */
+  vaultCreatedAt = typeof payload?.createdAt === 'number' ? payload.createdAt : null;
+  lastActivityAt = typeof payload?.lastSeenAt === 'number' ? payload.lastSeenAt : null;
+}
+
+/**
+ * Where this vault is signed in, as far as the account itself knows. The server keeps one
+ * session per sign-in; this reads their count and stamps, and nothing else about them.
+ */
+function placesDetail() {
+  if (!syncEnabled()) return 'Off while Sync is off.';
+  if (placesCount === null) return 'See where this account is signed in.';
+  const noun = placesCount === 1 ? 'place is' : 'places are';
+  return `${placesCount} ${noun} signed in to this account. Tap to see them.`;
+}
+
+function placeName(client) {
+  if (client === 'mobile') return 'Phone';
+  if (client === 'desktop') return 'Computer';
+  return 'Unknown device';
+}
+
+function whenTime(stamp) {
+  if (!stamp) return 'unknown time';
+  return formatDayTime(stamp);
+}
+
+function placesSummary(count) {
+  return `${count} ${count === 1 ? 'place is' : 'places are'} signed in to this account. Each signed in with the phrase; this list is account metadata — a session carries the sealed blob and nothing that opens it.`;
+}
+
+/** One row of the place list, with the action that ends that sign-in and nothing else. */
+function placeRow(session, { modal, refresh }) {
+  const name = placeName(session.client);
+  /* What the server could tell about the device, when it knew anything: the browser, the system and the country,
+     never an address. A row written before this existed simply says less. */
+  const hardware = [session.browser, session.os, session.country].filter(Boolean).join(' · ');
+  const label = `${name}${session.current ? ' · this device' : ''}`;
+  const row = el('li', { class: 'places-row' }, [
+    el('strong', { text: label }),
+    el('span', {
+      text:
+        `signed in ${whenTime(session.createdAt)} · last active ${whenTime(session.lastSeenAt)}` +
+        (hardware === '' ? '' : ` · ${hardware}`)
+    })
+  ]);
+
+  /* A place from before public ids existed has nothing to name it by, so it has no action. It
+     still expires on its own. */
+  if (!session.id) return row;
+
+  const button = el('button', {
+    class: 'button button-quiet places-signout',
+    type: 'button',
+    text: 'Sign out',
+    /* The row's own sentence names the place, so the button does too: "Sign out" alone would be
+       heard without saying which of several. */
+    'aria-label': `Sign out ${label}`
+  });
+  button.addEventListener('click', () => {
+    void revokePlace(session, { name, button, modal, refresh });
+  });
+  row.append(button);
+  return row;
+}
+
+async function openPlaces() {
+  if (!syncEnabled()) {
+    announce('Sync is off, so this vault is not signed in anywhere.');
+    return;
+  }
+
+  let data;
+  try {
+    if (!sync.signedIn) {
+      const session = await signIn();
+      applyPlan(session);
+    }
+    data = await sync.sessions();
+  } catch (error) {
+    if (error?.code === 'UNAUTHORIZED') {
+      sync.token = null;
+      announce('The session expired. Try again.');
+      return;
+    }
+    if (error?.code === 'ACCOUNT_DELETED') {
+      announce(deletedNotice().message, { duration: 8000 });
+      return;
+    }
+    announce('Could not read the connected places.');
+    return;
+  }
+
+  const note = el('p', { class: 'modal-note' });
+  const rows = el('ul', { class: 'places-list' });
+  const modal = openModal({ title: 'Connected places', body: [note, rows] });
+
+  /* The list is painted from an answer, so the count, the rows and the "this device" mark always
+     come from one reading of the server rather than from an edit made here. */
+  const paint = (payload) => {
+    placesCount = payload.count;
+    note.textContent = placesSummary(payload.count);
+    rows.replaceChildren(
+      ...payload.sessions.map((session) => placeRow(session, { modal, refresh }))
+    );
+  };
+
+  async function refresh() {
+    try {
+      paint(await sync.sessions());
+    } catch {
+      modal.close();
+      announce('Could not read the connected places.');
+    }
+  }
+
+  paint(data);
+}
+
+async function revokePlace(session, { name, button, modal, refresh }) {
+  button.disabled = true;
+  let answer;
+  try {
+    answer = await sync.revokeSession(session.id);
+  } catch (error) {
+    const failure = describeSyncFailure(error);
+    announce(failure.message, { duration: 6000 });
+    button.disabled = false;
+    return;
+  }
+
+  if (answer.current) {
+    /* This place ended itself. There is no session left to use, so the page locks rather than
+       pretending it can still sync: the account and its vault are untouched. */
+    modal.close();
+    await lockVault();
+    announce('This place is signed out. Enter the phrase to sign in again.', { duration: 8000 });
+    return;
+  }
+
+  announce(`Signed out ${name}.`);
+  await refresh();
+}
+
+/**
+ * Delete the account: the server copy first, then everything this device holds.
+ *
+ * The modal asks for the phrase even when this device remembers the signing key, because a
+ * remembered device is not a person saying yes. The typed word is the second guard: one control
+ * for a destructive act is too easy to press. Neither value is stored, sent anywhere but to the
+ * delete route, or put in the page's status line.
+ */
+function deleteAccountSheet({ keepLocal = false } = {}) {
+  if (!state.accountId) {
+    announce('There is no account open.');
+    return;
+  }
+
+  const phraseField = el('textarea', {
+    id: 'delete-phrase',
+    class: 'phrase-input',
+    rows: '3',
+    autocomplete: 'off',
+    autocapitalize: 'none',
+    autocorrect: 'off',
+    spellcheck: false,
+    'aria-describedby': 'delete-phrase-hint'
+  });
+
+  const confirmField = el('input', {
+    type: 'text',
+    id: 'delete-confirm',
+    autocomplete: 'off',
+    autocapitalize: 'none',
+    autocorrect: 'off',
+    spellcheck: false,
+    'aria-describedby': 'delete-confirm-hint'
+  });
+
+  const errorLine = el('p', { class: 'form-error', role: 'alert' });
+  errorLine.hidden = true;
+
+  const deleteButton = el('button', {
+    class: 'button button-danger',
+    type: 'button',
+    text: keepLocal ? 'Delete cloud copy' : 'Delete account',
+    disabled: true
+  });
+
+  const check = () => {
+    deleteButton.disabled =
+      phraseField.value.trim() === '' || confirmField.value.trim().toUpperCase() !== 'DELETE';
+  };
+  phraseField.addEventListener('input', check);
+  confirmField.addEventListener('input', check);
+
+  const showError = (message) => {
+    errorLine.textContent = message;
+    errorLine.hidden = message === '';
+  };
+
+  const modal = openModal({
+    title: keepLocal ? 'Delete the cloud copy?' : 'Delete this account?',
+    body: [
+      el('p', {
+        text: 'This deletes the account and the sealed copy on the server: its bookmarks, its history, every place signed in to it, and its slot on the server. The slot goes back to the server’s count.'
+      }),
+      keepLocal
+        ? el('p', {
+            text: 'This device keeps its local vault, history, phrase and settings. Sync turns off.'
+          })
+        : el('p', {
+            text: 'This device deletes its sealed vault, its local history, the remembered key and this page’s settings, turns sync off, and locks.'
+          }),
+      el('p', {
+        text: 'Other devices keep their own local copies. They cannot sync again: each will say the account was deleted. Do not turn sync on there.'
+      }),
+      keepLocal
+        ? el('p', {
+            text: 'To sync this local vault again you need a fresh invite code. The same phrase can re-create the same account id only with that code.'
+          })
+        : el('p', {
+            text: 'There is no recovery. A new account needs a new invite code.'
+          }),
+      el('label', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Your phrase' }),
+        phraseField
+      ]),
+      el('p', {
+        class: 'field-hint',
+        id: 'delete-phrase-hint',
+        text: 'Asked again for this action, even when this device remembers the key. It is not kept.'
+      }),
+      el('label', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Type DELETE to confirm' }),
+        confirmField
+      ]),
+      el('p', {
+        class: 'field-hint',
+        id: 'delete-confirm-hint',
+        text: 'The word DELETE, so this is not one tap away from an ordinary setting.'
+      }),
+      errorLine
+    ],
+    actions: [
+      el('button', {
+        class: 'button button-quiet',
+        type: 'button',
+        text: 'Cancel',
+        onclick: () => modal.close()
+      }),
+      deleteButton
+    ],
+    onClose: () => {
+      /* A phrase must not outlive the dialog, whichever way it was closed. */
+      clearPhraseField(phraseField);
+      clearPhraseField(confirmField);
+    }
+  });
+
+  deleteButton.addEventListener('click', async () => {
+    showError('');
+    const phrase = phraseField.value;
+    clearPhraseField(phraseField);
+    clearPhraseField(confirmField);
+    check();
+
+    const problem = phraseProblem(phrase);
+    if (problem) {
+      showError(problem);
+      phraseField.focus();
+      return;
+    }
+
+    deleteButton.disabled = true;
+    deleteButton.textContent = keepLocal ? 'Deleting cloud copy…' : 'Deleting…';
+
+    try {
+      /* The vault in hand was sealed at `state.iterations`; deriving at the build's default would report a correct
+         phrase as wrong for every vault created at the floor. */
+      const derived = await deriveAccount(phrase, { iterations: state.iterations, kdf: state.kdf });
+      if (derived.accountId !== state.accountId) {
+        showError('That phrase does not open this account.');
+        phraseField.focus();
+        return;
+      }
+
+      /* The account is deleted under the name the server knows it by, and it is signed with the
+         credential that name takes: the Ed25519 key for an id a public key committed to, the
+         secret for the id the phrase itself hashed to. */
+      const name = await liveAccountName(derived);
+      const credential = committedName(name) ? derived.proofKey : derived.authSecret;
+      await sync.deleteAccount(name, credential);
+      modal.close();
+      if (keepLocal) {
+        await detachVaultFromServer('The cloud copy is gone. This vault stays on this device; sync is off.');
+      } else {
+        await forgetDeletedVault('This account was deleted. Nothing is left on this device, and sync is off.');
+      }
+    } catch (error) {
+      if (error?.code === 'ACCOUNT_DELETED') {
+        modal.close();
+        if (keepLocal) {
+          await detachVaultFromServer('There was no server copy. This vault stays on this device; sync is off.');
+        } else {
+          await forgetDeletedVault(
+            'This account was already deleted. Nothing is left on this device, and sync is off.'
+          );
+        }
+        return;
+      }
+      if (error?.code === 'NO_ACCOUNT') {
+        modal.close();
+        if (keepLocal) {
+          await detachVaultFromServer('There was no server copy. This vault stays on this device; sync is off.');
+        } else {
+          await forgetDeletedVault('There was no server copy. This device has been cleared.');
+        }
+        return;
+      }
+      /* The phrase was wrong, the server asked to wait, or the network is gone: the dialog stays
+         open with the sentence, so the attempt can be repeated without losing the decision. */
+      showError(describeSyncFailure(error).message);
+      phraseField.focus();
+    } finally {
+      if (document.body.contains(deleteButton)) {
+        deleteButton.disabled = false;
+        deleteButton.textContent = keepLocal ? 'Delete cloud copy' : 'Delete account';
+        check();
+      }
+    }
+  });
+}
+
+/**
+ * The server copy is gone, but this device's vault is not. Remember that only this device may
+ * re-create the same id with a fresh code, turn sync off, and leave the list untouched.
+ */
+async function detachVaultFromServer(message) {
+  clearTimeout(syncTimer);
+  rememberDetached();
+  setPrefs({ sync: false });
+  sync.token = null;
+  sync.accountId = null;
+  forgetInvite();
+  clearSyncRefusal({ reset: true });
+  setSyncStatus('');
+  lastSyncedAt = 0;
+  placesCount = null;
+  lastSyncNotice = '';
+  try {
+    await saveNow({ push: false });
+  } catch {
+    /* The local vault was already saved before the deletion; this only persists the switch. */
+  }
+  render();
+  if (settingsOpen()) repaintSettings();
+  announce(message, { duration: 8000 });
+}
+
+/**
+ * Run a vault as if it had signed out, the way a lock does, plus the wipe a deletion needs.
+ *
+ * The state goes first, before the first await: an edit that is already sealing checks
+ * `state.key`, and must not write one more snapshot on its way out. `store.clear()` removes the
+ * sealed document, its history and the remembered key in one pass. The device picture store shares
+ * that database and goes with it. The page's own settings are removed too, including the key names
+ * earlier versions kept icon maps under, so "nothing is left" covers a device that has not been
+ * opened since an earlier version.
+ */
+async function forgetDeletedVault(message) {
+  clearTimeout(syncTimer);
+  /* The deletion is the last moment this installation can say it is gone. It is a private event
+     and is sent before the local state disappears, then the choice and install id go with it. */
+  if (usageTier() === 'basic' || usageTier() === 'detail') {
+    /* Fire and forget: the local deletion must not wait on a network request. */
+    void optOutUsage({
+      app: runningVersion || 'unknown',
+      kdf: state.kdf,
+      count: state.document?.bookmarks?.length ?? 0,
+      sync: syncEnabled()
+    });
+  }
+  state.accountId = null;
+  state.serverId = null;
+  state.proofKey = null;
+  state.proofKeyText = null;
+  state.authKey = null;
+  forgetInvite();
+  state.key = null;
+  state.version = 0;
+  state.remoteVersion = 0;
+  state.sealed = null;
+  state.document = null;
+  state.lastDeleted = null;
+  saveStamp = '';
+  syncLabel = '';
+  lastSyncedAt = 0;
+  placesCount = null;
+  vaultCreatedAt = null;
+  lastActivityAt = null;
+  /* Nothing may use the dead session, and no tab may think sync is still on. */
+  sync.token = null;
+  sync.accountId = null;
+  list.replaceChildren();
+  clearStatus();
+
+  try {
+    await store.clear();
+  } catch {
+    /* The server copy is gone; a storage refusal leaves the seal behind, not the account. */
+  }
+  clearDeviceStorage();
+  /* The log and the pictures are this device's, kept in memory beside the sealed list. Clearing the store removes
+     them from disk; the two module-level copies would otherwise ride into the next vault, which put the deleted
+     vault's addresses back on screen under a different phrase. */
+  localActivity = [];
+  localIcons = { icons: {}, collected: {}, tries: {} };
+
+  /* Another tab still holds the key and would write the vault back to this device. */
+  lockSignal.broadcast();
+
+  showLock(message, { hasVault: false });
+  /* The generic empty-device note offers to load a synced copy; there is none to load. */
+  deviceNote.textContent =
+    'No vault on this device. The deleted account cannot be reopened here; a new vault starts a new account.';
+  deviceNote.hidden = false;
+  announce(message, { duration: 8000 });
+}
+
+function planLabel() {
+  return syncEnabled() ? 'sync on' : 'sync off';
+}
+
+function markSyncing({ background = false } = {}) {
+  if (!syncEnabled()) return;
+  if (syncIndicator) {
+    syncIndicator.dataset.busy = 'true';
+    syncIndicator.setAttribute('aria-busy', 'true');
+  }
+  /* A background poll keeps the last settled sentence; the pulsing cloud is the cue, not a line
+     that rewrites itself every ten seconds. A change made here still says Syncing… at once. */
+  if (!background) setSyncStatus('Syncing…');
+}
+
+function clearSyncing() {
+  if (!syncIndicator) return;
+  delete syncIndicator.dataset.busy;
+  syncIndicator.removeAttribute('aria-busy');
+}
+
+function markSynced() {
+  lastSyncedAt = Date.now();
+  lastSyncNotice = '';
+  clearSyncing();
+  const at = formatClock(lastSyncedAt);
+  setSyncStatus(`Synced ${at}`);
+}
+
+function handleSyncError(error) {
+  clearSyncing();
+  /* A failed attempt can land after Sync was turned off; nothing about it should repaint then. */
+  if (!syncEnabled()) return;
+
+  const failure = describeSyncFailure(error);
+
+  if (failure.kind === 'cap') {
+    setSyncStatus(failure.label);
+    showSyncRefusal();
+    return;
+  }
+  /* This branch can hold the vault key without the phrase, so creating the account needs it. */
+  if (error?.code === 'NEED_PHRASE') {
+    setSyncStatus('Phrase needed to create the account');
+    return;
+  }
+  /* A server that will not create an account without a code is asking a question, and the sheet
+     has the field for it: `describeSyncFailure` maps INVITE_REQUIRED, INVITE_USED and
+     INVITE_EXPIRED to this kind. The code that was just refused is dropped — it is spent or
+     wrong, and the next sync would otherwise send it again. */
+  if (failure.kind === 'invite') {
+    const first = !state.inviteNeeded;
+    state.inviteNeeded = true;
+    state.invite = '';
+    setSyncStatus(failure.label);
+    announce(failure.message, { duration: 8000 });
+    /* The question is asked on the page, not left as a sentence pointing at a control the person
+       cannot see: the sheet opens at the section that answers it, with the keyboard on the field.
+       A refusal of a code already typed needs no redraw and keeps the field it was typed in. */
+    /* The sheet is never closed and reopened for this: a repaint while the person is looking at the
+       field is what made the settings vanish for a moment and come back asking the same question. It
+       opens once, if it is not open already, and after that only the focus and the sentence move. */
+    if (!settingsOpen()) openSettings();
+    requestAnimationFrame(() => document.getElementById('invite-code')?.focus());
+    return;
+  }
+  if (failure.kind === 'unauthorized') {
+    sync.token = null;
+    setSyncStatus(failure.label);
+    return;
+  }
+  if (failure.kind === 'locked' || failure.kind === 'conflict') {
+    setSyncStatus(failure.label);
+    return;
+  }
+  /* A full server copy is said once with its numbers: the refusal names the limit, and the local vault is untouched.
+     Repeating it on every sync would be a sentence a person cannot act on any faster. */
+  if (failure.kind === 'quota') {
+    setSyncStatus(failure.label);
+    if (failure.message !== lastSyncNotice) {
+      lastSyncNotice = failure.message;
+      announce(failure.message, { duration: 12000 });
+    }
+    return;
+  }
+
+  /* A deleted account, or one the operator ended, is not a passing failure: say it once, at length, and stop there.
+     Both answer 410 and both leave the local vault where it is. */
+  if (failure.kind === 'deleted' || failure.kind === 'removed') {
+    sync.token = null;
+    setSyncStatus(failure.label);
+    if (failure.message !== lastSyncNotice) {
+      lastSyncNotice = failure.message;
+      announce(failure.message, { duration: 10000 });
+    }
+    return;
+  }
+
+  setSyncStatus(failure.label, { retryAfter: failure.retryAfter ?? 0 });
+
+  /* A local-first vault retries on its own, so the same quiet failure is announced once. */
+  if (failure.message !== lastSyncNotice) {
+    lastSyncNotice = failure.message;
+    announce(failure.message, {
+      duration:
+        failure.kind === 'size' || failure.kind === 'unreadable' || failure.kind === 'disabled'
+          ? 8000
+          : 6000
+    });
+  }
+}
+
+/**
+ * What signs a login proof for an id a phrase hashed to: the non-extractable HMAC key the phrase
+ * derives. The base64url text behind it is the same bytes, so it signs the same proof
+ * (`crypto.test.mjs` pins that), and unlike the text it cannot be read out of the page.
+ *
+ * `null` means this session holds no credential at all: a record kept from before the key
+ * existed. The routes that need one ask for the phrase rather than guessing.
+ */
+function authMaterial() {
+  return state.authKey;
+}
+
+/* The server's name for an account is 64 lowercase hex characters, and the phrase's own id is 22
+   base64url ones. The length is the whole of the rule, and it is the same rule the server applies
+   when it refuses a creation. */
+const COMMITTED_ACCOUNT_ID = /^[0-9a-f]{64}$/;
+
+/** Whether a name is an id a public key committed to, rather than the id a phrase hashed to. */
+/**
+ * The name the server knows this account by.
+ *
+ * A phrase has an id of its own, and an account created with a signing key is known by the name that key commits to.
+ * A grant, a deletion or a question about an account is asked with the second one; the first is only the name used on
+ * a device that has never committed to a key.
+ */
+function serverAccountName() {
+  return committedName(state.serverId) ? state.serverId : state.accountId;
+}
+
+function committedName(accountId) {
+  return typeof accountId === 'string' && COMMITTED_ACCOUNT_ID.test(accountId);
+}
+
+/**
+ * The credential a name is proved with.
+ *
+ * The shape of the name decides it: 64 hex characters is an id a public key committed to, so only
+ * the phrase's Ed25519 key can sign for it; 22 characters is the id the phrase itself hashed to,
+ * so the HMAC key the phrase derives signs. Every call site asks this rather than testing the
+ * shape itself, because a credential of the wrong kind is a sign-in that cannot work.
+ */
+function credentialFor(accountId) {
+  return committedName(accountId) ? state.proofKey : authMaterial();
+}
+
+/**
+ * Sign in to this device's account, under whichever name the server knows it by.
+ *
+ * A vault created since ids committed to a key lives under `serverId`; one created before lives
+ * under the phrase's own `accountId`. Asking for the committed name first and falling back when
+ * the server says there is no such account is what lets both kinds sign in from the same page
+ * without either being told it does not exist. `login` keeps the name it was given, so every later
+ * route — pull, push, places, delete — is addressed with the one that answered.
+ */
+async function signIn() {
+  const name = committedName(state.serverId) ? state.serverId : state.accountId;
+  try {
+    return await sync.login(name, credentialFor(name));
+  } catch (error) {
+    if (error?.code !== 'NO_ACCOUNT' || name === state.accountId) throw error;
+    return sync.login(state.accountId, authMaterial());
+  }
+}
+
+/**
+ * The name the server knows this vault by, for a route that has to address it without a session.
+ *
+ * An open session already knows the answer. Otherwise the committed name is asked about first —
+ * it is what this build creates — and the phrase's own id second, because either kind of vault may
+ * be there. Neither existing is not an error here: the route the caller is about to use answers
+ * `no_account`, which it already reads.
+ */
+async function liveAccountName(derived) {
+  if (sync.signedIn && typeof sync.accountId === 'string') return sync.accountId;
+  try {
+    if (await sync.accountExists(derived.serverId)) return derived.serverId;
+  } catch (error) {
+    /* A deleted or switched-off account is an answer about the account, not a failure of the
+       question, so the caller gets it. Anything else — offline, throttled — leaves the phrase's
+       own id as the name to try, which is the name this route used before either was asked. */
+    if (error?.code === 'ACCOUNT_DELETED' || error?.code === 'ACCOUNT_DISABLED') throw error;
+  }
+  return derived.accountId;
+}
+
+/**
+ * Whether a blob sealed before the version was bound may still be opened.
+ *
+ * This device answers yes while its own copy is in the old shape: once it has written a bound
+ * blob, the vault has moved, and a server that later serves an unmarked ciphertext is serving
+ * something older than what this device already has.
+ *
+ * It also answers yes while the device holds nothing at all. An empty vault is a placeholder
+ * written seconds ago, not data a rollback could lose, and a device that has just accepted a
+ * phrase is the one that has to be able to open a server copy sealed before the binding — the
+ * alternative is a person whose old vault exists on the server and cannot be opened anywhere.
+ */
+function legacyBlobAllowed() {
+  return state.sealed?.at === undefined || holdsNothing();
+}
+
+/** True while this device's own copy is the empty document a new phrase starts with. */
+function holdsNothing() {
+  const document = state.document;
+  return !document || ((document.bookmarks?.length ?? 0) === 0 && (document.tombstones?.length ?? 0) === 0);
+}
+
+/** The number a device's own copy was sealed at, falling back to its stored version. */
+function localSealVersion(stored) {
+  return Number.isInteger(stored?.sealed?.at) ? stored.sealed.at : stored.version;
+}
+
+/**
+ * The blob to send at `baseVersion`: it must be sealed at the number it is about to occupy on
+ * the server, since that number is part of its associated data. A local save made at a guess
+ * that has since moved — an offline edit, another device ahead — is re-sealed here instead of
+ * being sent bound to a version the server will not give it.
+ */
+async function sealedForPush(baseVersion) {
+  /* The same whole-document trim as a save: a vault that grew enough to need the log's room
+     must not be pushed with a log that no longer fits. A stale sealed copy is dropped here so
+     the re-seal below sees the trimmed document. */
+  const fitted = fitActivity(state.document);
+  if (fitted !== state.document) {
+    state.document = fitted;
+    state.sealed = null;
+  }
+
+  const wanted = baseVersion + 1;
+  if (state.sealed?.at === wanted) return state.sealed;
+
+  /* A push seals the list too: the same document a save seals, not the one on screen. */
+  const sealed = await sealVault(state.key, documentForSeal(state.document), state.accountId, wanted);
+  /* The count and the derivation ride on the box here as they do in a save: this copy is what the next sealed backup
+     exports, and a file that names neither cannot be opened on a device that has never seen the vault. */
+  sealed.iterations = state.iterations;
+  sealed.kdf = state.kdf === 'argon2id' ? 'argon2id' : 'pbkdf2';
+  state.version += 1;
+  await store.save(state.accountId, sealed, state.version, { iterations: state.iterations, kdf: state.kdf });
+  state.sealed = sealed;
+  return sealed;
+}
+
+/**
+ * One reconcile: sign in if needed, read the server's blob, merge it into this device, then
+ * push if this device knows something the server does not. A conflict is merged and retried
+ * once; a second conflict means two devices are writing faster than one can settle.
+ */
+async function syncNow({ background = false } = {}) {
+  if (!syncEnabled() || !state.key || !authMaterial()) return;
+  /* A sweep edits the in-memory list and the device picture store. A merge landing in the middle
+     would decide from a half-filled list; the next poll after the sweep catches up instead. */
+  if (iconsBusy) return;
+  /* Creation was refused for want of a code, and the field that answers it is on the page. A
+     background sync would ask the same question and be refused the same way, so it waits for the
+     code instead of spending the server's attempts on it. */
+  if (state.inviteNeeded && state.invite === '') return;
+  if (syncBusy) {
+    syncQueued = true;
+    return;
+  }
+
+  syncBusy = true;
+  markSyncing({ background });
+  try {
+    let absorbed = false;
+    let retried = false;
+
+    for (;;) {
+      try {
+        absorbed = await reconcile();
+        break;
+      } catch (error) {
+        /* A token that died between two requests is not a dead end: the client has already
+           dropped it, and signing in again is what tells a deleted account (410) from an
+           expired session. One retry, then the error is reported. */
+        if (error?.code === 'UNAUTHORIZED' && !retried) {
+          retried = true;
+          continue;
+        }
+        throw error;
+      }
+    }
+
+    markSynced();
+    if (absorbed) announce('Updated from another device.');
+  } catch (error) {
+    handleSyncError(error);
+  } finally {
+    clearSyncing();
+    syncBusy = false;
+    if (syncQueued) {
+      syncQueued = false;
+      syncNow();
+    }
+  }
+}
+
+/* Another device is not going to call this page. Reading on a slow tick while the tab is visible
+   is what makes a count changed on a phone appear on the laptop without a reload or a click; the
+   focus and visibility handlers below make the same read the moment a person comes back. */
+const SYNC_POLL_MS = 10_000;
+
+setInterval(() => {
+  if (document.visibilityState !== 'visible') return;
+  if (!syncEnabled() || !state.key || syncBusy || syncQueued) return;
+  void syncNow({ background: true });
+}, SYNC_POLL_MS);
+
+/** The one pass over the server: sign in if needed, read, merge, push. */
+async function reconcile() {
+  let absorbed = false;
+
+  if (!sync.signedIn) {
+    setSyncStatus('Signing in…');
+    let session;
+
+    try {
+      session = await signIn();
+    } catch (error) {
+      /* A detached local vault is intentionally re-created under the same id with a fresh code.
+         Any other device still reads the tombstone as a deleted account and stops. */
+      const reCreating = error.code === 'ACCOUNT_DELETED' && detachedHere();
+      if (error.code !== 'NO_ACCOUNT' && !reCreating) throw error;
+
+      /* First sync on a new phrase: the account is created from the same key the login would have
+         used, so there is nothing to provision and no token to hold. A remembered device holds the
+         signing key but not its public half, so it cannot describe the creation without the phrase
+         once. The code, when the server wants one, is the third argument and is empty until a
+         refusal asks for it. */
+      setSyncStatus('Creating the account…');
+      /* The creation is described by the committed name and the public half of the signing key,
+         which are the two things a request sends. A session without them — one reopened from a
+         remembered record — is exactly the case the phrase answers, and nothing about the account's
+         base64url secret is consulted to decide it. */
+      if (!committedName(state.serverId) || !state.proofKey || typeof state.proofKeyText !== 'string') {
+        throw new SyncError('NEED_PHRASE', 'This device needs the phrase once to create the account.');
+      }
+      await sync.register(
+        state.serverId,
+        { proofKey: state.proofKey, proofKeyText: state.proofKeyText, proofAlg: state.proofAlg },
+        state.invite
+      );
+      /* The server holds the public half now and the session is the only other thing a creation
+         leaves behind. The public text is kept until that session exists: a registration that
+         succeeded and a sign-in that failed on the network is answered by signing in again, and a
+         retried creation has to describe the same one. */
+      session = await sync.login(state.serverId, state.proofKey);
+      state.proofKeyText = null;
+      forgetDetached();
+      /* The creation is done, so the code has no further use: it was spent on this account. */
+      forgetInvite();
+    }
+
+    applyPlan(session);
+  }
+
+  const remote = await sync.pull();
+
+  if (remote) {
+    state.remoteVersion = remote.version;
+    let remoteDocument;
+    try {
+      remoteDocument = await openVault(state.key, remote, state.accountId, remote.version, {
+        allowLegacy: legacyBlobAllowed()
+      });
+    } catch {
+      /* The bytes arrived and this page could not open them. That is not a lost connection, and
+         the difference is the whole of why this error exists. */
+      throw new SyncError(
+        'REMOTE_UNREADABLE',
+        'The copy on the server could not be opened with this phrase.'
+      );
+    }
+    /* A copy from another device is a document like any other: it is read through the URL rule
+       before it is merged, so a refused record cannot ride a merge into the list. */
+    const { document: safeRemote, dropped } = sanitizeDocument(remoteDocument);
+    remoteDocument = safeRemote;
+    if (dropped > 0) announce(droppedSentence(dropped));
+
+    const merged = mergeDocuments(state.document, remoteDocument, Date.now, {
+      device: deviceId()
+    }).document;
+    /* The server copy has no pictures. Put this device's own cache back before comparing or
+       drawing, otherwise a newer remote record with `icon: null` would erase it. */
+    const withIcons = applyIcons(merged, deviceIcons());
+    /* Compare only what the seal carries. Pictures and the local activity log are device state;
+       including either made every poll look like a change and pushed the same blob back. */
+    const content = fingerprint(documentForSeal(withIcons));
+
+    if (content !== fingerprint(documentForSeal(state.document))) {
+      state.document = withIcons;
+      absorbed = true;
+      /* The merge may have carried a newer sort or view from the other device; the controls
+         have to show it before the list is built, or they show the state they replaced. */
+      applyPrefs();
+      render();
+      await saveNow({ push: false });
+    }
+    if (content === fingerprint(documentForSeal(remoteDocument))) return absorbed;
+  } else {
+    state.remoteVersion = 0;
+  }
+
+  let result = await sync.push(state.remoteVersion, await sealedForPush(state.remoteVersion));
+
+  if (result.conflict) {
+    state.remoteVersion = result.currentVersion;
+    if (result.current) {
+      let conflictDocument;
+      try {
+        conflictDocument = await openVault(
+          state.key,
+          result.current,
+          state.accountId,
+          result.current.version,
+          { allowLegacy: legacyBlobAllowed() }
+        );
+      } catch {
+        throw new SyncError(
+          'REMOTE_UNREADABLE',
+          'The copy on the server could not be opened with this phrase.'
+        );
+      }
+      /* The copy that won the conflict is read through the same rule; a conflict is not a reason
+         to trust one document more than the other. */
+      const { document: safeConflict, dropped } = sanitizeDocument(conflictDocument);
+      conflictDocument = safeConflict;
+      if (dropped > 0) announce(droppedSentence(dropped));
+
+      const merged = mergeDocuments(state.document, conflictDocument, Date.now, {
+        device: deviceId()
+      }).document;
+      state.document = applyIcons(merged, deviceIcons());
+      absorbed = true;
+      applyPrefs();
+      render();
+      await saveNow({ push: false });
+    }
+    result = await sync.push(state.remoteVersion, await sealedForPush(state.remoteVersion));
+    if (result.conflict) {
+      throw new SyncError('CONFLICT', 'Another device is changing the vault.');
+    }
+  }
+
+  state.remoteVersion = result.version;
+  return absorbed;
+}
+
+/* ------------------------------------------------------------------ screens */
+
+/**
+ * The add form is an action, not furniture: it is closed until it is needed, and it closes
+ * again once a bookmark is in. `focus` is off when the caller is about to move focus itself.
+ */
+function setAddForm(open, { focus = true } = {}) {
+  addForm.hidden = !open;
+  addToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  /* While the form is open the toolbar button is the way out, not a second Add. */
+  addToggle.querySelector('.button-label').textContent = open ? 'Close' : 'Add';
+  addToggle.setAttribute('aria-label', open ? 'Close the add form' : 'Add a bookmark');
+  document.body.classList.toggle('adding', open);
+  if (!open) nameTouched = false;
+  if (!focus) return;
+  (open ? addUrl : addToggle).focus();
+}
+
+function showLockError(message) {
+  lockError.textContent = message;
+  lockError.hidden = !message;
+}
+
+/**
+ * The lock screen for two different situations: a device that holds a vault and is locked, and a
+ * device that holds nothing and is being asked for a phrase that belongs to a server copy. The
+ * screen is the same; the sentence under the field is not.
+ */
+function showLock(message = '', { hasVault = null } = {}) {
+  appView.hidden = true;
+  settingsPageOpen = false;
+  settingsView.hidden = true;
+  settingsBody.replaceChildren();
+  lockView.hidden = false;
+  /* A first run is not a locked vault. A device with nothing on it gets a way in — create, or open what you already
+     have — instead of a phrase box under a warning about losing the phrase. A device that holds a vault gets the
+     unlock form, and no offer to create a second one, which this browser cannot hold. */
+  if (hasVault === false) {
+    lockWelcome.hidden = false;
+    lockNote.hidden = true;
+    lockForm.hidden = true;
+    newVaultButton.hidden = true;
+    deviceNote.hidden = true;
+    showLockError('');
+    welcomeCreate.focus();
+    return;
+  }
+
+  lockWelcome.hidden = true;
+  lockNote.hidden = false;
+  lockForm.hidden = false;
+  if (hasVault === true) {
+    newVaultButton.hidden = true;
+    deviceNote.textContent = 'This device holds a vault. Enter its phrase to open it.';
+    deviceNote.hidden = false;
+  } else {
+    newVaultButton.hidden = false;
+    deviceNote.hidden = true;
+  }
+  showLockError(message);
+  phraseInput.focus();
+}
+
+function enter({
+  accountId,
+  serverId = null,
+  proofKey = null,
+  proofKeyText = null,
+  proofAlg = null,
+  authKey = null,
+  key,
+  iterations = PBKDF2_ITERATIONS,
+  kdf = 'pbkdf2',
+  version,
+  sealed,
+  document: vaultDocument
+}) {
+  state.accountId = accountId;
+  /* The name the server knows the account by, and the key that signs for it. A device restored
+     from a record written before ids committed to a key has neither, and the phrase's own id is
+     what every route uses then. */
+  state.serverId = serverId;
+  state.proofKey = proofKey;
+  state.proofKeyText = proofKeyText;
+  state.proofAlg = proofAlg;
+  state.authKey = authKey ?? null;
+  state.iterations = workFactorOf(iterations);
+  state.kdf = kdf === 'argon2id' ? 'argon2id' : 'pbkdf2';
+  state.key = key;
+  state.version = version;
+  state.sealed = sealed;
+  /* The two icon maps used to sit on this device in the clear, under their own localStorage keys.
+     Both live inside the document now, so the old keys are deleted here — as soon as a vault is
+     open and the document is in hand — and their contents are not copied across first: a clear
+     map carried into the seal would keep the leak alive on every profile copied before this ran.
+     Nothing waits on the sweep, and a storage refusal is simply tried again next unlock. */
+  forgetLegacyIconMaps();
+  /* A vault written before the log existed has no `activity`, and one written by a newer build
+     may carry a line this build cannot read: both are read into the shape the page draws. */
+  const { document: safeDocument, dropped } = sanitizeDocument(vaultDocument);
+  /* The sealed list carries no pictures; the device's own store does. `applyIcons` merges them, so a vault written by an
+     older build (which still carried them) shows exactly the same thing. */
+  const withIcons = applyIcons(safeDocument, localIcons);
+  state.document = fitActivity({
+    ...withIcons,
+    /* A log inside the sealed copy is one an older build wrote: it is folded into this device's and the next save
+       leaves it out. */
+    activity: normaliseActivity(activityFor(withIcons, localActivity), Date.now)
+  });
+  /* First unlock of a vault that still carried pictures or a log: they move to this device on the next save. */
+  void rememberLocalIcons();
+  void rememberActivity();
+
+  staleWrite = false;
+  lockView.hidden = true;
+  appView.hidden = false;
+  showLockError('');
+
+  /* A restored or reloaded page that was left on settings opens on settings again, now that the key is in hand. */
+  if (settingsRouteOpen()) openSettings();
+
+  applyPrefs();
+  cancelSearchClear();
+  searchInput.value = '';
+
+  render();
+  /* The policy reaches the extension on the first paint, not on the first change: the default rules are part of it, and
+     a vault opened today should count github and youtube the way the list is already drawing them. */
+  pushCollectorPolicy();
+
+  /* The add form is an action, not furniture: it opens when it is asked for. An empty vault used
+     to open it on every entry, which is why it appeared after a vault was loaded from the
+     server. */
+  setAddForm(false);
+  if (window.matchMedia?.('(pointer: fine)').matches && safeDocument.bookmarks.length > 0) {
+    searchInput.focus();
+  }
+
+  /* The vault is the only writer of the capture policy, so it states it on every unlock: an extension that was
+     reinstalled, reloaded or updated starts from the defaults and has to be told what this vault decided. */
+  pushCollectorPolicy();
+  void loadCollected();
+  maybeCollectorSetup();
+
+  if (syncEnabled()) syncNow();
+  if (runningVersion === '') loadVersion();
+
+  /* The caller says what it was doing; the count of entries the URL rule refused travels back
+     with it, so a drop is reported instead of silently changing the size of the vault. */
+  return dropped;
+}
+
+
+/* ------------------------------------------------------- setting up collection */
+
+/**
+ * The extension opens this page the first time it is installed, and the page asks here, once.
+ *
+ * That question is worth asking because the extension holds addresses for a vault it cannot see: "which vault, and
+ * does anything leave this device" is the whole of the consent, and the answer is the one thing a person should be
+ * told before a counter starts. Nothing is collected until the first button is pressed — the extension's own default
+ * is off, and the vault is the only thing that ever turns it on.
+ */
+let collectorSetupPending = false;
+
+/** Take `?collector=installed` off the address bar at once: a reload is a page load, and must not ask twice. */
+function takeCollectorSetupLink() {
+  const url = new URL(location.href);
+  if (!url.searchParams.has('collector')) return;
+
+  collectorSetupPending = true;
+  url.searchParams.delete('collector');
+  history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+}
+
+/** Called once a vault is open, because there is no point asking about a vault that is not there yet. */
+function maybeCollectorSetup() {
+  if (!collectorSetupPending || !state.document) return;
+  collectorSetupPending = false;
+  askAboutCollection();
+}
+
+function askAboutCollection() {
+  const modal = openModal({
+    title: 'Set up collected links',
+    body: [
+      el('p', {
+        text: '“Bookmarks — collected links” is installed. It can keep the address of every page this browser opens, ' +
+          'and how often you opened it, so the pages you really use are here to keep.'
+      }),
+      el('ul', {}, [
+        el('li', { text: 'Only the address and a count: no titles, no page contents, no referrer.' }),
+        el('li', {
+          text: 'It stays on this device. Nothing reaches this vault until you add it, and nothing leaves the device ' +
+            'at all.'
+        }),
+        el('li', { text: 'All of it can be changed or cleared later, in Settings.' })
+      ])
+    ],
+    actions: [
+      el('button', {
+        class: 'button button-quiet',
+        type: 'button',
+        text: 'Keep it off',
+        onclick: () => modal.close()
+      }),
+      el('button', {
+        class: 'button button-primary',
+        type: 'button',
+        text: 'Collect on this device',
+        onclick: () => {
+          modal.close();
+          askAboutDefaults();
+        }
+      })
+    ]
+  });
+}
+
+/** The three answers that make the difference between "it records everything forever" and "it does what I want". */
+function askAboutDefaults() {
+  setCollectorPrefs({ enabled: true });
+
+  const retention = el(
+    'select',
+    {},
+    [
+      [7, 'A week'],
+      [30, 'A month'],
+      [60, 'Two months'],
+      [365, 'A year'],
+      [0, 'Until I clear them']
+    ].map(([value, text]) => el('option', { value: String(value), text }))
+  );
+  retention.value = String(collectorPrefs().retentionDays);
+  retention.addEventListener('change', () => setCollectorPrefs({ retentionDays: Number(retention.value) }));
+
+  const privateBox = el('input', { type: 'checkbox' });
+  privateBox.checked = collectorPrefs().includeIncognito;
+  privateBox.addEventListener('change', () => setCollectorPrefs({ includeIncognito: privateBox.checked }));
+
+  const modal = openModal({
+    title: 'How much should it keep?',
+    body: [
+      el('p', {
+        text: 'A visit counts against the hostname: a domain and each of its subdomains are their own row, and the ' +
+          'page is not kept. In Settings a site can ask for a different slice, and a site, a hostname or a single ' +
+          'path can be left out entirely.'
+      }),
+      el('label', { class: 'settings-item settings-control' }, [
+        el('strong', { text: 'Keep collected links for' }),
+        retention
+      ]),
+      el('label', { class: 'settings-item settings-control' }, [
+        el('strong', { text: 'Include private windows' }),
+        el('span', { text: 'The browser also has to allow this extension in private windows.' }),
+        privateBox
+      ])
+    ],
+    actions: [
+      el('button', {
+        class: 'button button-primary',
+        type: 'button',
+        text: 'Done',
+        onclick: () => {
+          modal.close();
+          announce('Collection is on. Open a page and it appears below.');
+        }
+      })
+    ]
+  });
+}
+
+async function tryRemembered() {
+  let remembered;
+  try {
+    remembered = await store.readRemembered();
+  } catch {
+    return showLock('', { hasVault: false });
+  }
+  if (!remembered) {
+    /* No remembered key does not mean no vault: the record may have expired, or the box was
+       never ticked. The sentence under the field says which, so the phrase is not a surprise. */
+    const onDevice = await store.hasVault().catch(() => false);
+    return showLock('', { hasVault: onDevice });
+  }
+
+  /* The lock screen is already on screen, so the picture store only has to finish before the
+     vault is drawn. A first run or a locked vault never waits for it. */
+  await iconsReady;
+
+  try {
+    const key = remembered.key;
+    const stored = await store.load(remembered.accountId);
+    if (!stored.sealed) throw new Error('the remembered key has no vault');
+
+    const vaultDocument = await openVault(
+      key,
+      stored.sealed,
+      remembered.accountId,
+      localSealVersion(stored),
+      { allowLegacy: true }
+    );
+    const dropped = enter({
+      accountId: remembered.accountId,
+      /* A record written under the committed scheme names the server's id and holds the key that
+         signs for it; one from before has neither, and the phrase's own id is then the account's
+         name. Nothing else differs, which is why an older record still opens here. */
+      serverId: remembered.serverId ?? null,
+      proofKey: remembered.proofKey ?? null,
+      proofAlg: remembered.proofAlg ?? null,
+      authKey: remembered.authKey ?? null,
+      key,
+      /* The record holds the count this device sealed at; without it a remembered floor vault looked up as legacy on
+         every later re-derivation (delete, sync prompt) and wrote its own count back wrong on the next save. */
+      iterations: stored.iterations,
+      kdf: stored.kdf,
+      version: stored.version,
+      sealed: stored.sealed,
+      document: vaultDocument
+    });
+    if (dropped > 0) announce(droppedSentence(dropped));
+    maybeAskUsage();
+  } catch {
+    await store.forget().catch(() => {});
+    showLock('This device could not reopen its vault. Enter your phrase.', { hasVault: true });
+  }
+}
+
+/* -------------------------------------------------------------------- unlock */
+
+async function handleUnlock(event) {
+  event.preventDefault();
+  /* A chosen backup owns this form until it is restored or dropped. Unlock is the loudest button on the screen, and the
+     phrase typed under a waiting backup is the backup's phrase: pressing it used to throw the file away and open the
+     local vault instead, which on a wiped device looked like a restore that produced nothing. */
+  if (pendingRestore) {
+    await handleRestore();
+    return;
+  }
+  showLockError('');
+  forgetPendingRestore();
+
+  /* The field is cleared on every attempt, before anything else can fail: a shared machine must
+     not be left showing the phrase of the person who tried a moment ago. */
+  const phrase = phraseInput.value;
+  clearPhraseField(phraseInput);
+  const problem = phraseProblem(phrase);
+  if (problem) {
+    showLockError(problem);
+    phraseInput.focus();
+    return;
+  }
+
+  unlockButton.disabled = true;
+  unlockButton.textContent = 'Unlocking…';
+
+  try {
+    /* The phrase's own id is a fast hash, so the record can be read — and the count it was sealed at learned — before
+       the expensive derivation. A vault sealed at 210,000 does not open at 600,000: the count is a property of the
+       record, and deriving at anything else would report a correct phrase as wrong. */
+    const known = await accountIdFromPhrase(phrase);
+    const existing = await store.load(known).catch(() => ({ sealed: null, iterations: null }));
+    const { kdf, stalePlaceholder } = kdfForPhrase(phrase, existing);
+    const derived = kdf === 'argon2id' && (stalePlaceholder || !existing?.sealed)
+      ? await deriveAccount(phrase, { kdf: 'argon2id' })
+      : await derivationFor(phrase, {
+        recorded: existing?.iterations,
+        hasRecord: Boolean(existing?.sealed) && !stalePlaceholder,
+        derive: (count) => deriveAccount(phrase, { iterations: count, kdf }),
+        find: async (candidate) => {
+          const first = committedName(candidate.serverId) ? candidate.serverId : candidate.accountId;
+          if (await sync.accountExists(first)) return true;
+          return first !== candidate.accountId && (await sync.accountExists(candidate.accountId));
+        }
+      });
+    let { accountId, serverId, vaultKey, authKey, proofKey, proofKeyText, proofAlg, iterations, kdf: derivedKdf } = derived;
+    let stored = await store.load(accountId);
+    let vaultDocument;
+    let adopted = null;
+    let repaired = false;
+
+    if (!stored.sealed) {
+      vaultDocument = createDocument();
+    } else {
+      try {
+        vaultDocument = await openVault(vaultKey, stored.sealed, accountId, localSealVersion(stored), {
+          allowLegacy: true
+        });
+      } catch (sealedFailure) {
+        if (stalePlaceholder) {
+          /* The record was written by a build that guessed PBKDF2 for a strong phrase. Its box does not open with the
+             Argon2id key, so it is the empty placeholder and not a vault: start empty, and let the server question
+             below offer the real copy. */
+          vaultDocument = createDocument();
+          stored = { ...stored, sealed: null };
+        } else {
+          /* A record can name the wrong count (a saved count written by a build that forgot the one in hand). The
+             phrase is here, so try the other counts before blaming it: if one opens the same box, the count was the
+             fault and the record is corrected below. */
+          for (const count of workFactorsToTry(null)) {
+            if (count === iterations) continue;
+            const alt = await deriveAccount(phrase, { iterations: count, kdf });
+            if (alt.accountId !== accountId) continue;
+            try {
+              vaultDocument = await openVault(alt.vaultKey, stored.sealed, accountId, localSealVersion(stored), {
+                allowLegacy: true
+              });
+              ({ accountId, serverId, vaultKey, authKey, proofKey, proofKeyText, proofAlg, iterations } = alt);
+              stored = { ...stored, iterations };
+              repaired = true;
+              break;
+            } catch {
+              /* another count that does not open it */
+            }
+          }
+
+          if (!repaired) {
+            /* The record on this device did not open. A wrong phrase and a damaged box look the same to AES-GCM, so
+               before the phrase is blamed, the copies this device kept are tried with the same key: if one opens, the
+               key was right and the copy is what broke. */
+            const older = await newestOpenableCopy(accountId, vaultKey);
+            if (!older) throw sealedFailure;
+            const useIt = await offerDamagedCopy(older);
+            if (!useIt) throw sealedFailure;
+            adopted = older;
+            vaultDocument = older.document;
+          }
+        }
+      }
+    }
+
+    /* A remembered device is remembered under both names, so it can sign in without the phrase:
+       the vault key opens, the signing key proves, and the server's name is where it proves it. */
+    if (rememberInput.checked) {
+      await store.remember(accountId, vaultKey, authKey, { serverId, proofKey });
+    } else {
+      await store.forget();
+    }
+
+    const dropped = enter({
+      accountId,
+      serverId,
+      proofKey,
+      proofKeyText,
+      proofAlg,
+      authKey,
+      key: vaultKey,
+      iterations,
+      kdf: derivedKdf,
+      /* An older copy is opened under the version the device holds, so the next save supersedes the damaged record
+         instead of being refused by it. */
+      version: stored.version,
+      sealed: adopted ? adopted.sealed : stored.sealed,
+      document: vaultDocument
+    });
+
+    if (repaired) {
+      /* The record said the wrong count; the next save writes the one that opened the box and pushes it, so another
+         device derives where this one did. */
+      await saveNow();
+      announce('This vault’s recorded key count was wrong; it has been corrected and saved.', { duration: 8000 });
+    }
+
+    if (adopted) {
+      /* Written at once: until it is, the device still holds the box that does not open, and a reload would offer
+         this same question again. */
+      await saveNow();
+      announce(
+        `Opened the copy from ${copyDate(adopted.updatedAt)}. The damaged copy was replaced; changes made after that copy are not in it.`,
+        { duration: 10000 }
+      );
+    }
+
+    if (!stored.sealed) {
+      await saveNow();
+      await offerServerVault();
+    } else if (syncEnabled()) {
+      /* A local vault opens without the server; still ask, once, whether the operator has
+         switched this account off, so the sentence appears at the moment the person unlocks. */
+      void noticeIfDisabled();
+    }
+    if (dropped > 0) announce(droppedSentence(dropped));
+    maybeAskUsage();
+  } catch (error) {
+    showLockError(messageFor(error));
+    phraseInput.focus();
+  } finally {
+    unlockButton.disabled = false;
+    unlockButton.textContent = 'Unlock';
+  }
+}
+
+/** Every copy this device kept that this phrase still opens, newest first. */
+async function openableCopies(accountId, key) {
+  let versions = [];
+  try {
+    versions = await store.history();
+  } catch {
+    return [];
+  }
+
+  const copies = [];
+  for (const version of versions) {
+    let record;
+    try {
+      record = await store.readHistory(version);
+    } catch {
+      continue;
+    }
+    if (!record?.sealed) continue;
+    try {
+      /* The number a copy was sealed under is the one in its envelope, not the history key it is filed under: a
+         local save is bound to the server version it was written for, and asking with the key would only ever open
+         the oldest copy. */
+      const document = await openVault(key, record.sealed, accountId, localSealVersion(record), {
+        allowLegacy: true
+      });
+      copies.push({ version, sealed: record.sealed, updatedAt: record.updatedAt, document });
+    } catch {
+      /* This one does not open either; the next-newest is tried. */
+    }
+  }
+  return copies;
+}
+
+/** The newest copy this device kept that the phrase still opens, or null when none does. */
+async function newestOpenableCopy(accountId, key) {
+  const copies = await openableCopies(accountId, key);
+  /* The newest copy that opens is the closest to the truth — unless it holds nothing. A save can be written for a
+     preference before any bookmark exists, and offering that as the recovery for a vault of two hundred would read as
+     a vault that came back empty. The newest copy with a bookmark wins; a vault that really was empty falls back to
+     the newest of any. */
+  return copies.find((copy) => copy.document.bookmarks.length > 0) ?? copies[0] ?? null;
+}
+
+/**
+ * Go back to a copy this device kept.
+ *
+ * Every save writes the record it displaces into the history, so this list is the last five moments before now. It is a
+ * real loss — anything after the chosen copy — so it is a question that says what the copy holds, and the copy being
+ * replaced is itself kept, which is what makes the choice reversible.
+ */
+async function openEarlierCopies() {
+  if (!state.key) return;
+
+  const copies = await openableCopies(state.accountId, state.key).catch(() => []);
+  if (copies.length === 0) {
+    announce('There is no earlier copy on this device yet.');
+    return;
+  }
+
+  const rows = copies.map((copy) => {
+    const count = copy.document.bookmarks.length;
+    const row = el('button', { class: 'settings-item', type: 'button' }, [
+      el('strong', { text: copyDate(copy.updatedAt) }),
+      el('span', { text: `${count} bookmark${count === 1 ? '' : 's'} · Open this copy` })
+    ]);
+    row.addEventListener('click', async () => {
+      modal.close();
+      const sure = await askModal({
+        title: 'Open an earlier copy?',
+        body: [
+          el('p', {
+            class: 'modal-note',
+            text: `This device goes back to the copy from ${copyDate(copy.updatedAt)}, which holds ${count} bookmark${count === 1 ? '' : 's'}.`
+          }),
+          el('p', {
+            class: 'modal-note',
+            text: 'Anything saved after that copy is not in it. The copy it replaces is kept in this list, so this can be undone by choosing it again.'
+          })
+        ],
+        confirmLabel: 'Open that copy'
+      });
+      if (!sure) return;
+      await adoptEarlierCopy(copy);
+    });
+    return row;
+  });
+
+  const modal = openModal({
+    title: 'Earlier copies on this device',
+    body: [
+      el('p', {
+        class: 'modal-note',
+        text: 'The last few saves this device kept, newest first. Opening one moves the device back to it.'
+      }),
+      ...rows
+    ]
+  });
+}
+
+async function adoptEarlierCopy(copy) {
+  try {
+    const { document: safeDocument, dropped } = sanitizeDocument(copy.document);
+    const stored = await store.load(state.accountId);
+    state.document = fitActivity({
+      ...safeDocument,
+      activity: normaliseActivity(safeDocument.activity, Date.now)
+    });
+    /* Written under the version the device holds, so the next save follows the record it replaces instead of being
+       refused by it. */
+    state.version = stored.version;
+    state.sealed = copy.sealed;
+    staleWrite = false;
+    saveStamp = '';
+    applyPrefs();
+    render();
+    await saveNow();
+    announce(
+      `Opened the copy from ${copyDate(copy.updatedAt)}.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}`,
+      { duration: 8000 }
+    );
+  } catch (error) {
+    announce(`Could not open that copy: ${clean(error.message)}`, { duration: 8000 });
+  }
+}
+
+function copyDate(stamp) {
+  /* Three saves can share a minute, which made three identical rows. A copy is named to the
+     second here, where the difference is the whole point of the choice. */
+  const label = formatDayTime(stamp, { year: true, seconds: true });
+  return label === MISSING_STAMP ? 'an earlier moment' : label;
+}
+
+/**
+ * Ask before replacing what the device holds with an older copy.
+ *
+ * It is a real loss — everything after that copy — so it is a question with the cost named, not an automatic repair.
+ */
+function offerDamagedCopy(copy) {
+  return askModal({
+    title: 'The copy on this device is damaged',
+    body: [
+      el('p', {
+        class: 'modal-note',
+        text: 'The vault saved on this device does not open, and the phrase you typed is not the problem: an earlier copy this device kept opens with it.'
+      }),
+      el('p', {
+        class: 'modal-note',
+        text: `The copy from ${copyDate(copy.updatedAt)} opens and holds ${copy.document.bookmarks.length} bookmark${copy.document.bookmarks.length === 1 ? '' : 's'}. Changes made after it are not in it, and the damaged copy is replaced when you continue.`
+      })
+    ],
+    confirmLabel: 'Open that copy',
+    cancelLabel: 'Not now'
+  });
+}
+
+/**
+ * A phrase entered on a device that has never held this vault opens an empty one, and Sync —
+ * the thing that would fetch the real copy — is a preference inside the vault. So a new device
+ * sits empty and reads as lost data. The account id comes from the phrase, so the server can be
+ * asked whether a copy exists without knowing the key: if it does, offer to load it.
+ */
+async function offerServerVault() {
+  if (!authMaterial() || hasBookmarks()) return;
+
+  let exists;
+  try {
+    /* The committed name first: it is the one this build creates. An account from before that
+       lives under the phrase's own id is asked about next, or a person returning to it would be
+       told their vault exists nowhere. */
+    const first = committedName(state.serverId) ? state.serverId : state.accountId;
+    exists = await sync.accountExists(first);
+    if (!exists && first !== state.accountId) exists = await sync.accountExists(state.accountId);
+  } catch (error) {
+    if (error?.code === 'ACCOUNT_DISABLED') {
+      const failure = disabledNotice();
+      lastSyncNotice = failure.message;
+      announce(failure.message, { duration: 8000 });
+      return;
+    }
+    /* The phrase names an account that was deleted. It is not offered a server copy, because
+       there is none; the device stays local and the sentence says why. */
+    if (error?.code === 'ACCOUNT_DELETED') {
+      const failure = deletedNotice();
+      lastSyncNotice = failure.message;
+      announce(failure.message, { duration: 8000 });
+      return;
+    }
+    /* Offline, throttled, or the question could not be asked. Stay local — but say so: an empty
+       list with no explanation is the state this prompt exists to prevent, and a silent version of
+       it is worse than the question never being asked. */
+    announce('Could not ask the server about this vault. This device starts empty.');
+    return;
+  }
+  if (!exists) return;
+
+  const load = await askModal({
+    title: 'This vault is on the server',
+    body: [
+      el('p', {
+        class: 'modal-note sync-intro',
+        text: 'A synced copy of this account exists. Choose how this device starts.'
+      }),
+      /* The two paths are described side by side, but the buttons below still make the
+         choice: the cards are reading, not controls, and take no focus. */
+      el('div', { class: 'sync-options' }, [
+        el('div', { class: 'sync-option sync-option-primary' }, [
+          el('span', { class: 'sync-option-icon' }, [icon('cloud')]),
+          el('span', {
+            class: 'sync-option-title',
+            text: 'Load from server'
+          }),
+          el('span', {
+            class: 'sync-option-sentence',
+            text: 'Use the sealed copy from the server. Sync stays on and this device follows the vault.'
+          })
+        ]),
+        el('div', { class: 'sync-option sync-option-quiet' }, [
+          el('span', { class: 'sync-option-icon' }, [icon('bookmark')]),
+          el('span', {
+            class: 'sync-option-title',
+            text: 'Start empty'
+          }),
+          el('span', {
+            class: 'sync-option-sentence',
+            text: 'Keep this device on its own for now. Sync can be turned on later in Settings.'
+          })
+        ])
+      ])
+    ],
+    confirmLabel: 'Load from server',
+    cancelLabel: 'Start empty'
+  });
+  if (!load) return;
+
+  setPrefs({ sync: true });
+  render();
+  await saveNow({ push: false });
+  await syncNow();
+}
+
+/* Only an empty vault is worth asking about: anything already here wins over a prompt. */
+function hasBookmarks() {
+  return (state.document?.bookmarks.length ?? 0) > 0;
+}
+
+/** The one sentence for a vault the operator has switched off. */
+function disabledNotice() {
+  return describeSyncFailure(new SyncError('ACCOUNT_DISABLED', 'disabled'));
+}
+
+/** The one sentence for an account that was deleted, wherever the page meets the answer. */
+function deletedNotice() {
+  return describeSyncFailure(new SyncError('ACCOUNT_DELETED', 'deleted', { status: 410 }));
+}
+
+/**
+ * Ask the server whether this account is gone or switched off, at unlock, without blocking the
+ * local vault. A failure is silent: the next sync says the same thing if it matters.
+ */
+async function noticeIfDisabled() {
+  try {
+    /* Both names are asked, committed first, so an account created before ids were committed to a
+       key is still reported as disabled rather than as missing. */
+    const first = committedName(state.serverId) ? state.serverId : state.accountId;
+    let status = await sync.accountStatus(first);
+    if (!status.exists && first !== state.accountId) {
+      status = await sync.accountStatus(state.accountId);
+    }
+    if (!status.disabled) return;
+    const failure = disabledNotice();
+    setSyncStatus(failure.label);
+    if (failure.message !== lastSyncNotice) {
+      lastSyncNotice = failure.message;
+      announce(failure.message, { duration: 8000 });
+    }
+  } catch (error) {
+    /* A deleted account is not silent: the local vault opens, and the person is told that the
+       server copy is gone and that this device's own copy is all there is. */
+    if (error?.code === 'ACCOUNT_DELETED') {
+      const failure = deletedNotice();
+      sync.token = null;
+      setSyncStatus(failure.label);
+      if (failure.message !== lastSyncNotice) {
+        lastSyncNotice = failure.message;
+        announce(failure.message, { duration: 8000 });
+      }
+    }
+    /* Offline or throttled: the local vault opens, and sync will say it when it can. */
+  }
+}
+
+/**
+ * The one usage question, used by an existing vault and by Settings.
+ *
+ * It is deliberately after unlock and never blocks the vault. Closing it without an answer means
+ * "keep private"; a made choice can be changed by opening it again.
+ */
+async function openUsageConsent({ first = false } = {}) {
+  const before = usageTier();
+  let settled = false;
+  const close = () => modal.close();
+
+  const choose = async (tier) => {
+    if (settled) return;
+    settled = true;
+    if (tier === 'off' && (before === 'basic' || before === 'detail')) {
+      await optOutUsage({
+        app: runningVersion || 'unknown',
+        kdf: state.kdf,
+        count: state.document?.bookmarks?.length ?? 0,
+        sync: syncEnabled()
+      });
+    } else {
+      setUsageTier(tier);
+      if (tier !== 'off' && tier !== before) {
+        void sendUsage({
+          event: 'open',
+          app: runningVersion || 'unknown',
+          kdf: state.kdf,
+          count: state.document?.bookmarks?.length ?? 0,
+          sync: syncEnabled(),
+          force: true
+        });
+      }
+    }
+    close();
+    if (settingsOpen()) repaintSettings();
+  };
+
+  const modal = openModal({
+    title: first ? 'Help improve Bookmarks?' : 'Usage data',
+    body: [
+      el('p', {
+        class: 'modal-note',
+        text: 'This vault can send anonymous usage: app version, vault format, word count, bookmark count range, sync state, platform class, country, last active day and a random install id.'
+      }),
+      el('p', {
+        class: 'modal-note',
+        text: 'It never sends a URL, a bookmark name, a phrase, an account id or a device fingerprint. You can change this in Settings → Usage data.'
+      }),
+      el('p', { class: 'modal-note' }, [
+        el('a', { href: '/legal/privacy', target: '_blank', rel: 'noopener', text: 'What is collected and why' })
+      ])
+    ],
+    actions: [
+      el('button', { class: 'button button-quiet', type: 'button', text: 'Keep private', onclick: () => void choose('off') }),
+      el('button', { class: 'button button-quiet', type: 'button', text: 'Share basics', onclick: () => void choose('basic') }),
+      el('button', { class: 'button button-primary', type: 'button', text: 'Share basics + exact count', onclick: () => void choose('detail') })
+    ],
+    onClose: () => {
+      if (settled) return;
+      settled = true;
+      /* A dismissed first question is a private choice, not a question to ask again. */
+      if (before === null) setUsageTier('off');
+      if (settingsOpen()) repaintSettings();
+    }
+  });
+}
+
+function maybeAskUsage() {
+  if (!state.key) return;
+  const tier = usageTier();
+  if (tier === 'basic' || tier === 'detail') {
+    void sendUsage({
+      event: 'open',
+      app: runningVersion || 'unknown',
+      kdf: state.kdf,
+      count: state.document?.bookmarks?.length ?? 0,
+      sync: syncEnabled()
+    });
+    return;
+  }
+  if (usageDecided()) return;
+  setTimeout(() => {
+    if (usageDecided() || !state.key) return;
+    if (document.querySelector('#modal-root .modal')) return;
+    void openUsageConsent({ first: true });
+  }, 1200);
+}
+
+function openCreateModal() {
+  forgetPendingRestore();
+  let phrase = generateStrongPhrase();
+  let feedbackTimer = 0;
+
+  const text = el('p', { class: 'phrase-line' });
+  const copyStatus = el('span', { class: 'visually-hidden', 'aria-live': 'polite' });
+
+  const copyButton = el('button', {
+    class: 'button button-quiet copy-button',
+    type: 'button',
+    text: 'Copy phrase'
+  });
+  const regenerateButton = el('button', {
+    class: 'button button-quiet',
+    type: 'button',
+    text: 'Generate another'
+  });
+  const saved = el('input', { type: 'checkbox' });
+  /* The lock screen's "stay unlocked" box is not on screen while a vault is being created, so a new vault could not
+     choose to be remembered at all. The choice belongs beside the phrase it is about. */
+  const rememberNew = el('input', { type: 'checkbox' });
+  const usageOff = el('input', { type: 'radio', name: 'usage-choice', value: 'off', checked: true });
+  const usageBasic = el('input', { type: 'radio', name: 'usage-choice', value: 'basic' });
+  const usageDetailInput = el('input', { type: 'radio', name: 'usage-choice', value: 'detail' });
+  const usageChoice = el('fieldset', { class: 'usage-choice' }, [
+    el('legend', { text: 'Usage data' }),
+    el('label', {}, [usageOff, el('span', { text: 'Keep private' })]),
+    el('label', {}, [usageBasic, el('span', { text: 'Share anonymous basics' })]),
+    el('label', {}, [usageDetailInput, el('span', { text: 'Share basics + exact bookmark count' })]),
+    el('p', {
+      class: 'hint',
+      text: 'Basics: app version, vault format, word count, bookmark range, sync state, platform class, country, last active day and a random install id. No URLs, phrase or account id.'
+    })
+  ]);
+  const createButton = el('button', {
+    class: 'button button-primary',
+    type: 'button',
+    text: 'Create vault',
+    disabled: true
+  });
+
+  text.textContent = phrase;
+
+  /** The clipboard API can be refused; a hidden textarea with execCommand still works on a tap. */
+  function copyWithSelection() {
+    const field = document.createElement('textarea');
+    field.value = phrase;
+    field.setAttribute('readonly', '');
+    field.style.position = 'fixed';
+    field.style.top = '-1000px';
+    document.body.append(field);
+    field.select();
+
+    let copied = false;
+    try {
+      copied = document.execCommand('copy');
+    } catch {
+      copied = false;
+    }
+    field.remove();
+    return copied;
+  }
+
+  function selectPhrase() {
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }
+
+  /** One tap, one visible answer: the label changes, the colour changes, the width does not. */
+  function feedback(label, copied) {
+    clearTimeout(feedbackTimer);
+    copyButton.textContent = label;
+    copyButton.classList.toggle('copied', copied);
+    copyStatus.textContent = copied
+      ? 'Phrase copied to the clipboard.'
+      : 'The phrase is selected. Press Control C to copy it.';
+
+    feedbackTimer = setTimeout(() => {
+      copyButton.textContent = 'Copy phrase';
+      copyButton.classList.remove('copied');
+    }, 2400);
+  }
+
+  /* The clipboard is the second place a phrase outlives its use. A copy is overwritten after a
+     short delay, and when the dialog closes, so a machine handed to someone else does not keep
+     the master secret on its clipboard. The write only happens while the clipboard still holds
+     the phrase: a person may have copied something else, and that is not ours to erase. */
+  let clipboardTimer = 0;
+  let copiedPhrase = '';
+
+  function scheduleClipboardClear(copied) {
+    copiedPhrase = copied;
+    clearTimeout(clipboardTimer);
+    clipboardTimer = setTimeout(clearCopiedPhrase, CLIPBOARD_CLEAR_MS);
+  }
+
+  function clearCopiedPhrase() {
+    clearTimeout(clipboardTimer);
+    if (!copiedPhrase) return;
+    const phraseToClear = copiedPhrase;
+    copiedPhrase = '';
+    overwriteClipboard({
+      phrase: phraseToClear,
+      read: () => navigator.clipboard.readText(),
+      write: (text) => navigator.clipboard.writeText(text)
+    }).catch(() => {});
+  }
+
+  copyButton.addEventListener('click', async () => {
+    const copied = phrase;
+
+    try {
+      await navigator.clipboard.writeText(copied);
+      feedback('Copied', true);
+      scheduleClipboardClear(copied);
+      return;
+    } catch {
+      /* Fall through to the selection-based copy. */
+    }
+
+    if (copyWithSelection()) {
+      feedback('Copied', true);
+      scheduleClipboardClear(copied);
+      return;
+    }
+
+    selectPhrase();
+    feedback('Press Ctrl+C', false);
+  });
+
+  regenerateButton.addEventListener('click', () => {
+    phrase = generateStrongPhrase();
+    text.textContent = phrase;
+    saved.checked = false;
+    createButton.disabled = true;
+    clearTimeout(feedbackTimer);
+    copyButton.textContent = 'Copy phrase';
+    copyButton.classList.remove('copied');
+  });
+
+  saved.addEventListener('change', () => {
+    createButton.disabled = !saved.checked;
+  });
+
+  const modal = openModal({
+    title: 'Your new vault',
+    body: [
+      el('p', {
+        class: 'modal-note',
+        text: 'These twenty words are the vault. They are shown once and are not stored anywhere. Copy them, or write them down, before continuing.'
+      }),
+      text,
+      el('div', { class: 'phrase-actions' }, [copyButton, regenerateButton]),
+      copyStatus,
+      el('p', {
+        class: 'modal-note',
+        text: 'There is no recovery. Anyone with these words can read the vault; anyone without them, including this server, cannot.'
+      }),
+      el('label', { class: 'confirm-saved' }, [
+        saved,
+        el('span', { text: 'I have saved these twenty words somewhere safe.' })
+      ]),
+      el('label', { class: 'remember' }, [
+        rememberNew,
+        el('span', { text: 'Stay unlocked on this device' })
+      ]),
+      usageChoice
+    ],
+    actions: [createButton],
+    onClose: clearCopiedPhrase
+  });
+
+  createButton.addEventListener('click', async () => {
+    createButton.disabled = true;
+    createButton.textContent = 'Creating…';
+    try {
+      await createNewVault(phrase, rememberNew.checked);
+      const chosen = usageChoice.querySelector('input[name="usage-choice"]:checked')?.value ?? 'off';
+      setUsageTier(chosen);
+      if (chosen !== 'off') {
+        void sendUsage({
+          event: 'create',
+          app: runningVersion || 'unknown',
+          kdf: state.kdf,
+          count: state.document?.bookmarks?.length ?? 0,
+          sync: syncEnabled(),
+          force: true
+        });
+      }
+      modal.close();
+      void offerBackupAfterCreation();
+    } catch (error) {
+      createButton.disabled = false;
+      createButton.textContent = 'Create vault';
+      announce(`Could not create the vault: ${messageFor(error)}`, { duration: 6000 });
+    }
+  });
+}
+
+/**
+ * A vault a moment old has no backup, and the checkbox only says the words were saved.
+ *
+ * Offered once, right after creation, as a question rather than a gate: a person can start using the vault and make the
+ * file later from Settings. The warning is in the question either way.
+ */
+async function offerBackupAfterCreation() {
+  const save = await askModal({
+    title: 'Save a backup of this vault?',
+    body: [
+      el('p', {
+        class: 'modal-note',
+        text: 'A sealed backup is a copy you keep yourself. The twenty words open it, and without those words nothing can — not this server, not the person running it.'
+      }),
+      el('p', {
+        class: 'modal-note',
+        text: 'You can skip this and download one later from Settings → Advanced → Sealed backup.'
+      })
+    ],
+    confirmLabel: 'Download backup',
+    cancelLabel: 'Not now'
+  });
+  if (save) {
+    await exportSealedBackup();
+    return;
+  }
+  announce('No backup yet. Settings → Advanced → Sealed backup makes one whenever you want.', { duration: 6000 });
+}
+
+async function createNewVault(phrase, remember) {
+  /* A vault made now is worth the current floor. The count is recorded beside it, so a device (or a backup) that opens
+     it later derives at the same one; nothing about the phrase's id depends on it. */
+  const { accountId, serverId, vaultKey, authKey, proofKey, proofKeyText, proofAlg, iterations, kdf } =
+    await deriveAccount(phrase, { kdf: 'argon2id' });
+  const vaultDocument = createDocument();
+  const sealed = await sealVault(vaultKey, vaultDocument, accountId, 1);
+  sealed.iterations = iterations;
+  sealed.kdf = kdf;
+
+  await store.save(accountId, sealed, 1, { iterations, kdf });
+  if (remember) await store.remember(accountId, vaultKey, authKey, { serverId, proofKey });
+  else await store.forget();
+
+  enter({
+    accountId,
+    serverId,
+    proofKey,
+    proofKeyText,
+    proofAlg,
+    authKey,
+    key: vaultKey,
+    iterations,
+    kdf,
+    version: 1,
+    sealed,
+    document: vaultDocument
+  });
+  announce('Vault created. Add a bookmark, or import a file from Settings.');
+}
+
+function pickFile(accept) {
+  return new Promise((resolve) => {
+    const input = el('input', { type: 'file', accept });
+    input.style.display = 'none';
+    document.body.append(input);
+
+    const finish = (file) => {
+      input.remove();
+      resolve(file);
+    };
+
+    input.addEventListener('change', () => finish(input.files?.[0] ?? null), { once: true });
+    input.addEventListener('cancel', () => finish(null), { once: true });
+    input.click();
+  });
+}
+
+/**
+ * The backup a restore is waiting to be told the phrase for.
+ *
+ * A restore reads the file once. The phrase is asked for after the file is chosen, and keeping the file means the
+ * second press is the answer — not a second trip through the file picker for the same file.
+ */
+let pendingRestore = null;
+
+function setRestorePrimary(on) {
+  unlockButton.classList.toggle('button-primary', !on);
+  unlockButton.classList.toggle('button-quiet', on);
+}
+
+function forgetPendingRestore() {
+  pendingRestore = null;
+  if (restorePending) restorePending.hidden = true;
+  if (restoreButton) restoreButton.hidden = false;
+  setRestorePrimary(false);
+}
+
+async function handleRestore() {
+  showLockError('');
+
+  let sealed = pendingRestore?.sealed ?? null;
+  if (!sealed) {
+    const file = await pickFile('.json,application/json');
+    if (!file) return;
+
+    try {
+      sealed = parseSealed(await file.text());
+    } catch (error) {
+      showLockError(messageFor(error));
+      return;
+    }
+    pendingRestore = { sealed, name: file.name };
+  }
+
+  /* The chosen file is kept across the second press, so say which one is waiting and why the form
+     is asking for a phrase again. */
+  if (restorePending) {
+    restorePendingName.textContent = `“${pendingRestore?.name ?? 'That backup'}”`;
+    restorePending.hidden = false;
+    /* The notice owns the action while a file is waiting; the strip below asks for a new file. */
+    restoreButton.hidden = true;
+    setRestorePrimary(true);
+  }
+
+  const phrase = phraseInput.value;
+  clearPhraseField(phraseInput);
+  if (phrase.trim() === '') {
+    /* Choosing a file on the welcome left the welcome on screen: the sentence asked for a phrase in a field that was not
+       drawn, and the only way to find it was pressing "I have 13 words" — a door that reads as a different choice. The
+       backup is chosen, so the form is the next step. */
+    lockWelcome.hidden = true;
+    lockNote.hidden = false;
+    lockForm.hidden = false;
+    newVaultButton.hidden = true;
+    deviceNote.hidden = true;
+    showLockError(`Enter the phrase that sealed “${pendingRestore?.name ?? 'that backup'}”.`);
+    phraseInput.focus();
+    return;
+  }
+
+  try {
+    /* A backup carries the KDF it was sealed under. A file written before that road with the box
+       does not; its phrase length is the only clue, and by construction 20 words means Argon2id
+       and 13 means PBKDF2. Assuming PBKDF2 for everything leaves an Argon2id backup unopenable
+       with its own phrase. */
+    const backupKdf =
+      sealed.kdf === 'argon2id' || sealed.kdf === 'pbkdf2'
+        ? sealed.kdf
+        : countPhraseWords(phrase) === 20
+          ? 'argon2id'
+          : 'pbkdf2';
+    const { accountId, serverId, vaultKey, authKey, proofKey, proofKeyText, proofAlg, iterations } =
+      await deriveAccount(phrase, {
+        iterations: workFactorOf(sealed.iterations),
+        kdf: backupKdf
+      });
+    const backupDocument = await openVault(vaultKey, sealed, accountId, sealed.at ?? 1, {
+      allowLegacy: sealed.at === undefined
+    });
+    const stored = await store.load(accountId);
+
+    /* A backup is a copy from another moment, not a replacement for what this device has seen.
+       It is merged into the vault already here, so restoring one taken before a visit cannot
+       erase that visit, and a count can never fall on this path. A device that cannot open its
+       own copy is the one case where the backup is all there is. */
+    let vaultDocument = {
+      ...backupDocument,
+      activity: normaliseActivity(backupDocument.activity, Date.now)
+    };
+    let mergedWithCurrent = false;
+    if (stored.sealed) {
+      try {
+        const current = await openVault(
+          vaultKey,
+          stored.sealed,
+          accountId,
+          localSealVersion(stored),
+          { allowLegacy: true }
+        );
+        vaultDocument = mergeDocuments(current, backupDocument, Date.now, {
+          device: deviceId(),
+          cause: 'restore'
+        }).document;
+        mergedWithCurrent = true;
+      } catch {
+        /* The device's own vault was sealed under another phrase, so the backup is the only
+           copy this phrase can open. */
+      }
+    }
+
+    vaultDocument = fitActivity(vaultDocument);
+    /* The backup is read before it is re-sealed, so a URL the page cannot use is left out of the
+       copy written back to this device and not only out of the list drawn from it. */
+    const { document: safeDocument, dropped } = sanitizeDocument(vaultDocument);
+    vaultDocument = safeDocument;
+    const version = Math.max(stored.version, 0) + 1;
+    /* The backup is re-sealed at the number this device will store it under: the blob it came
+       from was bound to its own version, and a record that names a number the bytes were not
+       sealed at would not open again. */
+    const resealed = await sealVault(vaultKey, vaultDocument, accountId, 1);
+    resealed.iterations = workFactorOf(sealed.iterations);
+    resealed.kdf = backupKdf;
+    await store.save(accountId, resealed, version, { iterations: resealed.iterations, kdf: backupKdf });
+    if (rememberInput.checked) {
+      await store.remember(accountId, vaultKey, authKey, { serverId, proofKey });
+    } else {
+      await store.forget();
+    }
+
+    enter({
+      accountId,
+      serverId,
+      proofKey,
+      proofKeyText,
+      proofAlg,
+      authKey,
+      key: vaultKey,
+      iterations,
+      version,
+      sealed: resealed,
+      document: vaultDocument
+    });
+    forgetPendingRestore();
+    announce(
+      `${mergedWithCurrent ? 'Backup restored and merged with this device’s vault.' : 'Backup restored.'}${
+        dropped > 0 ? ` ${droppedSentence(dropped)}` : ''
+      }`
+    );
+    maybeAskUsage();
+  } catch (error) {
+    /* The reader is restoring a backup, so the sentence names the backup: on this screen "this vault" is the copy they
+       are trying to get back to, and blaming it sends them looking for a fault that is not there. */
+    const said = messageFor(error);
+    showLockError(
+      said === 'That phrase does not open this vault.' ? 'That phrase does not open this backup.' : said
+    );
+  }
+}
+
+/* -------------------------------------------------------------------- render */
+
+function findBookmark(id) {
+  return state.document.bookmarks.find((bookmark) => bookmark.id === id) ?? null;
+}
+
+function actionButton(action, label, iconName, { pressed = null } = {}) {
+  const button = el('button', {
+    class: `icon-button${pressed ? ' pinned' : ''}`,
+    type: 'button',
+    'aria-label': label,
+    title: label
+  });
+  button.dataset.action = action;
+  /* A toggle owes a state in both positions; the name alone would describe the action and not the state. */
+  if (pressed !== null) button.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+  button.append(icon(iconName));
+  return button;
+}
+
+/**
+ * The list view is a table and the pills view is a list of links, and the same nodes are drawn for both — so the
+ * roles are stamped on what is already there instead of being written into two row builders.
+ *
+ * The name cell is left alone on purpose: it is the anchor, and a `cell` role on it would take the link away. A
+ * screen reader then hears the row, the link, and the cells beside it, with the drawn header as the column names.
+ */
+function applyListRoles() {
+  const asTable = currentView === 'list';
+
+  for (const [container, label] of [
+    [list, 'Bookmarks'],
+    [collectedList, 'Collected links']
+  ]) {
+    if (!container) continue;
+
+    if (asTable) {
+      container.setAttribute('role', 'table');
+      container.setAttribute('aria-label', label);
+    } else {
+      container.removeAttribute('role');
+      container.removeAttribute('aria-label');
+    }
+
+    for (const row of container.children) {
+      if (!row.classList.contains('row')) continue;
+      const head = row.classList.contains('row-head');
+
+      if (!asTable) row.removeAttribute('role');
+      else row.setAttribute('role', 'row');
+
+      for (const cell of row.children) {
+        if (!asTable) {
+          cell.removeAttribute('role');
+          continue;
+        }
+        if (cell.tagName === 'A') continue;
+        if (cell.getAttribute('aria-hidden') === 'true') {
+          cell.setAttribute('role', 'presentation');
+          continue;
+        }
+        cell.setAttribute('role', head ? 'columnheader' : 'cell');
+        /* A selection column still needs a name of its own. */
+        if (cell.classList.contains('row-pick')) cell.setAttribute('aria-label', 'Select');
+      }
+    }
+  }
+}
+
+/**
+ * One row. The list view is the table: name, address, clicks, last use, actions. The pills view
+ * reuses the same markup, showing only the tile, the name and the count — it is a reading and
+ * clicking view, not an editing one.
+ */
+function rowFor(bookmark) {
+  const { initial, background, foreground } = tileFor(bookmark);
+
+  const tile = el('span', { class: 'tile', 'aria-hidden': 'true' });
+  if (isDataIcon(bookmark.icon)) {
+    const picture = el('img', { src: bookmark.icon, alt: '' });
+    /* An old or damaged data URI is not a picture. Keep the lettered tile rather than an empty box. */
+    picture.addEventListener('error', () => {
+      tile.replaceChildren(document.createTextNode(initial));
+    }, { once: true });
+    tile.append(picture);
+  } else {
+    tile.textContent = initial;
+  }
+
+  const name = el('span', { class: 'row-name', text: labelOf(bookmark) });
+
+  /* The renderer's last line of defence. A document is supposed to be clean by the time it gets
+     here, but a row must not become a live `javascript:` link just because that promise failed:
+     a refused URL still draws the row, with no address to navigate to. */
+  const href = linkHref(bookmark.url);
+  const link = el(
+    'a',
+    {
+      class: 'row-link',
+      ...(href === null
+        ? { 'aria-disabled': 'true' }
+        : { href, target: '_blank', rel: 'noopener noreferrer' })
+    },
+    [tile, name]
+  );
+
+  /* An icon-only pill hides its label, and a hidden label leaves the link with no accessible
+     name at all — so the name is stated explicitly. */
+  const readable = labelOf(bookmark);
+  link.setAttribute(
+    'aria-label',
+    readable === bookmark.hostname ? readable : `${readable} — ${bookmark.hostname}`
+  );
+
+  const row = el('li', { class: `row${bookmark.hideLabel ? ' icon-only' : ''}` });
+  row.dataset.id = bookmark.id;
+  row.style.setProperty('--tile-seed', background);
+  row.style.setProperty('--tile-fg', foreground);
+
+  /* The address column carries the address the browser shows. It used to carry the hostname, so three bookmarks on
+     one host read as three identical rows. */
+  const host = el('span', { class: 'row-host', text: addressLabel(bookmark.url) });
+
+  const split = useSplit(bookmark, deviceId());
+  const clicks = el('span', {
+    class: 'clicks',
+    text: String(split.total),
+    'aria-label': splitLabel(split)
+  });
+
+  const when = el('span', { class: 'row-when', text: lastUsedLabel(bookmark) });
+
+  const actions = el('span', { class: 'row-actions' }, [
+    actionButton('pin', `${bookmark.pinned ? 'Unpin' : 'Pin'} ${labelOf(bookmark)}`, 'pin', {
+      pressed: bookmark.pinned
+    }),
+    actionButton('edit', `Edit ${labelOf(bookmark)}`, 'edit'),
+    actionButton('remove', `Delete ${labelOf(bookmark)}`, 'remove')
+  ]);
+
+  row.append(link, host, clicks, when, actions);
+  return row;
+}
+
+/** The day a bookmark was last opened, short enough for a column. */
+function lastUsedLabel(bookmark) {
+  const stamp = bookmark.lastClickedAt ?? bookmark.createdAt ?? null;
+  return formatShortDate(stamp);
+}
+
+/** The count as a screen reader hears it, with the two contributions when there are two. */
+function splitLabel({ here, elsewhere, total }) {
+  const noun = total === 1 ? 'use' : 'uses';
+  if (elsewhere === 0) return `${total} ${noun}`;
+  const other = elsewhere === 1 ? 'another device' : 'other devices';
+  return `${total} ${noun}: ${here} from this device, ${elsewhere} from ${other}`;
+}
+
+/** The count as the bookmark's own sheet says it: one sentence, so the total and its parts agree. */
+function splitSentence({ here, elsewhere, total }) {
+  if (total === 0) return 'No uses counted yet.';
+  const noun = total === 1 ? 'use' : 'uses';
+  if (elsewhere === 0) return `${total} ${noun} in total, all counted on this device.`;
+  const other = elsewhere === 1 ? 'another device' : 'other devices';
+  return `${total} ${noun} in total: ${here} counted on this device, ${elsewhere} on ${other}.`;
+}
+
+/* Every count change the vault records, in the words a person reads rather than the field names
+   the model uses. A cause outside this list is shown as it came, because a newer build may have
+   added one and a line is still better than a blank. */
+const ACTIVITY_CAUSE_LABELS = Object.freeze({
+  click: 'Opened from this list',
+  open: 'Opened in the browser',
+  merge: 'Merged from another device',
+  restore: 'Restored from a backup',
+  import: 'Imported from a file',
+  'history-import': 'Added from browsing history'
+});
+
+/** A device named the way the split names it: this one, or the start of an anonymous id. */
+function deviceName(id) {
+  if (id === deviceId()) return 'this device';
+  if (id === 'legacy') return 'an older build';
+  if (id === 'unsettled') return 'an unnamed device';
+  return id.length > 8 ? id.slice(0, 8) : id;
+}
+
+function activityWhen(at) {
+  return formatDayTime(at);
+}
+
+/** One line: time, device, cause, and the total before and after, with the slot when it moved. */
+function activityRow(event, { showBookmark = false } = {}) {
+  const parts = [];
+
+  if (showBookmark) {
+    const bookmark = findBookmark(event.bookmarkId);
+    parts.push(
+      el('strong', {
+        class: 'activity-bookmark',
+        text: bookmark ? labelOf(bookmark) : event.url
+      })
+    );
+  }
+
+  const meta = el('span', { class: 'activity-meta' }, [
+    el('time', { class: 'activity-when', datetime: event.at, text: activityWhen(event.at) }),
+    el('span', { class: 'activity-device', text: deviceName(event.device) }),
+    el('span', {
+      class: 'activity-cause',
+      text: ACTIVITY_CAUSE_LABELS[event.cause] ?? event.cause
+    })
+  ]);
+
+  const change = el('span', { class: 'activity-change' }, [
+    el('span', {
+      class: 'activity-count',
+      text: `${event.before} → ${event.after} ${event.after === 1 ? 'use' : 'uses'}`
+    })
+  ]);
+
+  if (event.slot) {
+    change.append(
+      el('span', {
+        class: 'activity-slot',
+        text: `${deviceName(event.slot.device)}: ${event.slot.before} → ${event.slot.after}`
+      })
+    );
+  }
+
+  parts.push(meta, change);
+  return el('li', { class: 'activity-row' }, parts);
+}
+
+/**
+ * The activity list as the page draws it: newest first, capped so a sheet never becomes a wall.
+ * A bookmark's sheet asks for its own id; Settings asks for every bookmark, with the name first.
+ */
+function activityList(
+  vault,
+  { bookmarkId = null, limit = 20, showBookmark = false, label = 'Count activity', empty = 'No count changes recorded yet.' } = {}
+) {
+  const events = (Array.isArray(vault?.activity) ? vault.activity : []).filter(
+    (event) => bookmarkId === null || event.bookmarkId === bookmarkId
+  );
+  if (events.length === 0) return el('p', { class: 'modal-note', text: empty });
+
+  const shown = events.slice(0, limit);
+  const list = el(
+    'ul',
+    { class: 'activity-list', 'aria-label': label },
+    shown.map((event) => activityRow(event, { showBookmark }))
+  );
+  if (events.length <= limit) return list;
+
+  return el('div', { class: 'activity-block' }, [
+    list,
+    el('p', { class: 'modal-note', text: `Showing the latest ${limit} of ${events.length}.` })
+  ]);
+}
+
+function render() {
+  if (!state.document) return;
+
+  const query = searchInput.value;
+  const matched = filterBookmarks(state.document, query);
+  const view = { ...state.document, bookmarks: matched };
+  const sorted = sortBookmarks(view, sortInput.value);
+
+  /* The list view is a table, so it gets a header. Pills view hides it with CSS. */
+  const head = el('li', { class: 'row row-head' }, [
+    el('span', { 'aria-hidden': 'true' }),
+    el('span', { text: 'Name' }),
+    el('span', { text: 'Address' }),
+    /* The number counts uses, not clicks: a bookmark opened from the browser's own list rises too. */
+    el('span', { class: 'clicks', text: 'Uses' }),
+    el('span', { class: 'row-when', text: 'Last used' }),
+    /* The last cell holds the row's buttons; it is not a column with a name. */
+    el('span', { 'aria-hidden': 'true' })
+  ]);
+
+  list.replaceChildren(head, ...sorted.map(rowFor));
+
+  empty.hidden = sorted.length !== 0;
+  /* A search that matches nothing is not an empty vault: saying "Nothing here yet" under a query suggested the list
+     had been lost, and offered an import for a list that is there. */
+  const searching = query.trim() !== '';
+  const nothingYet = state.document.bookmarks.length === 0 && !searching;
+  /* A calm card, with a mark that says which kind of nothing this is: a vault with no bookmarks, or a
+     search that found none. The sentence and the first-run action below are unchanged. */
+  empty.replaceChildren(
+    el('span', { class: 'empty-mark' }, [icon(nothingYet ? 'bookmark' : 'search')]),
+    el('span', {
+      class: 'empty-sentence',
+      text: nothingYet
+        ? 'Nothing here yet. If you have an export file, import it from Settings.'
+        : `No bookmark matches “${query.trim()}”.`
+    })
+  );
+  /* The first screen people see carries the action itself, instead of naming a control somewhere above it. */
+  if (nothingYet) {
+    const start = el('button', { class: 'button button-primary', type: 'button', text: 'Add a bookmark' });
+    start.addEventListener('click', () => setAddForm(true));
+    empty.append(start);
+    /* A first-run fact with no control: Sync is optional, and the server is the part that may want a code. */
+    empty.append(
+      el('span', {
+        class: 'field-hint',
+        text: 'Sync across devices is optional — a server may ask for an invite code.'
+      })
+    );
+  }
+
+  renderCollected();
+  renderRules();
+  applyListRoles();
+  updateStatusLine();
+  viewHint.hidden = currentView !== 'pills' || sorted.length === 0;
+}
+
+/* --------------------------------------------------------- collected (the extension) */
+
+/* The extension is optional, so every answer can be nothing at all: a request that resolves to null means no
+   extension, or one that is disabled, and the section stays hidden rather than announcing an absence. */
+const collectorBridge = createBridge();
+let collectedSnapshot = null;
+let collectedTimer = null;
+
+/** What the section would draw, in one string: the same answer must not repaint the list. */
+function collectedKey(snapshot) {
+  if (snapshot === null) return 'none';
+
+  /* The settings are part of the shape of what is drawn, not only of what is counted: switching collection on or off
+     changes whether the section appears at all, and the section used to stay as it was until the page was reloaded. */
+  return `${snapshot.policy?.enabled === true ? 'on' : 'off'}|${snapshot.items.length}|${snapshot.items
+    .map((item) => `${item.url}:${item.visits}`)
+    .join(',')}`;
+}
+
+let collectedFingerprint = null;
+
+/**
+ * Move the extension's totals onto the bookmarks the vault already holds.
+ *
+ * A saved bookmark keeps counting when it is opened from the browser's own bookmarks or history, because the
+ * extension counts the address and not the route. Returns whether anything moved, which is what tells the page to
+ * repaint the vault as well as the section.
+ */
+function applyOpenCounts(snapshot) {
+  if (!snapshot || !state.document) return false;
+
+  const changes = openCounts(snapshot.items, state.document.bookmarks, deviceId());
+  if (changes.length === 0) return false;
+
+  let next = state.document;
+  for (const change of changes) next = recordUses(next, change.id, deviceId(), change.openCount, Date.now);
+  state.document = next;
+  return true;
+}
+
+/* Whether an extension answered on this page. A browser without it gets no collected section, rather than a set of
+   controls for something that is not installed. */
+let collectorPresent = false;
+/* Something answered the bridge in another protocol version: an older extension, not a missing one. */
+let collectorOutdated = false;
+
+async function loadCollected() {
+  const reply = await collectorBridge.request();
+  const next = isSnapshot(reply) ? reply : null;
+  /* Truthiness, not `!== null`: a bridge that is absent answers `undefined` on some paths, and `undefined !== null`
+     was enough to show every control to a browser with nothing installed. */
+  const wasPresent = collectorPresent;
+  collectorPresent = Boolean(next);
+  collectorOutdated = !collectorPresent && collectorBridge.outdated();
+  const key = collectedKey(next);
+  const countsMoved = applyOpenCounts(next);
+
+  if (key === collectedFingerprint && !countsMoved) return;
+
+  collectedSnapshot = next;
+
+  /* A pane built before the extension answered says “not installed” over a status line that already
+     has counts. When presence itself changes, rebuild the pane instead of only refreshing its line. */
+  if (settingsOpen() && collectorPresent !== wasPresent) repaintSettings();
+
+  if (countsMoved) {
+    render();
+    saveNow();
+    collectedFingerprint = key;
+    return;
+  }
+
+  /* Remember the answer only once it is on the page. The fingerprint used to be recorded before the paint, so a reply
+     that arrived while the vault was still opening could be remembered without being drawn — and every later poll then
+     matched its own fingerprint and returned early, leaving the section empty for the rest of the session. A paint that
+     throws leaves the fingerprint alone, so the next poll tries again instead of caching a failure. */
+  renderCollected();
+  /* A snapshot can arrive while the collected pane is open: its selected count moves with the list. */
+  if (settingsOpen()) refreshCollectorStatus();
+  collectedFingerprint = key;
+}
+
+/* A worker that was just switched on has announced nothing, so a page that was already open would never hear about
+   it. Reading on a slow tick while the tab is visible is what makes "turn it on and watch the section fill" work
+   without a reload; the fingerprint above means an unchanged answer costs nothing on screen. */
+const COLLECTED_POLL_MS = 5000;
+
+setInterval(() => {
+  if (!state.document || document.visibilityState !== 'visible') return;
+  void loadCollected();
+}, COLLECTED_POLL_MS);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.document) void loadCollected();
+});
+
+/* A tab opening in another window, an approval or an exclusion all arrive as one hint. The section re-reads
+   rather than patching a copy it cannot trust. */
+collectorBridge.onChange(() => {
+  clearTimeout(collectedTimer);
+  collectedTimer = setTimeout(() => {
+    if (state.document) void loadCollected();
+  }, 200);
+});
+
+/* Everything about collection is a vault preference: whether it runs, what a site is recorded as, whether the list
+   is grouped, and what is excluded. It is sealed with the vault, travels with the phrase, and is pushed to the
+   extension whenever it changes — the page is the only writer of that policy. */
+/* The bounds are the same defaults the extension ships with: a list that keeps itself in check unless the person
+   says otherwise, and a zero that means "no limit" for anyone who wants that. */
+const COLLECTOR_DEFAULTS = { retentionDays: 365, maxEntries: 20000, dailyCap: 0, minVisits: 1 };
+
+function collectorPrefs() {
+  const prefs = state.document?.prefs?.collector ?? {};
+  const bounded = (value, fallback) => (Number.isInteger(value) && value >= 0 ? value : fallback);
+
+  return {
+    enabled: prefs.enabled === true,
+    includeIncognito: prefs.includeIncognito === true,
+    grouped: prefs.grouped === true,
+    sites: Array.isArray(prefs.sites) ? prefs.sites : [],
+    exclude: Array.isArray(prefs.exclude) ? prefs.exclude : [],
+    retentionDays: bounded(prefs.retentionDays, COLLECTOR_DEFAULTS.retentionDays),
+    maxEntries: bounded(prefs.maxEntries, COLLECTOR_DEFAULTS.maxEntries),
+    dailyCap: bounded(prefs.dailyCap, COLLECTOR_DEFAULTS.dailyCap),
+    minVisits: Number.isInteger(prefs.minVisits) && prefs.minVisits >= 1 ? prefs.minVisits : COLLECTOR_DEFAULTS.minVisits,
+    historyImportedAt: typeof prefs.historyImportedAt === 'string' ? prefs.historyImportedAt : null
+  };
+}
+
+/** The site rules in the extension's words. Settings reads the vault's three levels; the policy names them. */
+/** Whether a site is a code host, where a section is an owner and a repository. */
+function isRepositoryHost(site) {
+  const labels = String(site ?? '').toLowerCase().split('.').filter(Boolean);
+  return labels.slice(-2).join('.') === 'github.com';
+}
+
+/* Rules that ship with the app, because the addresses they are about are the ones a person collects most and the
+   default (one row per hostname) throws away the part that tells them apart. They are shown in the rules list, can be
+   changed, and a person's own rule for the same site wins. */
+export const DEFAULT_SITE_RULES = Object.freeze([
+  { site: 'github.com', level: 'segments', depth: 2, note: 'each repository keeps its own count' },
+  { site: 'youtube.com', level: 'host', note: 'a video opened twice is not two rows' },
+  { site: 'x.com', level: 'segments', depth: 1, note: 'each person is counted once' }
+]);
+
+function policyLevels() {
+  const mine = collectorPrefs().sites.map((rule) => {
+    const entry = { site: rule.site, level: LEVEL_TO_POLICY[rule.level] ?? 'host' };
+    if (entry.level === 'segment') entry.depth = rule.depth === 2 ? 2 : 1;
+    return entry;
+  });
+  const named = new Set(mine.map((rule) => rule.site));
+  const defaults = DEFAULT_SITE_RULES.filter((rule) => !named.has(rule.site)).map((rule) => ({
+    site: rule.site,
+    level: rule.level === 'segments' ? 'segment' : rule.level,
+    ...(rule.level === 'segments' ? { depth: rule.depth } : {})
+  }));
+  return [...mine, ...defaults];
+}
+
+/**
+ * The collected pane's status line, and the one place its sentence is written.
+ *
+ * A preference changed while Settings is open used to leave the old sentence on screen — "Collection is off" after the
+ * switch was turned on — because a pane is built once. `setCollectorPrefs` repaints this line now.
+ */
+function collectorStatusText() {
+  if (!collectorPresent) {
+    return collectorOutdated
+      ? 'The extension is out of date — update it, then reload this page'
+      : 'The extension is not installed in this browser';
+  }
+
+  /* The pane's one status line carries the size of the list it is talking about, so a person can
+     tell an empty collection from a full one without scrolling to the rows. */
+  const count = (() => {
+    if (!collectedSnapshot || !Array.isArray(collectedSnapshot.items)) return '';
+    const totals = summarise(collectedSnapshot.items, collectedHeld(), policyLevels());
+    if (totals.addresses === 0) return '';
+    const addresses = `${totals.addresses} ${totals.addresses === 1 ? 'address' : 'addresses'}`;
+    const visits = `${totals.visits} ${totals.visits === 1 ? 'visit' : 'visits'}`;
+    return ` · ${addresses} · ${visits}`;
+  })();
+
+  if (pausedNow > Date.now()) {
+    return `Paused until ${formatClock(pausedNow)} — new visits are not counted${count}`;
+  }
+  return collectorPrefs().enabled
+    ? `Counting addresses on this device${count}`
+    : `Collection is off — new visits are not counted${count}`;
+}
+
+/** Repaint the collected pane's status line where it stands when its snapshot or a preference changes. */
+function refreshCollectorStatus() {
+  const node = document.querySelector('.settings-pane[data-pane="collected"] .settings-pane-status');
+  if (node) node.textContent = collectorStatusText();
+}
+
+function setCollectorPrefs(patch) {
+  if (!state.document) return;
+
+  state.document = {
+    ...state.document,
+    /* The same stamp `setPrefs` writes: preferences travel as one object, and a collector change with no stamp loses
+       every merge to a copy that has one. */
+    prefs: { ...state.document.prefs, collector: { ...collectorPrefs(), ...patch }, updatedAt: Date.now() }
+  };
+  saveNow();
+  pushCollectorPolicy();
+  render();
+  /* The pane is built once; a switch that changes its own status line has to repaint that line. */
+  refreshCollectorStatus();
+}
+
+/** Tell the extension what to count, how, and what to leave out. */
+function pushCollectorPolicy(attempt = 0) {
+  const prefs = collectorPrefs();
+  void collectorBridge.setPolicy({
+    enabled: prefs.enabled,
+    includeIncognito: prefs.includeIncognito,
+    levels: policyLevels(),
+    exclude: prefs.exclude,
+    retentionDays: prefs.retentionDays,
+    maxEntries: prefs.maxEntries,
+    dailyCap: prefs.dailyCap,
+    minVisits: prefs.minVisits,
+    pausedUntil: pausedNow > Date.now() ? pausedNow : 0
+  }).then((reply) => {
+    /* No reply is what an absent extension looks like, and also what a missed message looks like. One retry costs
+       nothing and turns the second case into a second chance rather than a silently switched-off collection. */
+    if (reply === null && attempt < 2) {
+      setTimeout(() => pushCollectorPolicy(attempt + 1), 900);
+      return;
+    }
+    /* The extension has just been told what to collect, so ask it again: switching collection on used to leave the
+       section empty until the page was reloaded. */
+    void loadCollected();
+  });
+}
+
+/* The section follows the toolbar it shares: the same search box narrows both lists, and the same sort control orders
+   both. "Group by domain" is the one choice the toolbar has no room for, so it lives in Settings. */
+const SORT_TO_ORDER = { clicks: 'visits', lastClicked: 'recent', recent: 'recent', name: 'name' };
+
+/* The vault's words for the three levels and the three exclusion scopes, used by Settings. */
+const RECORD_LABELS = {
+  hosts: 'one row per hostname',
+  domains: 'one row for the whole site',
+  addresses: 'every page',
+  segments: 'one row per section (a profile, a repository)'
+};
+const EXCLUDE_LABELS = { site: 'the site and its subdomains', host: 'this hostname', path: 'this path and below' };
+
+/* The policy's field names are the fold's level names; Settings reads and writes those same three words. */
+const LEVEL_TO_POLICY = { domains: 'site', hosts: 'host', addresses: 'address', segments: 'segment' };
+const POLICY_TO_LEVEL = { site: 'domains', host: 'hosts', address: 'addresses', segment: 'segments' };
+
+function collectedOrder() {
+  return collectorPrefs().grouped ? 'domain' : SORT_TO_ORDER[sortInput.value] ?? 'visits';
+}
+
+function collectedMatches(item, query) {
+  const needle = query.trim().toLowerCase();
+  if (needle === '') return true;
+  return `${item.url} ${item.host ?? ''}`.toLowerCase().includes(needle);
+}
+
+/* Whether this browser allows the extension in Incognito, and the line Settings shows for it. The toggle is the
+   person's; the page only reports it and says where it lives. */
+let incognitoAllowed = null;
+let incognitoNote = null;
+
+async function loadIncognitoState() {
+  /* Asked once, and the answer is kept: the row used to say "Checking…" for the life of the page because nothing ever
+     called this. A browser with no extension, or an extension that does not answer, gets a sentence that says so
+     instead of a question that never resolves. */
+  if (incognitoNote !== null) return;
+  const reply = await collectorBridge.incognito();
+  incognitoAllowed = typeof reply?.allowed === 'boolean' ? reply.allowed : null;
+  /* A reply is the only proof the extension is there; the old `available()` check was never part of the bridge,
+     so every installed extension was described as missing here. */
+  incognitoNote = reply === null
+    ? collectorPresent
+      ? 'The extension did not answer about private windows. Open its page from the browser’s extensions list to check.'
+      : 'This browser has no extension, so private windows are not counted.'
+    : reply.allowed === true
+      ? 'Allowed: visits in private windows are counted like any other.'
+      : reply.allowed === false
+        ? 'Off. Turn on “Allow in Incognito” in the browser’s extensions page to count them.'
+        : 'The extension did not say. Open its page from the browser’s extensions list to check.';
+  if (settingsPageOpen) repaintSettings();
+  else render();
+}
+
+/**
+ * Bring this profile's history in, once.
+ *
+ * The extension reads the history and folds it with the rules the vault already set, so the warnings the vault
+ * gives about a site are the warnings the import obeys. The count it answers with is what was written, which is
+ * the honest number to show: a history of ten thousand addresses can land as four hundred rows.
+ */
+async function importProfileHistory() {
+  if (!state.document) return;
+  const reply = await collectorBridge.importHistory();
+  /* History is an optional permission. Without it the extension opens its own tab, where the button that asks for it
+     lives: a request needs a gesture, and a page behind a vault cannot supply one. */
+  if (reply?.reason === 'permission') {
+    announce('A tab opened to ask for history permission. Come back here when it says it is done; this list fills itself.', {
+      duration: 10000
+    });
+    return;
+  }
+  if (!reply || !reply.counts) {
+    announce(
+      reply?.ok === false
+        ? 'The extension refused the history import.'
+        : 'The extension did not answer. Is it installed in this browser?'
+    );
+    return;
+  }
+
+  /* A count this page cannot read is not an import. It used to reach the sentence as `undefined` and still stamp the
+     device as "history already brought in", which then hid the row that would have tried again. */
+  const keys = ['imported', 'merged', 'excluded', 'capped', 'invalid'];
+  const usable = keys.every((key) => Number.isInteger(reply.counts[key]) && reply.counts[key] >= 0);
+  if (!usable) {
+    announce('The extension sent counts this page cannot read. Update it, then try again.', { duration: 8000 });
+    return;
+  }
+
+  const { imported, merged, excluded, capped, invalid } = reply.counts;
+  setCollectorPrefs({ historyImportedAt: new Date().toISOString() });
+  announce(
+    `History: ${imported} addresses brought in, ${merged} merged with rows already there` +
+      (excluded ? `, ${excluded} left out by your rules` : '') +
+      (capped ? `, ${capped} over the list limit` : '') +
+      (invalid ? `, ${invalid} unreadable` : '') +
+      '.'
+  );
+  void loadCollected();
+}
+
+function collectedHeld() {
+  return (state.document?.bookmarks ?? []).map((bookmark) => bookmark.url);
+}
+
+/** The extension's rows the vault does not already hold, folded into the level and order this build shows. */
+function collectedRows() {
+  if (collectedSnapshot?.policy?.enabled !== true) return [];
+
+  const prefs = collectorPrefs();
+  const items = collectedSnapshot.items.filter((item) => collectedMatches(item, searchInput.value));
+
+  return fold(items, {
+    level: prefs.level,
+    order: collectedOrder(),
+    held: collectedHeld(),
+    levels: policyLevels()
+  });
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return '';
+  }
+}
+
+/* Icons for the collected rows come from the same server endpoint the vault's own icons use, and
+   are kept with the other device pictures. They describe a page the vault does not hold, so they
+   never enter the sealed copy or a sync. `collectedIconTries` below is only this page's record of
+   which requests are in flight. */
+const collectedIconTries = new Set();
+
+function collectedIcon(host) {
+  return collectedIconFor(state.document, host);
+}
+
+/**
+ * One collected row's icon.
+ *
+ * The host is marked while its request is in flight, so a re-render does not open a second one.
+ * The mark is dropped again unless the host actually answered: a refusal during the burst a clear
+ * leaves behind is exactly when a retry matters, and a mark left standing would keep the lettered
+ * tile until the page was reloaded.
+ */
+async function loadCollectedIcon(host, { attempt = 0 } = {}) {
+  /* Nothing to look in before the vault is open: the row keeps its letter, and no request is
+     opened to fill a gap that only the sealed document can fill. */
+  if (!state.document) return;
+  if (host === '' || collectedIconTries.has(host)) return;
+  collectedIconTries.add(host);
+
+  const outcome = await fetchIconOutcome(host);
+
+  if (outcome.kind !== OUTCOME_VALUE) {
+    /* A host that answered "no icon" keeps its mark: the lettered tile is its answer for this
+       page, and re-asking on every render would spend the budget on hosts with nothing to give. */
+    if (isAnswer(outcome)) return;
+
+    /* The edge refused us, or the request never left. That says nothing about the host, so the
+       mark goes and it is asked again after the backoff icons.js derives — a few seconds,
+       doubling — no more than a few times. */
+    collectedIconTries.delete(host);
+    if (attempt < ICON_RETRY_ATTEMPTS) {
+      setTimeout(() => {
+        void loadCollectedIcon(host, { attempt: attempt + 1 });
+      }, retryDelayMs(attempt, outcome.retryAfterMs));
+    }
+    return;
+  }
+
+  const icon = outcome.value;
+
+  /* The request may outlive the vault: a lock can arrive while it is in flight. There is no
+     document to put the picture in then, and `withCollectedIcon` would build a partial one that
+     holds the map and nothing else. The row keeps its letter, the mark goes, and the next open
+     asks again. */
+  if (!state.document) {
+    collectedIconTries.delete(host);
+    return;
+  }
+
+  /* This map is stripped before the seal, so the picture belongs to the device store, not the
+     vault and not a sync. */
+  state.document = withCollectedIcon(state.document, host, icon);
+  void rememberLocalIcons();
+
+  for (const row of collectedList.querySelectorAll(`[data-host="${CSS.escape(host)}"] .tile`)) {
+    row.replaceChildren(el('img', { src: icon, alt: '' }));
+  }
+}
+
+/** The day a visit was last seen, short enough for a column. */
+function seenLabel(stamp) {
+  return formatShortDate(stamp);
+}
+
+/**
+ * One collected row. It reuses the vault's own row markup so both views come for free: pills show the tile, the
+ * label and the count, and everything that acts lives in the list, where a table already has a column for it.
+ */
+function collectedRowFor(item, { disambiguate = false } = {}) {
+  const host = hostOf(item.url);
+  const { initial, background, foreground } = tileFor({ hostname: host, color: null });
+
+  const tile = el('span', { class: 'tile', 'aria-hidden': 'true' });
+  const icon = collectedIcon(host);
+  if (isDataIcon(icon)) {
+    const picture = el('img', { src: icon, alt: '' });
+    picture.addEventListener('error', () => {
+      tile.replaceChildren(document.createTextNode(initial));
+    }, { once: true });
+    tile.append(picture);
+  } else {
+    tile.textContent = initial;
+    void loadCollectedIcon(host);
+  }
+
+  /* The table has an address column to tell two pages of one host apart; a pill does not, so a
+     host that appears more than once names the page itself there. A single page still reads as
+     its site, which is the shorter name. */
+  const isAddress = item.kind === 'address';
+  const nameText = isAddress ? (disambiguate ? item.label : host) : item.label;
+  const name = el('span', { class: 'row-name', text: nameText });
+  /* The renderer's last line of defence, the same one rowFor() applies. A collected URL is a
+     suggestion from another program; it must not become a live `javascript:` link here just
+     because the vault's own rows are checked. */
+  const href = linkHref(item.url);
+  const link = el(
+    'a',
+    {
+      class: 'row-link',
+      ...(href === null
+        ? { 'aria-disabled': 'true' }
+        : { href, target: '_blank', rel: 'noopener noreferrer' })
+    },
+    [tile, name]
+  );
+  link.setAttribute('aria-label', `${item.label} — ${item.visits} ${item.visits === 1 ? 'visit' : 'visits'}`);
+
+  const row = el('li', { class: 'row collected-row' });
+  row.dataset.url = item.url;
+  row.dataset.host = host;
+  row.dataset.kind = item.kind;
+  row.dataset.depth = String(item.depth);
+  row.dataset.visits = String(item.visits);
+  row.dataset.label = item.label;
+  row.style.setProperty('--tile-seed', background);
+  row.style.setProperty('--tile-fg', foreground);
+
+  const address = el('span', { class: 'row-host', text: isAddress ? item.label : host });
+  const visits = el('span', {
+    class: 'clicks',
+    text: String(item.visits),
+    'aria-label': `${item.visits} ${item.visits === 1 ? 'visit' : 'visits'}`
+  });
+  const when = el('span', { class: 'row-when', text: seenLabel(item.lastSeenAt) });
+
+  const add = el('button', { class: 'button button-quiet collected-add', type: 'button', text: 'Add' });
+  add.dataset.action = 'collect';
+  /* One entry point per row. The bar at the top of the section acts on a selection; this acts on the row the person is
+     looking at, which is where "this one, not ever again" actually belongs. */
+  const more = el('button', {
+    class: 'button button-quiet collected-more',
+    type: 'button',
+    text: '⋯',
+    'aria-haspopup': 'menu',
+    'aria-expanded': 'false'
+  });
+  more.dataset.action = 'more';
+  more.setAttribute('aria-label', `More for ${item.label}`);
+  const actions = el('span', { class: 'row-actions' }, [add, more]);
+
+  const pick = el('input', { type: 'checkbox' });
+  pick.dataset.pick = item.url;
+  pick.checked = collectedPicked.has(item.url);
+  pick.setAttribute('aria-label', `Select ${item.label}`);
+  /* A label, not a span: the box itself is 13 px, and the cell around it is what a thumb actually aims at. */
+  const pickCell = el('label', { class: 'row-pick' }, [pick]);
+
+  row.append(pickCell, link, address, visits, when, actions);
+  return row;
+}
+
+/* Selection belongs to the list view only: in pills there is nothing to tick and nothing to press. */
+const collectedPicked = new Set();
+
+/**
+ * The bar is an action bar, so it is on screen only while there is something to act on.
+ *
+ * It used to stand for the section itself — `${rows.length} collected` with every button disabled — and after a bulk
+ * add it stayed that way under a list that no longer had a ticked row: a bar that offered three actions, none of them
+ * possible. The heading already says how many rows the section holds, so the bar speaks only for the selection.
+ */
+function updateCollectedBar(rows = collectedRows()) {
+  const bar = barState({ picked: [...collectedPicked], rows, view: currentView });
+  collectedBar.hidden = !bar.showing;
+  collectedBarCount.textContent = bar.label;
+  if (!bar.showing) return;
+
+
+  for (const button of [collectedAddButton, collectedDismissButton, collectedExcludeButton]) {
+    button.disabled = false;
+  }
+}
+
+/**
+ * A collected row that becomes a bookmark brings its visits with it. That is a count arriving
+ * from the browser's history rather than from this list or another device, so it is filed under
+ * its own cause; a row with no visits changes no count and writes nothing.
+ */
+function recordHistoryImport(document, bookmark) {
+  const after = useCount(bookmark);
+  if (after === 0) return document;
+
+  const at = Date.now();
+  return appendActivity(
+    document,
+    [
+      activityEvent(
+        {
+          device: deviceId(),
+          bookmarkId: bookmark.id,
+          url: bookmark.url,
+          cause: 'history-import',
+          before: 0,
+          after,
+          slot: changedSlot(null, bookmark, deviceId())
+        },
+        at
+      )
+    ],
+    at
+  );
+}
+
+/** Add every selected row, in one save rather than one per row. */
+function approveMany(rows) {
+  let next = state.document;
+  let added = 0;
+  let skipped = 0;
+
+  for (const row of rows) {
+    try {
+      const result = addBookmark(
+        next,
+        { url: row.url, name: nameForCollected(row), uses: { [deviceId()]: Number(row.visits) || 0 } },
+        Date.now
+      );
+      next = recordHistoryImport(result.document, result.bookmark);
+      added += 1;
+    } catch (error) {
+      if (error.code === 'DUPLICATE') {
+        skipped += 1;
+        continue;
+      }
+      announce(clean(error.message));
+      return;
+    }
+  }
+
+  /* The selection is cleared before the repaint, so the bar goes with the rows it selected. */
+  collectedPicked.clear();
+
+  if (added > 0) {
+    state.document = next;
+    render();
+    saveNow();
+  } else {
+    renderCollected();
+  }
+
+  announce(
+    added === 0
+      ? 'Nothing new to add — those are already in the vault.'
+      : `Added ${added} ${added === 1 ? 'link' : 'links'}${skipped > 0 ? `, ${skipped} already saved` : ''}.`
+  );
+  void loadCollected();
+}
+
+function pickedRows() {
+  const rows = collectedRows();
+  return rows.filter((row) => collectedPicked.has(row.url));
+}
+
+/* One exclusion per selected row, at the scope the bar names. A path exclusion keeps the host and the path; the
+   other two keep the host alone, because that is what those scopes match. */
+async function excludeMany(rows, scope) {
+  const entries = new Map();
+  for (const row of rows) {
+    /* “Site and subdomains” is the registrable site, not the host the visit happened on; a path drops its trailing
+       slash. Both rules live in `exclusionValue` so the extension's matching has one spelling to expect. */
+    const value = exclusionValue(row.url, scope) || hostOf(row.url);
+    entries.set(`${scope}|${value}`, { scope, value });
+  }
+
+  const values = [...entries.values()];
+  const choice = await askKeepOrDelete(values.length === 1 ? values[0].value : `${values.length} sites`);
+  if (choice === null) return;
+  const keepRows = choice === 'keep';
+  const rules = [...collectorPrefs().exclude];
+  for (const entry of values) {
+    if (rules.some((rule) => rule.scope === entry.scope && rule.value === entry.value)) continue;
+    rules.push({ ...entry, ...(keepRows ? { keepRows: true } : {}) });
+  }
+
+  /* Through `setCollectorPrefs`, not the bridge alone: the rule has to live in the vault, or the next policy push
+     (any preference change) sends the old list and the exclusion quietly disappears. */
+  setCollectorPrefs({ exclude: rules });
+  collectedPicked.clear();
+  updateCollectedBar();
+  void loadCollected();
+  announce(
+    keepRows
+      ? `No longer collecting ${values.length} ${values.length === 1 ? 'site' : 'sites'}. What was counted stays.`
+      : `No longer collecting ${values.length} ${values.length === 1 ? 'site' : 'sites'}, and the counted visits are deleted.`
+  );
+}
+
+collectedBar.addEventListener('click', (event) => {
+  const picked = pickedRows();
+  if (picked.length === 0) return;
+
+  if (event.target === collectedAddButton) {
+    approveMany(picked);
+    return;
+  }
+
+  if (event.target === collectedDismissButton) {
+    const urls = picked.map((row) => row.url);
+    /* Dismiss sits beside Add to vault in one bar, and it is the one control there that cannot be undone: the
+       extension forgets the addresses, and nothing in the vault can bring them back. */
+    void (async () => {
+      const one = urls.length === 1;
+      const sure = await askModal({
+        title: `Dismiss ${one ? 'this collected link' : `${urls.length} collected links`}?`,
+        body: [
+          el('p', {
+            class: 'modal-note',
+            text: `The extension forgets ${one ? 'it' : 'them'} on this device. Your bookmarks are not touched, and ${
+              one ? 'the address' : 'the addresses'
+            } will be collected again if you visit.`
+          })
+        ],
+        confirmLabel: 'Dismiss',
+        danger: true
+      });
+      if (!sure) return;
+      collectedPicked.clear();
+      await collectorBridge.dismiss(urls);
+      await loadCollected();
+      announce(`Dismissed ${urls.length}.`);
+    })();
+    return;
+  }
+
+  if (event.target === collectedExcludeButton) {
+    void excludeMany(picked, collectedScope.value);
+  }
+});
+
+collectedList.addEventListener('change', (event) => {
+  const all = event.target.closest?.('#collected-all');
+  if (all) {
+    const rows = collectedRows();
+    collectedPicked.clear();
+    if (all.checked) for (const row of rows) collectedPicked.add(row.url);
+    for (const box of collectedList.querySelectorAll('[data-pick]')) box.checked = all.checked;
+    updateCollectedBar();
+    return;
+  }
+
+  const box = event.target.closest?.('[data-pick]');
+  if (!box) return;
+
+  if (box.checked) collectedPicked.add(box.dataset.pick);
+  else collectedPicked.delete(box.dataset.pick);
+  updateCollectedBar();
+});
+
+/* ---- the rules, where the list is ------------------------------------------------------- */
+
+const rulesSection = $('rules');
+const rulesList = $('rules-list');
+const ruleAddButton = $('rule-add');
+const ruleExcludeButton = $('rule-exclude');
+
+const LEVEL_TEXT = {
+  hosts: 'one row per hostname',
+  domains: 'one row for the whole site',
+  segments: 'one row per section',
+  addresses: 'every page'
+};
+
+/** How many collected rows and bookmarks a site rule would touch, said before it is saved. */
+function rulePreview(site) {
+  const name = String(site ?? '').toLowerCase();
+  if (name === '') return '';
+  const covers = (host) => host === name || String(host ?? '').endsWith(`.${name}`);
+  const collected = (collectedSnapshot?.items ?? []).filter((item) => covers(item.host)).length;
+  const bookmarks = (state.document?.bookmarks ?? []).filter((bookmark) => covers(bookmark.hostname)).length;
+  return `${collected} collected ${collected === 1 ? 'address' : 'addresses'} · ${bookmarks} ${
+    bookmarks === 1 ? 'bookmark' : 'bookmarks'
+  } match.`;
+}
+
+function openRuleDialog({ mode, value = '', choice = '' }) {
+  return new Promise((resolve) => {
+    const excluding = mode === 'exclude';
+    const field = el('input', { type: 'text', value, placeholder: excluding ? 'bank.example' : 'youtube.com', 'aria-label': excluding ? 'Site, hostname or path' : 'Site' });
+    const options = excluding
+      ? [['site', 'The site and every subdomain'], ['host', 'Exactly this hostname'], ['path', 'This hostname and this path']]
+      : [['hosts', 'One row per hostname'], ['domains', 'One row for the whole site'], ['segments', 'One row per section (a profile, a repository)'], ['addresses', 'Every page']];
+    const select = el('select', { 'aria-label': excluding ? 'What to exclude' : 'How to record this site' }, options.map(([v, t]) => el('option', { value: v, text: t })));
+    if (choice !== '') select.value = choice;
+    const preview = el('p', { class: 'field-hint', text: '' });
+    const effect = el('p', { class: 'field-hint exclusion-effect', hidden: true });
+    const error = el('p', { class: 'form-error', role: 'alert', hidden: true });
+    const placeholders = { site: 'bank.example', host: 'www.bank.example', path: 'bank.example/statements' };
+    const sitePart = (raw) => raw.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/[/?#].*$/, '').replace(/:\d+$/, '');
+    const previewFor = (raw) => rulePreview(excluding ? sitePart(raw) : raw);
+
+    /* The scope decides what the field means, so the example and the effect sentence follow it. A
+       path typed under "the site and every subdomain" is stripped to its host when saved; saying
+       which host that is here keeps the sentence truthful. */
+    const describeExclusion = () => {
+      if (!excluding) return;
+      const typed = field.value.trim().toLowerCase();
+      const shown = typed.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/+$/, '');
+      const host = sitePart(shown);
+      if (host === '') {
+        effect.textContent = '';
+        effect.hidden = true;
+        return;
+      }
+      effect.hidden = false;
+      effect.textContent = select.value === 'site'
+        ? `Never collect ${host} and every subdomain.`
+        : select.value === 'host'
+          ? `Never collect exactly ${host}.`
+          : shown === host
+            ? `Never collect ${host}.`
+            : `Never collect ${shown} and pages under it.`;
+    };
+
+    preview.textContent = previewFor(value);
+    field.addEventListener('input', () => {
+      preview.textContent = previewFor(field.value.trim().toLowerCase());
+      describeExclusion();
+    });
+    select.addEventListener('change', () => {
+      if (excluding) field.placeholder = placeholders[select.value] ?? 'bank.example';
+      describeExclusion();
+    });
+    field.placeholder = excluding ? placeholders[select.value] ?? 'bank.example' : 'youtube.com';
+    describeExclusion();
+
+    const finish = (answer) => {
+      closeModal();
+      resolve(answer);
+    };
+    const save = el('button', { class: 'button button-primary', type: 'button', text: mode === 'exclude' ? 'Stop collecting' : 'Save' });
+    const cancel = el('button', { class: 'button button-quiet', type: 'button', text: 'Cancel' });
+    save.addEventListener('click', () => {
+      const site = field.value.trim().toLowerCase();
+      /* A rule names a host, or a host and a path for an exclusion. Anything else would be stored and never match. */
+      const shaped = mode === 'exclude'
+        ? /^[a-z0-9.-]+(?:\/[^\s]*)?$/.test(site)
+        : /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$|^localhost$/.test(site);
+      if (!shaped) {
+        error.textContent = mode === 'exclude'
+          ? 'Name a hostname, or a hostname and a path — no spaces.'
+          : 'Name a site as a hostname, like youtube.com — no spaces or slashes.';
+        error.hidden = false;
+        field.setAttribute('aria-invalid', 'true');
+        field.focus();
+        return;
+      }
+      finish({ value: site, choice: select.value });
+    });
+    cancel.addEventListener('click', () => finish(null));
+
+    openModal({
+      title: excluding ? 'Never collect this' : 'Record a site differently',
+      body: [
+        el('label', { class: 'field' }, [el('span', { class: 'field-label', text: excluding ? 'Site, hostname or path' : 'Site' }), field]),
+        el('label', { class: 'field' }, [el('span', { class: 'field-label', text: excluding ? 'What to exclude' : 'How to count it' }), select]),
+        effect,
+        preview,
+        error
+      ],
+      actions: [cancel, save]
+    });
+    field.focus();
+  });
+}
+
+function saveRule(mode, answer) {
+  if (answer === null) return;
+  const prefs = collectorPrefs();
+  if (mode === 'exclude') {
+    const entry = { scope: answer.choice, value: answer.value };
+    setCollectorPrefs({ exclude: [...prefs.exclude.filter((rule) => !(rule.scope === entry.scope && rule.value === entry.value)), entry] });
+    announce(`No longer collecting ${entry.value}.`);
+    return;
+  }
+  const rule = { site: answer.value, level: answer.choice };
+  if (answer.choice === 'segments') rule.depth = isRepositoryHost(answer.value) ? 2 : 1;
+  setCollectorPrefs({ sites: [...prefs.sites.filter((entry) => entry.site !== rule.site), rule] });
+  announce(`Recording ${rule.site} as ${LEVEL_TEXT[rule.level] ?? rule.level}.`);
+}
+
+function ruleRemove(label, run) {
+  const button = el('button', { class: 'button button-quiet rule-remove', type: 'button', text: 'Remove' });
+  button.setAttribute('aria-label', label);
+  button.addEventListener('click', run);
+  return button;
+}
+
+function ruleRow({ site, level, depth, note, kind }) {
+  const change = el('button', { class: 'button button-quiet rule-change', type: 'button', text: 'Change' });
+  change.setAttribute('aria-label', `Change how ${site} is recorded`);
+  change.addEventListener('click', async () => {
+    const answer = await openRuleDialog({ mode: 'record', value: site, choice: level });
+    saveRule('record', answer);
+  });
+
+  return el('div', { class: 'settings-item settings-rule' }, [
+    el('strong', { text: site }),
+    el('span', {
+      text: `${LEVEL_TEXT[level] ?? level}${level === 'segments' && depth === 2 ? ' — two parts' : ''}${note ? ` · ${note}` : ''}`
+    }),
+    kind === 'default'
+      ? el('span', { class: 'rule-tools' }, [el('span', { class: 'pill', text: 'Default' }), change])
+      : el('span', { class: 'rule-tools' }, [
+          change,
+          ruleRemove(`Stop recording ${site} differently`, () => {
+            setCollectorPrefs({ sites: collectorPrefs().sites.filter((entry) => entry.site !== site) });
+          })
+        ])
+  ]);
+}
+
+function exclusionRow(rule) {
+  const change = el('button', { class: 'button button-quiet rule-change', type: 'button', text: 'Change' });
+  change.setAttribute('aria-label', `Change what is excluded for ${rule.value}`);
+  change.addEventListener('click', async () => {
+    const answer = await openRuleDialog({ mode: 'exclude', value: rule.value, choice: rule.scope });
+    if (answer === null) return;
+    /* Changing a rule is not a reason to take back — or start deleting — what it already decided about the rows it
+       covers; the keep or delete choice is carried over from the rule being changed. */
+    const next = collectorPrefs()
+      .exclude.filter((entry) => entry !== rule && !(entry.scope === answer.choice && entry.value === answer.value))
+      .concat({ scope: answer.choice, value: answer.value, ...(rule.keepRows ? { keepRows: true } : {}) });
+    setCollectorPrefs({ exclude: next });
+    announce(`Excluding ${answer.value} as ${answer.choice}.`);
+  });
+
+  return el('div', { class: 'settings-item settings-rule' }, [
+    el('strong', { text: rule.value }),
+    el('span', {
+      text: `never collect ${rule.scope === 'path' ? 'this path' : rule.scope === 'host' ? 'this hostname' : 'this site'}${
+        rule.keepRows ? ' · what was counted stays' : ''
+      }`
+    }),
+    el('span', { class: 'rule-tools' }, [
+      change,
+      ruleRemove(`Stop excluding ${rule.value}`, () => {
+        setCollectorPrefs({ exclude: collectorPrefs().exclude.filter((entry) => entry !== rule) });
+      })
+    ])
+  ]);
+}
+
+function renderRules() {
+  if (!rulesSection) return;
+  if (!state.document || !collectorPresent || currentView !== 'list') {
+    rulesSection.hidden = true;
+    return;
+  }
+
+  const prefs = collectorPrefs();
+  const defaults = DEFAULT_SITE_RULES.filter((rule) => !prefs.sites.some((mine) => mine.site === rule.site));
+  const rows = [
+    ...defaults.map((rule) => ruleRow({ ...rule, kind: 'default' })),
+    ...prefs.sites.map((rule) => ruleRow({ ...rule, kind: 'user' })),
+    ...prefs.exclude.map(exclusionRow)
+  ];
+
+  rulesList.replaceChildren(...(rows.length > 0 ? rows : [el('p', { class: 'field-hint', text: 'No rules yet. The list below is counted one row per hostname.' })]));
+  rulesSection.hidden = false;
+}
+
+ruleAddButton?.addEventListener('click', async () => {
+  saveRule('record', await openRuleDialog({ mode: 'record' }));
+});
+ruleExcludeButton?.addEventListener('click', async () => {
+  saveRule('exclude', await openRuleDialog({ mode: 'exclude' }));
+});
+
+function renderCollected() {
+  const rows = collectedRows();
+  const prefs = collectorPrefs();
+  const totals = summarise(
+    (collectedSnapshot?.items ?? []).filter((item) => collectedMatches(item, searchInput.value)),
+    collectedHeld(),
+    policyLevels()
+  );
+
+  collectedList.dataset.view = currentView;
+  collected.hidden = rows.length === 0;
+
+  if (rows.length === 0) {
+    collectedList.replaceChildren();
+    collectedCount.textContent = '';
+    collectedPicked.clear();
+    updateCollectedBar(rows);
+    /* The rules are drawn only in render(), and an answer from the extension may arrive after it: a person with no
+       collected rows would never see the section at all until they changed something. */
+    renderRules();
+    return;
+  }
+
+  const all = el('input', { type: 'checkbox' });
+  all.id = 'collected-all';
+  all.checked = rows.length > 0 && rows.every((row) => collectedPicked.has(row.url));
+  all.setAttribute('aria-label', 'Select every collected row');
+
+  /* The list is a table, so it gets a header; the pills view hides it with the rest of the furniture. */
+  const head = el('li', { class: 'row row-head' }, [
+    el('label', { class: 'row-pick' }, [all]),
+    el('span', { 'aria-hidden': 'true' }),
+    el('span', { text: 'Name' }),
+    el('span', { text: 'Address' }),
+    el('span', { class: 'clicks', text: 'Visits' }),
+    el('span', { class: 'row-when', text: 'Last seen' }),
+    el('span', { 'aria-hidden': 'true' })
+  ]);
+
+  /* Two pages of one host are two pills with one name. The table tells them apart by the address
+     column; the pill names the page itself when that name is about to appear twice. */
+  const pillName = (row) => (row.kind === 'address' ? hostOf(row.url) : row.label);
+  const repeated = new Set(
+    rows.map(pillName).filter((name, index, all) => all.indexOf(name) !== index)
+  );
+
+  collectedList.replaceChildren(head, ...rows.map((row) => collectedRowFor(row, {
+    disambiguate: currentView === 'pills' && repeated.has(pillName(row))
+  })));
+  collectedCount.textContent = `${totals.addresses} ${totals.addresses === 1 ? 'address' : 'addresses'} · ${
+    totals.visits
+  } ${totals.visits === 1 ? 'visit' : 'visits'}`;
+  updateCollectedBar(rows);
+  renderRules();
+  applyListRoles();
+}
+
+/**
+ * Add a collected row to the vault, then let the extension forget it.
+ *
+ * The order matters: the bookmark is written first, so a lost reply leaves a duplicate the person can dismiss
+ * rather than a link that was never saved. A row the vault already holds is marked as promoted, not dropped: the
+ * extension keeps counting the address, so later visits to it still arrive in the bookmark's own count.
+ */
+/* A collected row is named by its path when it has one: three pages of one host would otherwise all be called the
+   host, and the name is the only column that tells them apart at a glance. */
+function nameForCollected(row) {
+  try {
+    const path = new URL(row.url).pathname.replace(/^\/+|\/+$/g, '');
+    return path;
+  } catch {
+    return '';
+  }
+}
+
+function approveCollected(url, visits, label = '') {
+  try {
+    /* The count crosses with the row: the visits were made to this address, and starting the bookmark at zero
+       would throw away the only thing the extension was counting. */
+    const { document: added, bookmark } = addBookmark(
+      state.document,
+      { url, name: nameForCollected({ url }), uses: { [deviceId()]: Number.isInteger(visits) ? visits : 0 } },
+      Date.now
+    );
+    state.document = recordHistoryImport(added, bookmark);
+    render();
+    saveNow();
+    announce(`Added ${labelOf(bookmark)}`);
+    fetchAndStoreIcon(bookmark.id, bookmark.hostname);
+    /* The row is not deleted: the extension keeps counting this address, and the count keeps arriving here, which
+       is what makes a bookmark opened from the browser's own list count too. The section hides it because the vault
+       holds it, so it can never appear in both places. */
+    void loadCollected();
+  } catch (error) {
+    if (error.code === 'DUPLICATE') {
+      void collectorBridge.promote([url]);
+      void loadCollected();
+      announce('That address is already in your vault.');
+      return;
+    }
+    announce(clean(error.message));
+  }
+}
+
+/* ---- one row's own actions ------------------------------------------------------------- */
+
+let collectedMenu = null;
+
+function closeCollectedMenu() {
+  collectedMenu?.remove();
+  collectedMenu = null;
+  for (const button of collectedList.querySelectorAll('[data-action="more"]')) {
+    button.setAttribute('aria-expanded', 'false');
+  }
+}
+
+/**
+ * What can be done to one collected address.
+ *
+ * The three answers a person actually has: keep it, stop collecting it, or forget it. "Stop collecting" is the rule
+ * the Settings page also offers, brought to the row it is about — and because the extension deletes the rows a new
+ * exclusion covers, the counts already collected under it go with it, which is why the question says so before it is
+ * answered.
+ */
+/* Two answers, because they are two different decisions: stop counting it, and — separately — whether the visits
+   already counted under it should go. The row menu and the bar ask the same question with the same words. */
+function askKeepOrDelete(value) {
+  return new Promise((resolve) => {
+    const finish = (choice) => {
+      closeModal();
+      resolve(choice);
+    };
+    const keep = el('button', { class: 'button button-quiet', type: 'button', text: 'Keep what is there' });
+    const drop = el('button', { class: 'button button-danger', type: 'button', text: 'Delete what is there' });
+    keep.addEventListener('click', () => finish('keep'));
+    drop.addEventListener('click', () => finish('delete'));
+    openModal({
+      title: `Never collect ${value}?`,
+      body: [
+        el('p', {
+          class: 'modal-note',
+          text: 'The rule stops counting it from now on. What was already counted is a separate question — keeping it leaves the visits in the collected list; deleting them removes those rows on this device. Bookmarks in your vault are untouched either way.'
+        })
+      ],
+      actions: [keep, drop]
+    });
+  });
+}
+
+function openCollectedMenu(button, row) {
+  const url = row.dataset.url;
+  const host = row.dataset.host || hostOf(url);
+  const site = siteOf(host);
+  const label = row.dataset.label || host;
+  const visits = Number(row.dataset.visits) || 0;
+
+  closeCollectedMenu();
+
+  const entry = (text, detail, run, { danger = false } = {}) => {
+    const item = el('button', { class: `row-menu-item${danger ? ' is-danger' : ''}`, type: 'button', role: 'menuitem' }, [
+      el('strong', { text }),
+      el('span', { text: detail })
+    ]);
+    item.addEventListener('click', () => {
+      closeCollectedMenu();
+      void run();
+    });
+    return item;
+  };
+
+  
+  const stop = async (scope, value) => {
+    const choice = await askKeepOrDelete(value);
+    if (choice === null) return;
+    const keepRows = choice === 'keep';
+    setCollectorPrefs({
+      exclude: [...collectorPrefs().exclude, { scope, value, ...(keepRows ? { keepRows: true } : {}) }]
+    });
+    await loadCollected();
+    announce(keepRows ? `No longer collecting ${value}. The visits already counted stay.` : `No longer collecting ${value}, and its counted visits are deleted.`);
+  };
+
+  const menu = el('div', { class: 'row-menu', role: 'menu', 'aria-label': `Actions for ${label}` }, [
+    /* A sighted reader gets one line naming the row; the menu's own accessible name already carries it. */
+    el('p', { class: 'row-menu-title', 'aria-hidden': 'true', text: label }),
+    entry('Add to vault', `${visits} ${visits === 1 ? 'visit' : 'visits'} travel with it`, () =>
+      approveCollected(url, visits, label)
+    ),
+    entry(`Never collect ${site}`, 'the site and every subdomain', () => stop('site', site), { danger: true }),
+    entry(`Never collect ${host}`, 'this hostname only', () => stop('host', host), { danger: true }),
+    entry('Remove from collected', 'forget these visits on this device', async () => {
+      await collectorBridge.dismiss([url]);
+      await loadCollected();
+      announce(`Removed ${label} from the collected list.`);
+    })
+  ]);
+
+  /* Measure before showing: a row near the bottom of the viewport opens its menu above the button, and
+     the horizontal clamp keeps the sheet on screen at either edge. */
+  menu.style.visibility = 'hidden';
+  document.body.append(menu);
+  const box = button.getBoundingClientRect();
+  const sheet = menu.getBoundingClientRect();
+  const gap = 6;
+  const top = box.bottom + gap + sheet.height > window.innerHeight
+    ? Math.max(gap, box.top - sheet.height - gap)
+    : box.bottom + gap;
+  const left = Math.max(gap, Math.min(box.left, window.innerWidth - sheet.width - gap));
+  menu.style.top = `${Math.round(top)}px`;
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.visibility = '';
+  button.setAttribute('aria-expanded', 'true');
+  collectedMenu = menu;
+  menu.querySelector('button')?.focus();
+}
+
+document.addEventListener('click', (event) => {
+  if (collectedMenu && !event.target.closest?.('.row-menu') && !event.target.closest?.('[data-action="more"]')) {
+    closeCollectedMenu();
+  }
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && collectedMenu) closeCollectedMenu();
+});
+window.addEventListener('resize', closeCollectedMenu);
+window.addEventListener('scroll', closeCollectedMenu, true);
+
+collectedList.addEventListener('click', (event) => {
+  const more = event.target.closest?.('[data-action="more"]');
+  if (more) {
+    const row = more.closest('.row');
+    if (row) openCollectedMenu(more, row);
+    return;
+  }
+
+  const button = event.target.closest?.('[data-action="collect"]');
+  if (!button) return;
+  const row = button.closest('.row');
+  if (row?.dataset.url) approveCollected(row.dataset.url, Number(row.dataset.visits), row.dataset.label);
+});
+
+/* ------------------------------------------------------------------- actions */
+
+/**
+ * The site usually says what it is called. Leaving the address field asks for its <title> and
+ * offers it as the name — but only while the name field is still empty and untouched, so nothing
+ * the person typed is ever replaced. A failure is silence, and the host stands in as the label.
+ */
+async function suggestName() {
+  const raw = addUrl.value.trim();
+  if (raw === '' || nameTouched || addName.value.trim() !== '') return;
+
+  let url;
+  try {
+    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`);
+  } catch {
+    return;
+  }
+  if (!/^https?:$/.test(url.protocol)) return;
+
+  const hostname = url.hostname.replace(/^www\./i, '');
+  const original = addName.placeholder;
+  addName.dataset.suggesting = '1';
+  addName.placeholder = 'Looking for the site name…';
+
+  const title = await fetchPageTitle(hostname).catch(() => null);
+
+  if (addName.dataset.suggesting === '1') {
+    delete addName.dataset.suggesting;
+    addName.placeholder = original;
+  }
+  if (!title || nameTouched || addName.value.trim() !== '' || addUrl.value.trim() !== raw) return;
+  /* The answer can land after the person has moved into the field; typing wins. */
+  if (document.activeElement === addName) return;
+
+  addName.value = shortenTitle(title);
+}
+
+/**
+ * Page titles are written for search engines, not for a chip in a list: "GitHub · Change is
+ * constant. GitHub keeps you ahead. · GitHub · GitHub" is the site's name plus its whole pitch.
+ * The first segment is the name; the rest is kept only when there is no separator to cut at.
+ */
+function shortenTitle(title) {
+  const flat = String(title).replace(/\s+/g, ' ').trim();
+  if (flat.length <= 48) return flat;
+
+  for (const separator of [' | ', ' · ', ' — ', ' - ']) {
+    const [head] = flat.split(separator);
+    const candidate = head.trim();
+    if (candidate.length >= 3 && candidate.length < flat.length) return candidate;
+  }
+
+  /* No separator worth trusting: cut on a word boundary rather than mid-word. */
+  const clipped = flat.slice(0, 48);
+  const space = clipped.lastIndexOf(' ');
+  return (space > 24 ? clipped.slice(0, space) : clipped).trimEnd();
+}
+
+async function handleAdd(event) {
+  event.preventDefault();
+
+  const url = addUrl.value.trim();
+  const name = addName.value.trim();
+  if (url === '') {
+    /* Silence reads as a broken button. */
+    refuseAdd('Type the address you want to keep, then Add.');
+    return;
+  }
+
+  /* A count that arrived before this list did: a browser history, an old app, a paper list. It is written as the
+     click count, which is "here, before this device started counting" — not as this device's open slot. A seeded slot
+     is bigger than every number the extension will report for months, so the alignment that mirrors those opens would
+     never fire and the count would freeze at the seed. As a click count, the slot starts at zero and every load after
+     the seed lands on top of it. */
+  const startRaw = addStart.value.trim();
+  const start = startRaw === '' ? 0 : Number(startRaw);
+  if (!Number.isInteger(start) || start < 0 || start > 1_000_000_000) {
+    refuseAdd('The starting count has to be a whole number, zero or more.');
+    return;
+  }
+
+  try {
+    const { document: next, bookmark } = addBookmark(
+      state.document,
+      { url, name, ...(start > 0 ? { clickCount: start } : {}) },
+      Date.now
+    );
+    state.document = next;
+    addUrl.value = '';
+    addName.value = '';
+    addStart.value = '';
+    cancelSearchClear();
+    searchInput.value = '';
+    render();
+    setAddForm(false);
+    saveNow();
+    announce(`Added ${labelOf(bookmark)}`);
+    fetchAndStoreIcon(bookmark.id, bookmark.hostname);
+
+    /* Submitting before the suggestion arrived leaves the host as the label; if the site does
+       have a name, put it in — unless one was typed meanwhile. */
+    if (bookmark.name === '') {
+      fetchPageTitle(bookmark.hostname)
+        .then((title) => {
+          if (!title) return;
+          const current = findBookmark(bookmark.id);
+          if (!current || current.name !== '') return;
+          state.document = updateBookmark(state.document, bookmark.id, { name: shortenTitle(title) }, Date.now);
+          render();
+          saveNow();
+        })
+        .catch(() => {});
+    }
+  } catch (error) {
+    if (error.code === 'DUPLICATE') {
+      cancelSearchClear();
+      searchInput.value = '';
+      render();
+      const row = list.querySelector(`[data-id="${CSS.escape(error.existingId)}"]`);
+      const label = row ? labelOf(findBookmark(error.existingId)) : 'That address';
+      row?.scrollIntoView({ block: 'center' });
+      row?.classList.add('flash');
+      setTimeout(() => row?.classList.remove('flash'), 1400);
+      /* Clear the field so the next Add is not the same refusal again, and put the person on the row that has it. */
+      addUrl.value = '';
+      addUrl.removeAttribute('aria-invalid');
+      announce(`“${label}” is already saved.`);
+      row?.querySelector('.row-link')?.focus();
+      return;
+    }
+    refuseAdd(refusalFor(url, error));
+  }
+}
+
+/**
+ * Say what is wrong with the address, mark the field, and put the cursor back in it — the message used to be a
+ * lowercase fragment in a corner while the field looked untouched.
+ */
+function refuseAdd(message) {
+  addUrl.setAttribute('aria-invalid', 'true');
+  addUrl.classList.add('invalid');
+  announce(message);
+  addUrl.focus();
+  addUrl.select();
+}
+
+/** A refusal in a sentence, naming what was typed instead of restating the parser's own words. */
+/**
+ * The sentence for a refused add.
+ *
+ * The refusal is read by its code, not by words in its message: "at most" appears both in a URL that is too long and
+ * in a vault that is full, and the first version told a full vault that its address was too long.
+ */
+function refusalFor(url, error) {
+  const typed = url.length > 60 ? `${url.slice(0, 60)}…` : url;
+  const said = clean(error?.message ?? '');
+
+  if (error?.code === 'LIMIT') {
+    return `This vault holds at most ${MAX_BOOKMARKS} bookmarks. Delete one to add another.`;
+  }
+  if (error?.code === 'INVALID_URL' && /at most/.test(said)) {
+    return `That address is too long to keep — ${MAX_URL_LENGTH} characters is the limit.`;
+  }
+  if (/not a bookmark scheme/.test(said)) {
+    return `“${typed}” is not a page address. Only http and https links can be kept.`;
+  }
+  if (/has no host|not a URL/.test(said)) return `“${typed}” is not a page address — it has no site in it.`;
+  return said || 'That address could not be added.';
+}
+
+function removeBookmark(bookmark) {
+  state.document = deleteBookmark(state.document, bookmark.id, Date.now);
+  state.lastDeleted = bookmark;
+  render();
+  saveNow();
+  announce(`Deleted ${labelOf(bookmark)}`, {
+    action: 'Undo',
+    duration: 6000,
+    onAction: () => {
+      const deleted = state.lastDeleted;
+      if (!deleted) return;
+      state.lastDeleted = null;
+      try {
+        const { document: next } = addBookmark(
+          state.document,
+          {
+            url: deleted.url,
+            name: deleted.name,
+            clickCount: deleted.clickCount,
+            /* The per-device visits came with the record and go back with it: an undo that
+               restored only the list-click number would lose every browser open. */
+            uses: deleted.uses,
+            openCount: deleted.openCount,
+            pinned: deleted.pinned,
+            hideLabel: deleted.hideLabel,
+            icon: deleted.icon,
+            color: deleted.color
+          },
+          Date.now
+        );
+        state.document = next;
+        render();
+        saveNow();
+        announce(`Restored ${labelOf(deleted)}`);
+      } catch (error) {
+        announce(clean(error.message));
+      }
+    }
+  });
+}
+
+async function fetchAndStoreIcon(id, hostname) {
+  const outcome = await fetchIconOutcome(hostname);
+  if (outcome.kind !== OUTCOME_VALUE) return;
+
+  const icon = outcome.value;
+  const bookmark = findBookmark(id);
+  if (!bookmark || bookmark.icon) return;
+
+  state.document = setBookmarkIcon(state.document, id, icon);
+  localIcons = { ...localIcons, icons: { ...localIcons.icons, [hostname]: icon } };
+  void rememberLocalIcons();
+  render();
+}
+
+/* When each host was last asked for an icon. Kept inside the sealed document, under `iconTries`:
+   it is a local courtesy about retries rather than something to show on another device, but a
+   profile copy has to hold ciphertext, so it is sealed with everything else. It is keyed by a
+   digest of the hostname, which keeps the map small and one shape; the digest is not what hides
+   the names, the seal is. */
+function readIconTries() {
+  if (!state.document) return {};
+  const { kept, dropped } = pruneIconTries(state.document.iconTries);
+  /* A map holding a name from an earlier version, a malformed entry, or one past the season is
+     rewritten without it rather than kept until the next save. */
+  if (dropped > 0) writeIconTries(kept);
+  return kept;
+}
+
+function writeIconTries(tries) {
+  if (!state.document) return;
+  /* One entry per host asked in the season; anything older is noise. The map is device state,
+     stripped from the sealed copy, and written with the pictures after each batch. */
+  const { kept } = pruneIconTries(tries);
+  state.document = fitIconTries(
+    { ...state.document, iconTries: kept },
+    { maxDocumentBytes: Number.POSITIVE_INFINITY }
+  );
+  /* The attempt map is stripped from the sealed copy and kept with the device's pictures. */
+  void rememberLocalIcons();
+}
+
+async function fetchMissingIcons({ announceDone = true, explicit = false } = {}) {
+  if (iconsBusy) return 0;
+
+  const missing = state.document.bookmarks.filter((bookmark) => !bookmark.icon);
+  if (missing.length === 0) {
+    if (announceDone) announce('Every bookmark already has an icon.');
+    return 0;
+  }
+
+  /* One request per host. A library repeats a few domains, and the Worker caches per hash, so
+     asking once per bookmark only buys the same answer twice inside this page. */
+  const byHost = new Map();
+  for (const bookmark of missing) {
+    const ids = byHost.get(bookmark.hostname);
+    if (ids) ids.push(bookmark.id);
+    else byHost.set(bookmark.hostname, [bookmark.id]);
+  }
+
+  /* A host that answered “no icon” is stamped. Do not keep asking it every time the button is
+     pressed; the stamp is the difference between a bounded sweep and a loop that looks endless. */
+  const tries = readIconTries();
+  const now = Date.now();
+  const recent = new Set(
+    Object.entries(tries)
+      .filter(([, at]) => now - Number(at) < ICON_NONE_MS)
+      .map(([key]) => key)
+  );
+  const keyed = await Promise.all(
+    [...byHost.keys()].map(async (host) => ({ host, key: await hostKey(host) }))
+  );
+  const candidates = keyed.filter(({ key }) => !recent.has(key)).map(({ host }) => host);
+
+  /* Every host in this map is a site named to the server, so the list is empty unless the person
+     asked for this run. See `sweepHosts`. */
+  const hosts = sweepHosts(candidates, { explicit });
+  if (hosts.length === 0) {
+    if (announceDone) {
+      announce(
+        candidates.length === 0 && byHost.size > 0
+          ? 'The remaining hosts were asked recently and had no icon. Try again after a week, or remove the bookmark.'
+          : 'No hosts to ask for an icon.'
+      );
+    }
+    return 0;
+  }
+  let done = 0;
+  let added = 0;
+  let unsavedBatches = 0;
+
+  iconsBusy = true;
+  /* A sync already in flight was started before this flag existed. Let it finish before the
+     sweep starts editing the document, so the two do not merge and overwrite each other. */
+  while (syncBusy) {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+  }
+  iconProgress = { done: 0, total: hosts.length };
+  updateStatusLine();
+  try {
+    /* The queue in icons.js paces the requests; a batch is only how many answers are folded into
+       the vault, and saved, at once. The rounds exist for refusals: the edge may decline a few
+       hosts in a big run, and those are asked again after a pause instead of being stamped. */
+    let pending = hosts;
+    for (let attempt = 0; pending.length > 0; attempt += 1) {
+      const refused = [];
+
+      for (let at = 0; at < pending.length; at += ICON_BATCH) {
+        const batch = pending.slice(at, at + ICON_BATCH);
+        const results = await Promise.all(
+          batch.map(async (hostname) => ({
+            host: hostname,
+            outcome: await fetchIconOutcome(hostname, { fresh: true }),
+            attempt
+          }))
+        );
+
+        const filled = results.filter(({ outcome }) => outcome.kind === OUTCOME_VALUE);
+        if (filled.length > 0) {
+          let next = state.document;
+          for (const { host: hostname, outcome } of filled) {
+            for (const id of byHost.get(hostname) ?? []) {
+              if (next.bookmarks.some((bookmark) => bookmark.id === id && !bookmark.icon)) {
+                next = setBookmarkIcon(next, id, outcome.value);
+                added += 1;
+              }
+            }
+          }
+          state.document = next;
+          render();
+
+          /* Icons are local to this device and stripped before the seal, so this save never pushes:
+             saving after every four would send the same sealed blob fifty times for one import. */
+          unsavedBatches += 1;
+          if (unsavedBatches >= ICON_SAVE_EVERY) {
+            await rememberLocalIcons();
+            unsavedBatches = 0;
+          }
+        }
+
+        done += batch.length;
+        iconProgress = { done: Math.min(done, hosts.length), total: hosts.length };
+        updateStatusLine();
+
+        /* A host that answered — with an icon or with "no icon" — is stamped, so the document says
+           which sites have been asked. A refusal is not an answer: it leaves the entry alone and
+           comes back scheduled. Written per batch so a closed tab does not lose what it spent. */
+        refused.push(...(await stampAnswers(tries, results, Date.now())));
+        if (results.some(({ outcome }) => isAnswer(outcome))) writeIconTries(tries);
+      }
+
+      if (refused.length === 0 || attempt >= ICON_RETRY_ATTEMPTS) break;
+
+      /* Only the refused hosts, and only after the pause the edge or the backoff asked for. The
+         queue spaces these like any other request, so a retry is not a second burst. */
+      await new Promise((resolve) => setTimeout(resolve, Math.max(...refused.map((entry) => entry.delayMs))));
+      pending = refused.map(({ host }) => host);
+    }
+
+    if (unsavedBatches > 0) await rememberLocalIcons();
+    if (announceDone) {
+      const left = state.document.bookmarks.filter((bookmark) => !bookmark.icon).length;
+      announce(
+        left === 0
+          ? `Added ${added} icon${added === 1 ? '' : 's'}.`
+          : `Added ${added} icon${added === 1 ? '' : 's'}. ${left} still ${left === 1 ? 'has' : 'have'} no icon: the host did not answer or has none.`
+      );
+    }
+    return added;
+  } finally {
+    iconProgress = null;
+    iconsBusy = false;
+    updateStatusLine();
+  }
+}
+
+async function removeAllIcons() {
+  state.document = {
+    ...state.document,
+    bookmarks: state.document.bookmarks.map((bookmark) =>
+      bookmark.icon ? { ...bookmark, icon: null } : bookmark
+    ),
+    collectedIcons: {},
+    iconTries: {}
+  };
+  localIcons = { icons: {}, collected: {}, tries: {} };
+  await iconStore.clear();
+  render();
+  announce('Icons removed.');
+}
+
+function openEditModal(bookmark) {
+  const url = el('input', { type: 'text', value: bookmark.url, autocomplete: 'off', spellcheck: 'false' });
+  const name = el('input', { type: 'text', value: bookmark.name, maxlength: 120, autocomplete: 'off' });
+  const clicks = el('input', { type: 'number', value: String(bookmark.clickCount), min: '0', step: '1' });
+  const pinned = el('input', { type: 'checkbox', checked: bookmark.pinned });
+  const iconOnly = el('input', { type: 'checkbox', checked: bookmark.hideLabel });
+
+  const error = el('p', { class: 'form-error', hidden: true });
+
+  const saveButton = el('button', { class: 'button button-primary', type: 'button', text: 'Save' });
+  const deleteButton = el('button', {
+    class: 'button button-danger',
+    type: 'button',
+    text: 'Delete'
+  });
+  const cancelButton = el('button', { class: 'button button-quiet', type: 'button', text: 'Cancel' });
+
+  const modal = openModal({
+    title: 'Edit bookmark',
+    body: [
+      el('label', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Address' }),
+        url
+      ]),
+      el('label', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Name' }),
+        name
+      ]),
+      el('label', { class: 'field edit-count' }, [
+        /* Only the clicks made from this list are editable; the browser's own opens are counted and mirrored, so
+           they cannot be typed over. */
+        el('span', { class: 'field-label', text: 'Clicks from this list' }),
+        clicks
+      ]),
+      /* The row shows only the sum; this is where the sum is explained — what this device counted and what the
+         other devices that share the vault counted. */
+      el('p', { class: 'field-hint', text: splitSentence(useSplit(bookmark, deviceId())) }),
+      /* The switchable row options come before the read-only timeline, so they are reachable without
+         scrolling past a long history. */
+      el('div', { class: 'edit-options' }, [
+        el('label', { class: 'edit-option' }, [pinned, el('span', { text: 'Pin to the top' })]),
+        el('label', { class: 'edit-option' }, [
+          iconOnly,
+          el('span', { text: 'Show as icon only' })
+        ])
+      ]),
+      /* The timeline that explains when the sum moved. Read-only: a count is changed by using the
+         bookmark, not by editing this list. */
+      el('div', { class: 'activity-block' }, [
+        el('p', { class: 'field-label', text: 'Activity' }),
+        activityList(state.document, {
+          bookmarkId: bookmark.id,
+          limit: 20,
+          label: `Activity for ${labelOf(bookmark)}`
+        })
+      ]),
+      error
+    ],
+    actions: [deleteButton, cancelButton, saveButton]
+  });
+
+  cancelButton.addEventListener('click', () => modal.close());
+
+  saveButton.addEventListener('click', () => {
+    error.hidden = true;
+    try {
+      state.document = updateBookmark(
+        state.document,
+        bookmark.id,
+        {
+          url: url.value,
+          name: name.value,
+          clickCount: Number.parseInt(clicks.value, 10),
+          pinned: pinned.checked,
+          hideLabel: iconOnly.checked
+        },
+        Date.now
+      );
+      modal.close();
+      render();
+      saveNow();
+      announce('Saved.');
+    } catch (problem) {
+      error.textContent = clean(problem.message);
+      error.hidden = false;
+    }
+  });
+
+  deleteButton.addEventListener('click', () => {
+    modal.close();
+    removeBookmark(bookmark);
+  });
+
+  url.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') saveButton.click();
+  });
+}
+
+/**
+ * A search is how one bookmark is found. Opening it schedules the field and the filtered list
+ * to clear, so the person lands back on everything instead of a filter they no longer typed.
+ *
+ * Nothing is scheduled unless the query is actually narrowing the list, and typing again
+ * cancels the pending clear. The callback re-checks both the query and the document, so a
+ * render, a reload or a lock between the open and the delay leaves the field alone.
+ */
+function scheduleSearchClear() {
+  if (!state.document || !searchNarrowsList(state.document, searchInput.value)) return;
+
+  const query = searchInput.value;
+  cancelSearchClear();
+  searchClearTimer = setTimeout(() => {
+    searchClearTimer = 0;
+    if (!state.document || searchInput.value !== query) return;
+    if (!searchNarrowsList(state.document, query)) return;
+    searchInput.value = '';
+    render();
+  }, SEARCH_CLEAR_DELAY_MS);
+}
+
+function cancelSearchClear() {
+  if (!searchClearTimer) return;
+  clearTimeout(searchClearTimer);
+  searchClearTimer = 0;
+}
+
+function handleListClick(event) {
+  const button = event.target.closest('button[data-action]');
+  if (button) {
+    event.preventDefault();
+    event.stopPropagation();
+
+    const row = button.closest('.row');
+    const bookmark = row ? findBookmark(row.dataset.id) : null;
+    if (!bookmark) return;
+
+    if (button.dataset.action === 'pin') {
+      state.document = togglePin(state.document, bookmark.id, Date.now);
+      render();
+      saveNow();
+      return;
+    }
+
+    if (button.dataset.action === 'edit') {
+      openEditModal(bookmark);
+      return;
+    }
+
+    if (button.dataset.action === 'remove') {
+      removeBookmark(bookmark);
+    }
+    return;
+  }
+
+  countLinkVisit(event);
+}
+
+/**
+ * Count one open of a bookmark link.
+ *
+ * A right-click does not fire `click` at all — it fires `contextmenu`, and on some browsers `auxclick` too. All three
+ * reach this function, so every way of opening a row raises the count once, with or without the collector. The native
+ * menu is never cancelled: choosing an item there is browser UI, and the count belongs to the gesture on the link.
+ *
+ * The visit is not prevented: the browser opens the tab, and the count is written behind it. The list re-sorts only
+ * after the visit has been handled.
+ */
+function countLinkVisit(event) {
+  const link = event.target.closest('a.row-link');
+  /* A row with no address — the URL rule refused it — has nothing to open, so it is not a visit. */
+  if (!link || !link.hasAttribute('href')) return;
+
+  const row = link.closest('.row');
+  const bookmark = row ? findBookmark(row.dataset.id) : null;
+  if (!bookmark) return;
+
+  /* While the collector is counting this browser, the load this click causes is written by the extension as this
+     device's open; a click written beside it would count one visit twice. With no collector, the click is the only
+     count there is. */
+  const counting = collectedSnapshot?.policy?.enabled === true;
+  state.document = counting
+    ? recordOpenHere(state.document, bookmark.id, deviceId(), Date.now)
+    : recordClick(state.document, bookmark.id, Date.now, { device: deviceId() });
+  /* The row shows uses, not list clicks: a bookmark opened twice in the browser reads three
+     uses after a click here, and writing the click count alone would make the number fall on
+     screen until the next render. */
+  const counter = row.querySelector('.clicks');
+  const clicked = findBookmark(bookmark.id);
+  if (counter && clicked) {
+    const split = useSplit(clicked, deviceId());
+    counter.textContent = String(split.total);
+    counter.setAttribute('aria-label', splitLabel(split));
+  }
+
+  /* The browser has the page; the filtered list behind it is no longer being read. */
+  scheduleSearchClear();
+
+  const reorder = sortInput.value === 'clicks' || sortInput.value === 'lastClicked';
+  setTimeout(() => {
+    if (reorder && state.document) render();
+  }, 900);
+
+  saveNow();
+}
+
+/* One right-click can arrive as both `contextmenu` and `auxclick`, in either order. Count it once: the next press
+   starts a new gesture, and the time bound also releases one opened from the keyboard without a press. */
+let countedSecondaryLink = null;
+function handleSecondaryClick(event) {
+  const link = event.target.closest('a.row-link');
+  if (!link) return;
+  const now = Date.now();
+  if (countedSecondaryLink && countedSecondaryLink.link === link && now - countedSecondaryLink.at < 2000) return;
+  countedSecondaryLink = { link, at: now };
+  countLinkVisit(event);
+}
+
+/* --------------------------------------------------------------- import / export */
+
+function download(filename, text, type) {
+  const blob = new Blob([text], { type });
+  const url = URL.createObjectURL(blob);
+  const anchor = el('a', { href: url, download: filename });
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function today() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+async function exportSealedBackup() {
+  await saveNow();
+  if (!state.sealed) {
+    announce('The vault has not been saved yet.');
+    return;
+  }
+  const envelope = exportSealed(state.sealed);
+  download(`bookmarks-backup-${today()}.json`, JSON.stringify(envelope, null, 2), 'application/json');
+  announce('Sealed backup downloaded.');
+}
+
+function exportPlainFile() {
+  /* The same list the sealed copy carries: pictures and the local log are this device's, and a plain file that carried
+     them would be several times larger for data a browser has no use for. */
+  const envelope = exportPlain(documentForSeal(state.document));
+  download(`bookmarks-${today()}.json`, JSON.stringify(envelope, null, 2), 'application/json');
+  announce('Plain export downloaded. It is not encrypted.');
+}
+
+function exportBrowserFile() {
+  download(`bookmarks-${today()}.html`, exportBrowserBookmarks(state.document), 'text/html');
+  announce('Browser bookmark file downloaded.');
+}
+
+async function handleImport({ onFilePicked } = {}) {
+  const file = await pickFile('.json,.html,.htm,application/json,text/html');
+  if (!file) return;
+  /* Settings stays open until a file is actually chosen: canceling the picker used to close the
+     pane the import button lives in, which is a door that swings shut before anyone walks out. */
+  onFilePicked?.();
+
+  /* The size is known before the file is read, so a hostile or mistaken file is refused without
+     ever being held in the tab as text. The module refuses the same length again once it has a
+     string, because this check is the one a caller can forget. */
+  if (file.size > MAX_IMPORT_BYTES) {
+    announce('That file is too large to import; nothing was read.', { duration: 6000 });
+    return;
+  }
+
+  const text = await file.text();
+  let parsed;
+
+  try {
+    const looksLikeHtml = /netscape-bookmark-file|<a\s[^>]*href\s*=/i.test(text);
+    parsed = looksLikeHtml ? importBrowserBookmarks(text) : importPlain(text);
+  } catch (error) {
+    announce(clean(error.message), { duration: 6000 });
+    return;
+  }
+
+  /* The file's reader already drops an entry it cannot open; the whole document it built is read
+     through the same rule once more, so a file cannot reach the list through a reader that ever
+     grows laxer than `normalizeUrl`. */
+  const { document: parsedDocument, dropped } = sanitizeDocument(parsed.document);
+
+  if (parsedDocument.bookmarks.length === 0) {
+    announce(
+      `Nothing in that file could be imported.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}`,
+      { duration: 5000 }
+    );
+    return;
+  }
+
+  /* Two different collisions, counted apart: the file repeating itself, and the file meeting
+     what this vault already holds. Saying "duplicates 1" for either one is what made the dialog
+     unreadable. */
+  const incoming = parsedDocument.bookmarks;
+  const existingUrls = new Set(state.document.bookmarks.map((bookmark) => bookmark.url));
+  const alreadyHere = incoming.filter((bookmark) => existingUrls.has(bookmark.url)).length;
+  const fresh = incoming.length - alreadyHere;
+  const repeats = parsed.statistics.repeats ?? [];
+  const unreadable = parsed.statistics.skipped ?? 0;
+  /* Nothing was wrong with these entries: the vault has no room. Said apart from `unreadable`, because "could not be
+     read" about a perfectly good address sends the reader looking for a fault in their file. */
+  const overCap = parsed.statistics.overCap ?? 0;
+  /* What the file held, not what survived it: a 1,000-line file reported as holding 500 was the sentence that made
+     this dialog contradict itself. */
+  const held = Math.max(parsed.statistics.seen ?? 0, incoming.length + unreadable + overCap);
+  /* The ceiling counts distinct addresses, and a repeat is not another address. "100 of 620 do not fit" described a
+     file whose twentieth line was the first one again. */
+  const placeable = Math.max(0, held - repeats.length - unreadable);
+  /* One line per address in the example, however many times the file repeated it. */
+  const repeatUrls = [...new Set(repeats.map((repeat) => repeat.url).filter(Boolean))];
+
+  const choice = await new Promise((resolve) => {
+    let settled = false;
+
+    function finish(value) {
+      if (settled) return;
+      settled = true;
+      modal.close();
+      resolve(value);
+    }
+
+    const modal = openModal({
+      title: 'Import bookmarks',
+      body: [
+        el('p', {
+          class: 'modal-note',
+          text: `That file holds ${held} bookmark${held === 1 ? '' : 's'}.`
+        }),
+        el('p', {
+          class: 'modal-note',
+          text:
+            repeats.length === 0
+              ? 'No repeats inside the file.'
+              : `${repeats.length} of them ${repeats.length === 1 ? 'is' : 'are'} the same site twice, so ${repeats.length === 1 ? 'it is' : 'they are'} kept once: ${repeatUrls
+                  .slice(0, 2)
+                  .join(', ')}${repeatUrls.length > 2 ? ', …' : ''}.`
+        }),
+        el('p', {
+          class: 'modal-note',
+          text:
+            alreadyHere === 0
+              ? 'None of them are in this vault yet.'
+              : fresh === 0
+                ? `All ${alreadyHere} are already in this vault — nothing new to add.`
+                : `${alreadyHere} ${alreadyHere === 1 ? 'is' : 'are'} already in this vault; Merge keeps your copy and adds the other ${fresh}.`
+        }),
+        ...(unreadable === 0
+          ? []
+          : [
+              el('p', {
+                class: 'modal-note',
+                text: `${unreadable} in that file ${unreadable === 1 ? 'is not an address this vault can hold' : 'are not addresses this vault can hold'} — only http and https links are kept, so ${unreadable === 1 ? 'it is' : 'they are'} left out.`
+              })
+            ]),
+        ...(overCap === 0
+          ? []
+          : [
+              el('p', {
+                class: 'modal-note',
+                text: `A vault holds at most ${MAX_BOOKMARKS} bookmarks, so ${overCap} of ${placeable} do not fit and are left out.`
+              })
+            ]),
+        el('p', {
+          class: 'modal-note',
+          text: 'Merge keeps what this vault already has. Replace discards it and keeps only the file.'
+        })
+      ],
+      actions: [
+        el('button', {
+          class: 'button button-quiet',
+          type: 'button',
+          text: 'Cancel',
+          onclick: () => finish(null)
+        }),
+        el('button', {
+          class: 'button button-danger',
+          type: 'button',
+          text: 'Replace',
+          onclick: () => finish('replace')
+        }),
+        el('button', {
+          class: 'button button-primary',
+          type: 'button',
+          text: 'Merge',
+          onclick: () => finish('merge')
+        })
+      ],
+      onClose: () => {
+        if (!settled) {
+          settled = true;
+          resolve(null);
+        }
+      }
+    });
+  });
+
+  if (!choice) return;
+
+  if (choice === 'replace') {
+    if (state.document.bookmarks.length > 0) {
+      const sure = await askModal({
+        title: 'Replace this vault?',
+        body: [
+          el('p', {
+            class: 'modal-note',
+            text: 'Every bookmark currently in this vault is removed and replaced by the file, along with the counts and count activity this vault holds. This cannot be undone except from a backup.'
+          })
+        ],
+        confirmLabel: 'Replace everything',
+        danger: true
+      });
+      if (!sure) return;
+    }
+    state.document = parsedDocument;
+  } else {
+    state.document = mergeInto(state.document, parsedDocument, Date.now, {
+      device: deviceId()
+    }).document;
+  }
+
+  render();
+  await saveNow();
+  announce(
+    `Imported ${parsedDocument.bookmarks.length} bookmarks.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}`
+  );
+
+  /* An imported file carries no icons of its own, and the rows keep their letters. Asking here
+     would name every host in the file to the server, one request at a time, for a list the person
+     has not looked at yet. An icon is asked for when the person adds that bookmark from this page,
+     or runs the Settings action. Icons already stored are untouched — only rows without one are
+     affected. */
+}
+
+/* ------------------------------------------------------------------ settings */
+
+/**
+ * A device can sign in with the key it remembers, but the account's creation is described by the
+ * signing key's public half, and only the phrase derives that. It is asked for once, when sync is
+ * turned on for a session that does not already hold the material, and the answer is the account
+ * name, the signing key and its public half — not the base64url secret, which no request here
+ * sends and no page state keeps.
+ *
+ * The account id is derived from the phrase, so a wrong phrase simply derives another vault; it is
+ * refused here rather than turning sync on for an account this device cannot open.
+ */
+function promptForSyncPhrase() {
+  return new Promise((resolve) => {
+    const phrase = el('textarea', {
+      class: 'phrase-input',
+      rows: 3,
+      autocomplete: 'off',
+      autocapitalize: 'none',
+      autocorrect: 'off',
+      spellcheck: 'false'
+    });
+    const error = el('p', { class: 'form-error', hidden: true });
+    const confirm = el('button', {
+      class: 'button button-primary',
+      type: 'button',
+      text: 'Turn on sync'
+    });
+    const cancel = el('button', { class: 'button button-quiet', type: 'button', text: 'Cancel' });
+
+    let settled = false;
+    const modal = openModal({
+      title: 'Turn on sync',
+      body: [
+        el('p', {
+          class: 'modal-note',
+          text: 'Enter the phrase once so this device can complete the sign-in. It is not stored on the server; what stays in this browser is a key that signs in, not the secret itself.'
+        }),
+        el('label', { class: 'field' }, [
+          el('span', { class: 'field-label', text: 'Your phrase' }),
+          phrase
+        ]),
+        error
+      ],
+      actions: [cancel, confirm],
+      onClose: () => {
+        if (!settled) {
+          settled = true;
+          resolve(null);
+        }
+      }
+    });
+
+    cancel.addEventListener('click', () => modal.close());
+    confirm.addEventListener('click', async () => {
+      error.hidden = true;
+      confirm.disabled = true;
+      confirm.textContent = 'Checking…';
+      const typed = phrase.value;
+      clearPhraseField(phrase);
+      try {
+        const { accountId, serverId, authKey, proofKey, proofKeyText, proofAlg } = await deriveAccount(typed, {
+          iterations: state.iterations,
+          kdf: state.kdf
+        });
+        if (accountId !== state.accountId) {
+          throw new Error('That phrase does not match this vault.');
+        }
+        settled = true;
+        resolve({ serverId, authKey, proofKey, proofKeyText, proofAlg });
+        modal.close();
+      } catch (problem) {
+        error.textContent = clean(problem.message);
+        error.hidden = false;
+        confirm.disabled = false;
+        confirm.textContent = 'Turn on sync';
+      }
+    });
+  });
+}
+
+function openSettings() {
+  /* The version comes from the Worker and is kept for the session; a page that opened before the answer arrived asks
+     again when the sheet is opened, and the row repaints itself when it lands. */
+  if (runningVersion === '') void loadVersion();
+  void loadIncognitoState();
+
+  const count = state.document.bookmarks.length;
+  const missingIcons = state.document.bookmarks.filter((bookmark) => !bookmark.icon).length;
+
+  const sizeSelect = el('select', {}, [
+    el('option', { value: 'small', text: 'Small' }),
+    el('option', { value: 'medium', text: 'Medium' }),
+    el('option', { value: 'large', text: 'Large' })
+  ]);
+  sizeSelect.value = currentSize;
+  sizeSelect.addEventListener('change', () => {
+    currentSize = SIZES.has(sizeSelect.value) ? sizeSelect.value : 'medium';
+    writePref(SIZE_KEY, currentSize);
+    applyAppearance();
+  });
+
+  /* On its own origin the app can no longer inherit the site's saved theme, so it carries the
+     same ten names and the same key. */
+  /* No "light": a bookmark list is read in the dark, and the picker does not offer what this page will not go back to. */
+  const THEMES = [
+    'current', 'amber', 'teal', 'charcoal',
+    'greenish', 'colorful', 'sunset', 'nord', 'cyberpunk'
+  ];
+  /* The saved key stays the option's value; the words are the name a person reads. */
+  const THEME_LABELS = {
+    current: 'Current',
+    amber: 'Amber',
+    teal: 'Teal',
+    charcoal: 'Charcoal',
+    greenish: 'Greenish',
+    colorful: 'Colorful',
+    sunset: 'Sunset',
+    nord: 'Nord',
+    cyberpunk: 'Cyberpunk'
+  };
+  const themeSelect = el('select', {}, THEMES.map((name) => el('option', { value: name, text: THEME_LABELS[name] })));
+  themeSelect.value = THEMES.includes(document.documentElement.dataset.theme)
+    ? document.documentElement.dataset.theme
+    : 'current';
+  themeSelect.addEventListener('change', () => {
+    const value = THEMES.includes(themeSelect.value) ? themeSelect.value : 'current';
+    try {
+      localStorage.setItem('site-theme', value);
+    } catch {
+      /* The choice applies for this session only. */
+    }
+    document.documentElement.dataset.theme = value;
+  });
+
+  const item = (title, detail, onClick, { danger = false, setting = '', mono = false, action = '' } = {}) => {
+    const detailNode = mono
+      ? el('span', { class: 'settings-value', text: detail })
+      : el('span', { text: detail });
+    const parts = [el('strong', { text: title }), detailNode];
+    if (action) parts.push(el('span', { class: 'settings-action', 'aria-hidden': 'true', text: action }));
+    const button = el('button', {
+      class: `settings-item${danger ? ' button-danger' : ''}${action ? ' has-action' : ''}`,
+      type: 'button'
+    }, parts);
+    if (setting) button.dataset.setting = setting;
+    button.addEventListener('click', onClick);
+    return button;
+  };
+
+  /* A change says so in its own row instead of closing the sheet and opening it again: the sheet used to jump back to
+     the top on every switch, which is what made it feel like a form. */
+  const savedTick = (row) => {
+    if (!row) return;
+    row.classList.add('just-saved');
+    const tick = el('span', { class: 'settings-saved', text: 'Saved' });
+    row.append(tick);
+    setTimeout(() => {
+      tick.remove();
+      row.classList.remove('just-saved');
+    }, 1600);
+  };
+
+  /* A heading names a group; a heading that also names its pane is how two panes can both have a "Danger" group. */
+  const heading = (text, pane = '') => {
+    const node = el('h3', { class: 'settings-heading', text });
+    if (pane !== '') node.dataset.pane = pane;
+    return node;
+  };
+
+  /* ---- the invite field ---- */
+
+  /**
+   * The one question an invite-only server asks. It is drawn only while a creation has been
+   * refused for want of a code, and the value is read from the field into `state.invite` when it
+   * is pressed: the code is never stored, and the field holds it no longer than the attempt.
+   */
+  const inviteRow = () => {
+    const field = el('input', {
+      type: 'text',
+      id: 'invite-code',
+      class: 'settings-invite-field',
+      autocomplete: 'off',
+      spellcheck: false,
+      inputmode: 'text',
+      'aria-label': 'Invite code',
+      'aria-describedby': 'invite-code-hint',
+      value: state.invite
+    });
+
+    const button = el('button', {
+      class: 'button button-primary settings-invite-use',
+      type: 'button',
+      text: 'Use this code'
+    });
+
+    const use = async () => {
+      const code = field.value.trim();
+      if (code === '') {
+        field.focus();
+        return;
+      }
+
+      button.disabled = true;
+      const accepted = await submitInvite(code);
+      button.disabled = false;
+
+      if (!accepted) {
+        /* The refusal sentence is on the page and the next attempt starts where this one was
+           typed, so a mistyped code can be corrected in place. */
+        field.focus();
+        return;
+      }
+
+      forgetInvite();
+      field.value = '';
+      if (settingsOpen()) repaintSettings();
+      announce('Sync is on for this vault.');
+    };
+
+    button.addEventListener('click', use);
+    /* One field, one action: the key that people press after typing a code should run it. */
+    field.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      button.click();
+    });
+
+    return el(
+      'div',
+      { class: 'settings-item settings-control settings-invite', 'data-setting': 'sync-invite' },
+      [
+        el('strong', { text: 'Invite code' }),
+        field,
+        button,
+        el('span', {
+          class: 'settings-invite-hint',
+          id: 'invite-code-hint',
+          text: 'This is a code, not the phrase, and it is spent once used.'
+        })
+      ]
+    );
+  };
+
+  /* ---- the collected-links controls ---- */
+
+  const collector = collectorPrefs();
+
+  const collectorChoice = (label, options, value, onPick) => {
+    const select = el('select', {}, options.map(([option, text]) => el('option', { value: option, text })));
+    select.value = value;
+    const row = el('label', { class: 'settings-item settings-control settings-choice' }, [el('strong', { text: label }), select]);
+    select.addEventListener('change', () => {
+      onPick(select.value);
+      savedTick(row);
+    });
+    return row;
+  };
+
+  const collectorToggle = (label, detail, checked, onToggle, { disabled = false } = {}) => {
+    const box = el('input', { type: 'checkbox' });
+    box.checked = checked;
+    box.disabled = disabled;
+    const row = el('label', { class: 'settings-item settings-control' }, [
+      el('strong', { text: label }),
+      el('span', { text: detail }),
+      box
+    ]);
+    if (disabled) row.classList.add('is-disabled');
+    box.addEventListener('change', () => {
+      onToggle(box.checked);
+      savedTick(row);
+    });
+    return row;
+  };
+
+  const collectorRemove = (label, onRemove) => {
+    const button = el('button', { class: 'icon-button', type: 'button', 'aria-label': label, title: label });
+    button.append(icon('remove'));
+    button.addEventListener('click', () => {
+      onRemove();
+      repaintSettings();
+    });
+    return button;
+  };
+
+  const askForRule = async ({ title, fieldLabel, placeholder, options, selectLabel, confirmLabel }) => {
+    const field = el('input', { type: 'text', placeholder, 'aria-label': fieldLabel });
+    /* The select has no visible label of its own — the dialog title is the question — so it carries
+       the same kind of name the field does, instead of being announced as "combo box" and nothing. */
+    const select = el('select', { 'aria-label': selectLabel }, options.map(([value, text]) => el('option', { value, text })));
+    const sure = await askModal({ title, body: [field, select], confirmLabel });
+    if (!sure) return null;
+
+    const value = field.value.trim().toLowerCase();
+    if (value === '') return null;
+    return { value, choice: select.value };
+  };
+
+  async function addSiteRule() {
+    /* The dialog can open over Settings; closing the page first cleared its route, so saving a rule dropped the person
+       on the vault pane (or the list) instead of the pane the rule belongs to. */
+    const answer = await askForRule({
+      title: 'Record a site differently',
+      fieldLabel: 'Site',
+      placeholder: 'youtube.com',
+      options: [
+        ['hosts', 'One row per hostname'],
+        ['domains', 'One row for the whole site'],
+        ['segments', 'One row per section (a profile, a repository)'],
+        ['addresses', 'Every page']
+      ],
+      selectLabel: 'How to record this site',
+      confirmLabel: 'Save'
+    });
+    if (answer === null) return;
+
+    const rule = { site: answer.value, level: answer.choice };
+    /* A repository is the one section that needs two parts; every other slice keeps the first. The site is
+       compared by its labels rather than by a suffix, so a host that merely ends with the name is not it. */
+    if (answer.choice === 'segments') rule.depth = isRepositoryHost(answer.value) ? 2 : 1;
+    setCollectorPrefs({
+      sites: [...collector.sites.filter((entry) => entry.site !== answer.value), rule]
+    });
+    repaintSettings();
+  }
+
+  async function addExclusion() {
+    const answer = await askForRule({
+      title: 'Never collect this',
+      fieldLabel: 'Site, hostname or path',
+      placeholder: 'bank.example',
+      options: [
+        ['site', 'The site and every subdomain'],
+        ['host', 'Exactly this hostname'],
+        ['path', 'This hostname and this path']
+      ],
+      selectLabel: 'What to exclude',
+      confirmLabel: 'Exclude'
+    });
+    if (answer === null) return;
+
+    setCollectorPrefs({
+      exclude: [...collector.exclude, { scope: answer.choice, value: answer.value }]
+    });
+    repaintSettings();
+  }
+
+  /* A fact about the account, not an action: no press, and a dash where the vault has no such
+     moment. Both are read on this device's clock, so the hour is the hour the owner sees. The
+     value element is kept so it can be filled when the account answers later. */
+  const stampRows = [];
+  const stampRow = (title, read) => {
+    const value = el('span', { text: formatStamp(read()) });
+    stampRows.push({ read, value });
+    return el('div', { class: 'settings-item settings-stamp' }, [
+      el('strong', { text: title }),
+      value
+    ]);
+  };
+
+  /* A session lives only in memory, so a reload leaves the account's dates unknown until the next
+     sign-in. Opening Settings asks for them once, rather than showing a dash until something else
+     happens to sync. A failure leaves the dashes in place and says nothing. */
+  const fillStamps = async () => {
+    if (!syncEnabled() || (vaultCreatedAt && lastActivityAt)) return;
+    try {
+      if (!sync.signedIn) applyPlan(await signIn());
+      for (const row of stampRows) row.value.textContent = formatStamp(row.read());
+    } catch {
+      /* The dash stands for "not known on this device yet". */
+    }
+  };
+
+  /* The size row is not a stamp: a stamp names a moment, and this names an amount. It is read when the page opens, from
+     the sealed copy this device is holding right now. */
+  const sealedCopyState = () => {
+    const bytes = state.sealed?.ct?.length;
+    if (!Number.isInteger(bytes) || bytes <= 0) return { text: 'Not saved yet', warning: '', percent: null };
+    const size = `${bytes.toLocaleString('en-US')} characters`;
+    if (!Number.isInteger(capChars) || capChars <= 0) {
+      return { text: `${size} · on this device`, warning: '', percent: null };
+    }
+    const percent = Math.round((bytes / capChars) * 100);
+    const remaining = Math.max(0, capChars - bytes);
+    const warning =
+      percent >= 100
+        ? 'Cloud copy is full. New changes stay on this device until space is freed.'
+        : percent >= 90
+          ? `Only ${remaining.toLocaleString('en-US')} characters left before the cloud copy is full.`
+          : percent >= 80
+            ? `${percent}% of the cloud copy limit is used.`
+            : '';
+    return {
+      text: `${size} · ${percent}% of ${capChars.toLocaleString('en-US')}`,
+      warning,
+      percent
+    };
+  };
+  const sealedCopyStateNow = sealedCopyState();
+  const sealedCopyRow = el('div', { class: 'settings-item settings-stamp' }, [
+    el('strong', { text: 'Sealed copy' }),
+    el('span', { text: sealedCopyStateNow.text }),
+    sealedCopyStateNow.warning
+      ? el('span', { class: 'settings-warn', role: 'status', text: sealedCopyStateNow.warning })
+      : ''
+  ].filter(Boolean));
+
+  /* A local-only vault has no account record, so its two moments can never be read. The rows are
+     left out rather than promising a moment that will stay a dash forever. */
+  const accountStamps =
+    syncEnabled() || vaultCreatedAt || lastActivityAt
+      ? [
+          stampRow('Vault created', () => vaultCreatedAt),
+          stampRow('Last activity', () => lastActivityAt)
+        ]
+      : [];
+
+  const bodyNodes = [
+      el('p', {
+        class: 'modal-note',
+        text: 'Sync keeps a sealed copy on the server. Your local vault never expires.'
+      }),
+      heading('Account'),
+      el('div', { class: 'settings-list' }, [
+        ...accountStamps,
+        (() => {
+          const link = el('a', { class: 'settings-item settings-stamp guide-link', href: '/docs/start', target: '_blank', rel: 'noopener' }, [
+            el('strong', { text: 'Guide' }),
+            el('span', { text: 'How the vault, the collected list, the rules and sync work.' })
+          ]);
+          return link;
+        })(),
+        /* The size a person is actually charged for, on the page where the plan is named: the sealed copy this device
+           holds, against the cap the server measures it with. A vault that is not synced still has a size; it simply has
+           no cap to compare with. */
+        sealedCopyRow
+      ]),
+      heading('Appearance'),
+      el('div', { class: 'settings-list' }, [
+        el('label', { class: 'settings-item settings-control settings-choice' }, [
+          el('strong', { text: 'Text size' }),
+          el('span', { text: 'How large bookmark names and addresses read.' }),
+          sizeSelect
+        ]),
+        el('label', { class: 'settings-item settings-control settings-choice' }, [
+          el('strong', { text: 'Theme' }),
+          (() => {
+            /* Three dots borrowed from the applied palette: they repaint with the theme, so the sentence
+               shows which colours it is talking about without adding another control. */
+            const swatch = el('i', { class: 'theme-swatch', 'aria-hidden': 'true' }, [
+              el('i', { class: 'theme-swatch-dot' }),
+              el('i', { class: 'theme-swatch-dot' }),
+              el('i', { class: 'theme-swatch-dot' })
+            ]);
+            const hint = el('span', { class: 'settings-choice-hint' }, [swatch]);
+            hint.append('The palette this device uses. Saved on this device.');
+            return hint;
+          })(),
+          themeSelect
+        ])
+      ]),
+      heading('Export'),
+      el('div', { class: 'settings-list' }, [
+        /* Settings is a page now, not a sheet: closing it after a download threw the reader back to the list for no
+           reason, and the file was already on its way. Import still closes it, because the list underneath is the
+           thing that changed. */
+        item('Sealed backup', 'Encrypted. Restores with the same phrase.', async () => {
+          await exportSealedBackup();
+        }, { action: 'Download' }),
+        item('Plain JSON', 'Unencrypted. Portable, and readable by anyone who has the file.', () => {
+          exportPlainFile();
+        }, { action: 'Download' }),
+        item('Browser bookmarks', 'An HTML file any browser can import.', () => {
+          exportBrowserFile();
+        }, { action: 'Download' })
+      ]),
+      heading('Import'),
+      el('div', { class: 'settings-list' }, [
+        item('A JSON or HTML file', 'Your old sites.json, a plain export, or a browser file.', () => {
+          handleImport({ onFilePicked: () => modal.close() });
+        }, { action: 'Choose file' })
+      ]),
+      heading('Recorded here', 'activity'),
+      el('p', {
+        class: 'modal-note',
+        text: 'Count changes recorded on this device, newest first — the counts sync, these lines do not. A bookmark’s own sheet shows its lines.'
+      }),
+      activityList(state.document, {
+        limit: 20,
+        showBookmark: true,
+        label: 'Recent count activity'
+      }),
+      heading('Collection'),
+      el('div', { class: 'settings-list' }, collectorPresent ? [
+        (() => {
+          const strong = el('strong', {
+            text: collector.enabled ? 'Collection: on' : 'Collect links on this device'
+          });
+          const detail = el('span', {
+            text: collector.enabled
+              ? 'Counting addresses on this device. Add one to keep it in the vault.'
+              : 'Off by default. Nothing leaves this browser.'
+          });
+          const box = el('input', { type: 'checkbox' });
+          box.checked = collector.enabled;
+          const row = el('label', { class: 'settings-item settings-control', 'data-setting': 'collector-enabled' }, [
+            strong,
+            detail,
+            box
+          ]);
+
+          box.addEventListener('change', () => {
+            setCollectorPrefs({ enabled: box.checked });
+            strong.textContent = box.checked ? 'Collection: on' : 'Collect links on this device';
+            detail.textContent = box.checked
+              ? 'Counting addresses on this device. Add one to keep it in the vault.'
+              : 'Off by default. Nothing leaves this browser.';
+            savedTick(row);
+          });
+          return row;
+        })(),
+        collectorToggle('Group by domain', 'Show a site and its hostnames as a nested list instead of one ranking.', collector.grouped, (checked) =>
+          setCollectorPrefs({ grouped: checked })
+        ),
+        (() => {
+          const paused = pausedNow > Date.now();
+          /* One state, one option: "Not paused" and "Resume now" did the same thing, and both were always offered. */
+          const options = [
+            ...(paused ? [['-1', 'Resume now']] : [['0', 'Not paused']]),
+            ['15', 'Pause for 15 minutes'],
+            ['60', 'Pause for 1 hour'],
+            ['1440', 'Pause until tomorrow']
+          ];
+          const select = el('select', {}, options.map(([value, text]) => el('option', { value, text })));
+          select.value = paused ? '-1' : '0';
+          select.addEventListener('change', () => {
+            const minutes = Number(select.value);
+            if (minutes === 0) {
+              setPausedUntil(0);
+              announce('Collecting again.');
+            } else if (minutes === -1) {
+              setPausedUntil(0);
+              announce('Collecting again.');
+            } else {
+              setPausedUntil(Date.now() + minutes * 60_000);
+              announce(`Paused for ${minutes === 1440 ? 'a day' : `${minutes} minutes`}. Nothing new is counted until then.`);
+            }
+            repaintSettings();
+          });
+          return el('label', { class: 'settings-item settings-control settings-choice' }, [
+            el('strong', { text: paused ? 'Collection paused' : 'Pause collecting' }),
+            el('span', {
+              text: paused
+                ? `Until ${formatClock(pausedNow)}. The list stays; nothing new is added.`
+                : 'A quiet hour for new visits. What is already collected is untouched.'
+            }),
+            select
+          ]);
+        })(),
+        item(
+          'Incognito',
+          incognitoNote ?? 'Checking whether this browser allows the extension in Incognito…',
+          () => {
+            modal.close();
+            announce(
+              incognitoAllowed === true
+                ? 'Incognito is allowed for this extension.'
+                : 'Open brave://extensions (or chrome://extensions) and turn on “Allow in Incognito”.'
+            );
+          }
+        ),
+        collectorToggle(
+          'Include private windows',
+          incognitoAllowed === false
+            ? 'This browser does not allow the extension in private windows. Turn on “Allow in Incognito” at brave://extensions, then reload this page.'
+            : 'Off by default. Counts a private-window visit like any other.',
+          collector.includeIncognito,
+          (checked) => setCollectorPrefs({ includeIncognito: checked }),
+          { disabled: incognitoAllowed === false }
+        )
+      ] : [
+        /* Nothing is installed here, so nothing about collection is offered: one row says what this browser is
+           missing and where it comes from. */
+        collectorOutdated
+          ? item(
+              'The extension is out of date',
+              'This page speaks a newer version of the bridge than the extension in this browser. Update “Bookmarks — collected links” from the repository’s releases, then reload this page.',
+              () => {
+                modal.close();
+                announce('Update the extension from the repository’s releases, then reload this page.');
+              }
+            )
+          : item(
+              'No extension in this browser',
+              'Install “Bookmarks — collected links” from the repository’s releases, then reload this page. Until then this vault keeps only what you add by hand.',
+              () => {
+                modal.close();
+                announce('The extension is a separate install: download the release zip, unzip it, and load it unpacked.');
+              }
+            ),
+      ]),
+      ...(collectorPresent ? [
+        heading('History'),
+        el('div', { class: 'settings-list' }, [
+          item(
+            collector.historyImportedAt ? 'History: already brought in' : 'Bring in this profile’s browsing history',
+            collector.historyImportedAt
+              ? `Imported once, on ${collector.historyImportedAt.slice(0, 10)}. New visits keep counting from then on.`
+              : 'One time, and one time only: the extension asks for the history permission on its own page first. The addresses land in the collected list, not in the vault.',
+            () => {
+              modal.close();
+              void importProfileHistory();
+            }
+          )
+        ]),
+        heading('Recording rules'),
+        el('div', { class: 'settings-list' }, [
+          ...collector.sites.map((rule) => {
+            /* The pane is built once: a row that is removed has to leave the page with its rule, or the list says a
+               rule is there until Settings is closed and opened again. */
+            const row = el('div', { class: 'settings-item settings-rule' }, [
+              el('strong', { text: rule.site }),
+              el('span', {
+                text: rule.level === 'segments'
+                  ? `${RECORD_LABELS.segments} — ${rule.depth === 2 ? 'two parts' : 'one part'}`
+                  : RECORD_LABELS[rule.level] ?? rule.level
+              })
+            ]);
+            row.append(
+              collectorRemove(`Stop recording ${rule.site} differently`, () => {
+                setCollectorPrefs({ sites: collector.sites.filter((entry) => entry.site !== rule.site) });
+                row.remove();
+              })
+            );
+            return row;
+          }),
+          ...collector.exclude.map((rule) => {
+            const row = el('div', { class: 'settings-item settings-rule' }, [
+              el('strong', { text: rule.value }),
+              el('span', { text: `never collect — ${EXCLUDE_LABELS[rule.scope] ?? rule.scope}` })
+            ]);
+            row.append(
+              collectorRemove(`Stop excluding ${rule.value}`, () => {
+                setCollectorPrefs({ exclude: collector.exclude.filter((entry) => entry !== rule) });
+                row.remove();
+              })
+            );
+            return row;
+          }),
+          item('Add a site rule', 'Record one site at a level of its own — a video site as hostnames, everything else page by page.', addSiteRule),
+          item('Exclude a site or a page', 'Never collect a site, a hostname, or one path.', addExclusion)
+        ]),
+        heading('Limits'),
+        el('div', { class: 'settings-list' }, [
+          collectorChoice(
+            'Keep collected links for',
+            [
+              ['7', 'A week'],
+              ['30', 'A month'],
+              ['60', 'Two months'],
+              ['365', 'A year'],
+              ['0', 'Until I clear them']
+            ],
+            String(collector.retentionDays),
+            (value) => setCollectorPrefs({ retentionDays: Number(value) })
+          ),
+          collectorChoice(
+            'Keep at most',
+            [
+              ['500', '500 addresses'],
+              ['2000', '2,000 addresses'],
+              ['5000', '5,000 addresses'],
+              /* The default is 20,000 (the extension's own default); without this option the select opened blank on
+                 a fresh vault, as if the limit had never been set. */
+              ['20000', '20,000 addresses'],
+              ['0', 'No limit']
+            ],
+            String(collector.maxEntries),
+            (value) => setCollectorPrefs({ maxEntries: Number(value) })
+          ),
+          collectorChoice(
+            'New addresses a day',
+            [
+              ['0', 'No limit'],
+              ['50', '50 a day'],
+              ['100', '100 a day'],
+              ['250', '250 a day']
+            ],
+            String(collector.dailyCap),
+            (value) => setCollectorPrefs({ dailyCap: Number(value) })
+          ),
+          collectorChoice(
+            'Show rows seen at least',
+            [
+              ['1', 'Once'],
+              ['2', 'Twice'],
+              ['3', 'Three times']
+            ],
+            String(collector.minVisits),
+            (value) => setCollectorPrefs({ minVisits: Number(value) })
+          )
+        ]),
+        heading('Danger'),
+        el('div', { class: 'settings-list settings-danger' }, [
+          item(
+            'Clear collected links',
+            (() => {
+              const now = collectedRows().length;
+              return `Delete ${now === 0 ? 'every address' : `all ${now} address${now === 1 ? '' : 'es'}`} the extension counted on this device. Bookmarks are untouched, and this cannot be undone.`;
+            })(),
+            async () => {
+            const sure = await askModal({
+              title: 'Clear what was collected?',
+              body: [
+                el('p', {
+                  class: 'modal-note',
+                  text: 'Every address the extension counted on this device is deleted, along with the day’s counter. Your bookmarks are untouched, and collection keeps running with the settings above.'
+                })
+              ],
+              confirmLabel: 'Clear',
+              danger: true
+            });
+            if (!sure) return;
+
+              await collectorBridge.clear();
+              modal.close();
+              await loadCollected();
+              announce('Collected links cleared.');
+            }
+          )
+        ])
+      ] : []),
+      heading('Icons'),
+      el('div', { class: 'settings-list' }, [
+        item(
+          'Fetch missing icons',
+          `${missingIcons} without an icon. This sends each of those hostnames to this site's own icon route, which asks the site for its icon; the image is stored inside the sealed vault.`,
+          async () => {
+            modal.close();
+            await fetchMissingIcons({ explicit: true });
+          }
+        ),
+        item(
+          'Remove icons',
+          (() => {
+            const stored = count - missingIcons;
+            return `Delete ${stored === 0 ? 'every stored icon' : `all ${stored} stored icon${stored === 1 ? '' : 's'}`} and go back to lettered tiles.`;
+          })(),
+          async () => {
+          modal.close();
+          const sure = await askModal({
+            title: 'Remove every icon?',
+            body: [
+              el('p', {
+                class: 'modal-note',
+                text: 'The icons are deleted from this device and the lettered tiles come back. Bookmarks themselves are untouched.'
+              })
+            ],
+            confirmLabel: 'Remove icons',
+            danger: true
+          });
+          if (sure) await removeAllIcons();
+        })
+      ]),
+      heading('Copy', 'sync'),
+      el('div', { class: 'settings-list' }, [
+        item(
+          `Sync: ${syncEnabled() ? 'on' : 'off'}`,
+          syncEnabled()
+            ? 'This vault is copied to the server as a sealed blob it cannot read.'
+            : 'Keep this vault on this device only. If the server is invite-only, turning it on asks for a code here.',
+          async () => {
+            await toggleSyncEnabled();
+          }
+        ),
+        /* The field that answers an invite-only server, in the section whose switch asked it: a
+           question about creating the account has to be on the page, not behind a chip. */
+        ...(state.inviteNeeded ? [inviteRow()] : []),
+        item('Sync now', 'Reconcile with the server immediately.', async () => {
+          /* Nothing to reconcile, so nothing closes: the answer belongs where the row is, not on the list behind it. */
+          if (!syncEnabled()) {
+            announce('Sync is off, so there is nothing to reconcile.');
+            return;
+          }
+          modal.close();
+          await syncNow();
+          announce(syncLabel || 'Synced.');
+        }),
+        item('Connected places', placesDetail(), async () => {
+          if (!syncEnabled()) {
+            announce('Sync is off, so this vault is not signed in anywhere.');
+            return;
+          }
+          modal.close();
+          await openPlaces();
+        }),
+        (() => {
+          const accountName = serverAccountName();
+          return item(
+            'Account id',
+            accountName ?? 'not signed in',
+            async () => {
+              if (!accountName) return;
+              try {
+                await navigator.clipboard.writeText(accountName);
+                announce('Account id copied. It is the name the server knows this account by; it cannot log in.');
+              } catch {
+                announce(`Account id: ${accountName}`, { duration: 8000 });
+              }
+            },
+            { mono: Boolean(accountName), action: accountName ? 'Copy' : '' }
+          );
+        })(),
+        /* After a rotation the app keeps using the phrase's id while the server keeps its old
+           id. Show both so the person can match a row in the operator view, which names the
+           account by the server id. */
+        ...(typeof state.serverId === 'string' && state.serverId !== serverAccountName()
+          ? [item('Server account id', state.serverId, async () => {
+            try {
+              await navigator.clipboard.writeText(state.serverId);
+              announce('Server account id copied. It matches the Account id on an operator row.');
+            } catch {
+              announce(`Server account id: ${state.serverId}`, { duration: 8000 });
+            }
+          }, { mono: true, action: 'Copy' })]
+          : []),
+        item('Usage data', usageDetail(usageTier()), async () => {
+          await openUsageConsent();
+        }, { setting: 'usage' }),
+      ]),
+      heading('Danger', 'sync'),
+      el('div', { class: 'settings-list settings-danger' }, [
+        item(
+          'Delete cloud copy, keep this device',
+          'Erase the sealed copy, its history and every sign-in on the server, keep this local vault, and turn sync off.',
+          () => {
+            modal.close();
+            deleteAccountSheet({ keepLocal: true });
+          },
+          { danger: true }
+        ),
+        item(
+          'Delete account',
+          syncEnabled()
+            ? 'Erase the sealed copy, its history and every sign-in on the server, and clear this device. This cannot be undone.'
+            : 'This vault is not syncing; this clears this device and any copy the server still holds. This cannot be undone.',
+          () => {
+            modal.close();
+            deleteAccountSheet();
+          },
+          { danger: true }
+        )
+      ]),
+      heading('Build', 'device'),
+      el('div', { class: 'settings-list' }, [
+        /* The build this page is running, as text a person can select and send. It is the one field a report needs
+           that the page already knows; the Worker answers it, so a failed answer leaves it unstated rather than
+           guessing. */
+        item(
+          'App version',
+          runningVersion === '' ? 'Not known yet' : `Version ${runningVersion}`,
+          async () => {
+            if (runningVersion === '') {
+              announce('This page does not know its version yet. Try again in a moment.');
+              return;
+            }
+            try {
+              await navigator.clipboard.writeText(runningVersion);
+              announce('Version copied.');
+            } catch {
+              announce(`Version ${runningVersion}`, { duration: 8000 });
+            }
+          },
+          { setting: 'version' }
+        ),
+        item(
+          'Earlier copies',
+          'The last few saves this device kept. Open one to go back to it.',
+          async () => {
+            modal.close();
+            await openEarlierCopies();
+          }
+        ),
+        item('Lock the vault', 'Forget the key on this device until the phrase is entered again.', async () => {
+          modal.close();
+          await requestLock();
+        }),
+      ]),
+      heading('Danger', 'device'),
+      el('div', { class: 'settings-list settings-danger' }, [
+        item('Clear this device', 'Delete the sealed vault, its history and this device’s local settings from this browser. This cannot be undone.', async () => {
+          modal.close();
+          const sure = await askModal({
+            title: 'Clear this device?',
+            body: [
+              el('p', {
+                class: 'modal-note',
+                text: 'The sealed vault, its local history, the remembered key and the settings this page keeps on this device are deleted from this browser. The bookmark list is not recoverable without a backup or the phrase.'
+              })
+            ],
+            confirmLabel: 'Clear this device',
+            danger: true
+          });
+          if (!sure) return;
+          await clearDevice({ vault: store });
+          /* Another tab still holds the key and would write the vault back to this device. */
+          lockSignal.broadcast();
+          location.reload();
+        }, { danger: true })
+      ]),
+      el('p', {
+        class: 'modal-note',
+        'data-pane': 'vault',
+        text: 'The vault is sealed in this browser with AES-256-GCM. The server holds the sealed copy, an account record with dates, plan and size, and the list of signed-in devices.'
+      }),
+  ];
+
+  /* One section at a time. The sheet had grown into thirty rows in one column, and a map that shows every street at
+     once is a wall: the chips became doors, and each door opens onto the handful of controls that belong together. */
+  const BY_HEADING = {
+    Account: 'vault',
+    Appearance: 'vault',
+    Export: 'vault',
+    Import: 'vault',
+    Activity: 'activity',
+    Icons: 'vault',
+    'Collection': 'collected',
+    'History': 'collected',
+    'Recording rules': 'collected',
+    'Limits': 'collected',
+    'Danger': 'collected',
+    Server: 'sync',
+    'This device': 'device'
+  };
+  const PLAN = [
+    ['vault', 'Vault'],
+    ['activity', 'Activity'],
+    ['collected', 'Collected links'],
+    ['sync', 'Sync'],
+    ['device', 'This device']
+  ];
+
+  const groups = new Map(PLAN.map(([key, label]) => [key, { label, nodes: [] }]));
+
+  /* Export, import and the icon actions are used rarely and two of them cannot be undone. They move behind one
+     labelled disclosure, so the everyday sheet ends at the settings a person actually changes. */
+  const ADVANCED_HEADINGS = new Set(['Export', 'Import', 'Icons']);
+  const ADVANCED_LABEL = 'Advanced — export, import, icons';
+  const headerNodes = [];
+  let bucket = null;
+
+  for (const node of bodyNodes) {
+    if (node.dataset?.pane) bucket = node.dataset.pane;
+    if (node.classList?.contains('settings-heading')) bucket = node.dataset.pane || BY_HEADING[node.textContent] || bucket;
+    if (bucket === null) headerNodes.push(node);
+    else groups.get(bucket).nodes.push(node);
+  }
+
+  /* The advanced half of the vault group moves behind one disclosure. Its heading is the first of the three, and
+     everything after it belongs to it, so the tail of the list is what moves. */
+  {
+    const vault = groups.get('vault');
+    const at = vault.nodes.findIndex(
+      (node) => node.classList?.contains('settings-heading') && ADVANCED_HEADINGS.has(node.textContent.trim())
+    );
+    if (at > 0) {
+      const tail = vault.nodes.splice(at);
+      const details = el('details', { class: 'settings-more' });
+      details.append(el('summary', { text: ADVANCED_LABEL }), ...tail);
+      vault.nodes.push(details);
+    }
+  }
+
+  /* One pane at a time, and the navigation says which one. The chips were a map laid over a single long sheet: they
+     scrolled with it, wrapped on a phone, and marked where you clicked rather than where you are. A pane is a place —
+     it has a title, one status line, and its own address (`#/settings/sync`), and the browser's Back keeps meaning
+     "leave this page" because a pane replaces the fragment instead of stacking one. */
+  const modal = { dialog: settingsBody, close: closeSettings };
+  const nav = el('nav', { class: 'settings-nav', 'aria-label': 'Settings sections' });
+  const searchClear = el('button', {
+    class: 'settings-search-clear',
+    type: 'button',
+    text: '×',
+    'aria-label': 'Clear settings search',
+    hidden: true
+  });
+  const searchField = el('input', {
+    type: 'search',
+    class: 'settings-search',
+    placeholder: 'Search settings',
+    autocomplete: 'off',
+    spellcheck: false,
+    'aria-label': 'Search settings'
+  });
+  const searchWrap = el('div', { class: 'settings-search-wrap' }, [
+    el('span', { class: 'settings-search-icon', 'aria-hidden': 'true' }, [icon('search')]),
+    searchField,
+    searchClear
+  ]);
+  const results = el('div', { class: 'settings-results', role: 'list', hidden: true });
+  const paneHost = el('div', { class: 'settings-pane-host' });
+  const PANE_KEYS = PLAN.map(([key]) => key);
+  const FIRST_PANE = PANE_KEYS[0];
+  const narrow = () => window.matchMedia('(max-width: 45.99rem)').matches;
+
+  /* One line that says the state of the pane, so the reader does not have to open a row to find out whether sync is
+     on, how much of the cap is used, or whether the extension is answering. */
+  const statusFor = (key) => {
+    if (key === 'vault') {
+      const size = `version ${state.version}`;
+      return `${count} ${count === 1 ? 'bookmark' : 'bookmarks'} · ${size} · ${planLabel() || 'local vault'}`;
+    }
+    if (key === 'activity') return 'Recorded on this device — these lines do not sync';
+    if (key === 'collected') return collectorStatusText();
+    if (key === 'sync') return syncEnabled() ? syncLabel || 'A sealed copy is on the server' : 'This vault is on this device only';
+    return `Version ${runningVersion === '' ? 'unknown' : runningVersion}`;
+  };
+
+  let currentPane = FIRST_PANE;
+
+  function showPane(key, { focus = true } = {}) {
+    currentPane = PANE_KEYS.includes(key) ? key : FIRST_PANE;
+    const node = groups.get(currentPane).node;
+    paneHost.replaceChildren(node);
+    settingsBody.dataset.view = 'pane';
+    settingsBody.dataset.pane = currentPane;
+    settingsView.dataset.view = 'pane';
+    for (const button of nav.querySelectorAll('.settings-nav-item')) {
+      const current = button.dataset.pane === currentPane;
+      button.classList.toggle('is-current', current);
+      /* A class is a colour; `aria-current` is the same fact for a screen reader. */
+      if (current) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    }
+    /* Replaced, not pushed: Back still means "leave settings", and the address still names the pane for a reload or a
+       link sent to someone else. */
+    history.replaceState(null, '', `${location.pathname}${location.search}${routeForPane(currentPane)}`);
+    if (focus) node.querySelector('.settings-pane-title')?.focus({ preventScroll: true });
+  }
+
+  function showList() {
+    settingsBody.dataset.view = 'list';
+    settingsBody.dataset.pane = '';
+    settingsView.dataset.view = 'list';
+    history.replaceState(null, '', `${location.pathname}${location.search}${SETTINGS_ROUTE}`);
+    nav.querySelector('.settings-nav-item')?.focus();
+  }
+
+  closeSettingsPane = () => {
+    if (!narrow() || settingsBody.dataset.view !== 'pane') return false;
+    showList();
+    return true;
+  };
+
+  for (const [key, { label, nodes }] of groups) {
+    const back = el('button', { class: 'button button-quiet settings-pane-back', type: 'button', text: 'Settings' });
+    back.setAttribute('aria-label', 'Back to settings sections');
+    back.addEventListener('click', showList);
+
+    const node = el('section', {
+      class: 'settings-pane',
+      'data-pane': key,
+      'aria-label': label
+    }, [
+      el('div', { class: 'settings-pane-head' }, [
+        back,
+        /* The heading takes the focus when a pane opens: a screen reader hears where it is, and a 2 px ring around the
+           whole pane would read as a text field that got it. */
+        el('h2', { class: 'settings-pane-title', text: label, tabindex: '-1' }),
+        el('p', { class: 'settings-pane-status', text: statusFor(key) })
+      ]),
+      ...nodes
+    ]);
+    groups.get(key).node = node;
+
+    const button = el('button', { class: 'settings-nav-item', type: 'button', text: label });
+    button.dataset.pane = key;
+    button.addEventListener('click', () => showPane(key));
+    nav.append(button);
+  }
+
+  /* The lines before the first heading belong to the vault pane, not to the page: they explain what is below them. */
+  groups.get('vault').nodes.unshift(...headerNodes);
+
+  /* Every row is searchable by its name and by the sentence under it, and a result is a door: it opens the pane the row
+     lives in and marks the row, so a person who knows the words does not have to know the pane. */
+  const index = [];
+  for (const [key, group] of groups) {
+    for (const row of group.node.querySelectorAll('.settings-item')) {
+      const name = row.querySelector('strong')?.textContent?.trim() ?? row.textContent.trim();
+      const detail = row.querySelector('span')?.textContent?.trim() ?? '';
+      if (name !== '') index.push({ pane: key, name, detail, row });
+    }
+
+    /* A field is a label and a control, not a row with a name and a sentence: it goes into the index the same way, and
+       a result focuses the select it names rather than scrolling to a label nobody can type into. */
+    for (const field of group.node.querySelectorAll('.field')) {
+      const name = field.querySelector('.field-label')?.textContent?.trim();
+      if (name) index.push({ pane: key, name, detail: '', row: field, focus: field.querySelector('select, input') });
+    }
+  }
+
+  function clearSearch() {
+    searchField.value = '';
+    searchClear.hidden = true;
+    results.hidden = true;
+    results.replaceChildren();
+    if (settingsBody.dataset.pane) showPane(settingsBody.dataset.pane, { focus: false });
+    else showList();
+  }
+
+  function renderResults() {
+    const query = searchField.value.trim().toLowerCase();
+    if (query === '') {
+      clearSearch();
+      return;
+    }
+
+    searchClear.hidden = false;
+    const words = query.split(/\s+/);
+    const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    /* Mark the words that matched without treating a setting's name as markup. */
+    const marked = (text) => {
+      const pattern = new RegExp(`(${words.map(escape).join('|')})`, 'gi');
+      return String(text ?? '')
+        .split(pattern)
+        .map((part, at) => (at % 2 === 1 ? el('mark', { text: part }) : document.createTextNode(part)));
+    };
+    const found = index.filter((entry) => {
+      const haystack = `${entry.name} ${entry.detail}`.toLowerCase();
+      return words.every((word) => haystack.includes(word));
+    });
+
+    const summary = el('p', {
+      class: 'settings-results-count',
+      text:
+        found.length === 0
+          ? ''
+          : `${found.length} ${found.length === 1 ? 'setting matches' : 'settings match'} “${searchField.value.trim()}”`
+    });
+
+    const nothing = el('div', { class: 'settings-results-empty' }, [
+      el('span', { class: 'settings-results-empty-icon', 'aria-hidden': 'true' }, [icon('search')]),
+      el('strong', { text: `Nothing matches “${searchField.value.trim()}”` }),
+      el('span', { text: 'Try a shorter word, or clear the search to see every setting.' }),
+      el('button', {
+        class: 'button button-quiet settings-results-clear',
+        type: 'button',
+        text: 'Clear search',
+        onclick: () => {
+          clearSearch();
+          searchField.focus();
+        }
+      })
+    ]);
+
+    results.replaceChildren(
+      ...(found.length === 0
+        ? [nothing]
+        : [summary, ...found.slice(0, 12).map((entry) =>
+            el('button', { class: 'settings-result', type: 'button' }, [
+              el('strong', {}, marked(entry.name)),
+              entry.detail ? el('span', { class: 'settings-result-detail' }, marked(entry.detail)) : null,
+              el('span', { class: 'settings-result-pane', text: groups.get(entry.pane).label })
+            ])
+          )])
+    );
+
+    /* The buttons carry the index, not the row: clicking one opens the pane and marks the row it names. */
+    const buttons = [...results.querySelectorAll('.settings-result')];
+    for (const [at, button] of buttons.entries()) {
+      const entry = found[at];
+      button.addEventListener('click', () => {
+        searchField.value = '';
+        searchClear.hidden = true;
+        results.replaceChildren();
+        showPane(entry.pane, { focus: false });
+        /* A row inside a disclosure cannot be scrolled to while it is closed. */
+        entry.row.closest('details')?.setAttribute('open', '');
+        entry.row.scrollIntoView({ block: 'center' });
+        entry.row.classList.add('is-found');
+        entry.focus?.focus({ preventScroll: true });
+        setTimeout(() => entry.row.classList.remove('is-found'), 1800);
+      });
+    }
+
+    /* The results take the pane's place rather than sitting over it: they are the same kind of thing — a list of
+       doors — and two lists on one page would each argue they are the real one. */
+    results.hidden = false;
+    paneHost.replaceChildren(results);
+  }
+
+  searchClear.addEventListener('click', () => {
+    clearSearch();
+    searchField.focus();
+  });
+  searchField.addEventListener('input', renderResults);
+  searchField.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      /* Escape in a field with a query means "empty the search", not "leave Settings": without this the page's own
+         handler sees the same key and closes the whole sheet under the person who only wanted to retype a word. An
+         empty field is not a search, so there Escape keeps meaning "back to the bookmarks" and travels on. */
+      if (searchField.value !== '') {
+        event.stopPropagation();
+        clearSearch();
+        searchField.focus();
+      }
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      results.querySelector('.settings-result')?.click();
+      return;
+    }
+
+    /* The results are a list a keyboard can walk: the field keeps the query, the arrows move over the answers. */
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const buttons = [...results.querySelectorAll('.settings-result')];
+      if (buttons.length === 0) return;
+      event.preventDefault();
+      const at = buttons.indexOf(document.activeElement);
+      const next = buttons[event.key === 'ArrowDown' ? Math.min(at + 1, buttons.length - 1) : Math.max(at - 1, 0)];
+      (next ?? buttons[0]).focus();
+    }
+  });
+
+  settingsSearch = searchField;
+
+  /* The field sits over both columns: it is a question about the whole page, not a control of the map. */
+  settingsBody.replaceChildren(searchWrap, nav, paneHost);
+  settingsView.hidden = false;
+  appView.hidden = true;
+  settingsPageOpen = true;
+  /* The masthead is the list's title; settings has its own. Two visible h1s on one page is one too many. */
+  document.body.classList.add('settings-open');
+
+  const routePane = paneFromRoute();
+  if (routePane !== null) showPane(routePane, { focus: true });
+  else if (narrow()) {
+    settingsBody.dataset.view = 'list';
+    settingsBody.dataset.pane = '';
+    settingsView.dataset.view = 'list';
+    history.replaceState(null, '', `${location.pathname}${location.search}${SETTINGS_ROUTE}`);
+    nav.querySelector('.settings-nav-item')?.focus();
+  } else {
+    showPane(FIRST_PANE, { focus: true });
+  }
+
+  fillStamps();
+  return { dialog: settingsBody, close: closeSettings };
+}
+
+/**
+ * Settings is a page, not a layer over the list.
+ *
+ * It was a dialog over the bookmarks: the list stayed behind a scrim, Escape meant "cancel", and the controls were
+ * something to dismiss. As a view it has the width of the page, a Back that says where it goes, and the list is not
+ * behind it pretending to be reachable. The address carries `#/settings`, because the key lives in memory only — a
+ * real page load would land on the lock screen — while a fragment survives a reload and can be sent to a device
+ * that is already unlocked.
+ */
+let settingsPageOpen = false;
+/* The search field of the open settings page, so `/` can reach it from anywhere on the page. */
+let settingsSearch = null;
+/* The page's Back leaves a pane before it leaves settings on a phone; null while settings is closed. */
+let closeSettingsPane = null;
+
+function closeSettings() {
+  settingsPageOpen = false;
+  settingsSearch = null;
+  closeSettingsPane = null;
+  document.body.classList.remove('settings-open');
+  settingsView.hidden = true;
+  settingsBody.replaceChildren();
+  appView.hidden = false;
+  if (settingsRouteOpen()) {
+    history.replaceState(null, '', `${location.pathname}${location.search}`);
+  }
+}
+
+/** Whether settings is the view currently on the page. */
+function settingsOpen() {
+  return settingsPageOpen;
+}
+
+/**
+ * Draw the sheet again where it stands, for a change that alters which rows it holds. The sheet
+ * is built once and left alone, so a row that becomes needed is drawn by building the sheet
+ * again — at the same scroll position, which is where the person is reading.
+ */
+function repaintSettings() {
+  const scroll = window.scrollY;
+  openSettings();
+  window.scrollTo({ top: scroll });
+}
+
+/**
+ * Lock, with one question, because locking always costs the phrase.
+ *
+ * `lockVault` forgets the remembered key as well as the open one — that is what "lock" means here — so a remembered
+ * device is no cheaper to reopen afterwards than any other. A toolbar button a thumb can reach should not be the one
+ * irreversible control in the bar.
+ */
+async function requestLock() {
+  const sure = await askModal({
+    title: 'Lock the vault?',
+    body: [
+      el('p', {
+        class: 'modal-note',
+        text: 'This device does not keep the key, so opening this vault again will need its phrase. Nothing is deleted; the list stays exactly as it is.'
+      })
+    ],
+    confirmLabel: 'Lock',
+    danger: true
+  });
+  if (sure) await lockVault();
+}
+
+/**
+ * Drops the key, the open document and the session, here and in every other tab.
+ *
+ * The page's own state goes first, before the first await: a save that is already in flight
+ * checks `state.key`, and a tab that has been told to lock must not seal one more snapshot on its
+ * way out. `sync.logout()` and `store.forget()` then take the session and the remembered key off
+ * the device. Only the tab that started the lock broadcasts — a tab that hears the signal runs
+ * this with `broadcast: false`, so the message cannot travel back and forth.
+ */
+async function lockVault({ broadcast = true } = {}) {
+  /* A dialog left open over the lock screen keeps whatever was typed into it in front of whoever walks up: the
+     settings sheet, a half-typed bookmark, a phrase field. Locking closes it before the lock screen is drawn. */
+  activeModal?.close();
+  state.accountId = null;
+  state.serverId = null;
+  state.proofKey = null;
+  state.proofKeyText = null;
+  state.authKey = null;
+  /* A code is a secret like the phrase, so a lock drops it with everything else the page held. */
+  forgetInvite();
+  state.key = null;
+  state.version = 0;
+  state.remoteVersion = 0;
+  state.sealed = null;
+  state.document = null;
+  state.lastDeleted = null;
+  saveStamp = '';
+  syncLabel = '';
+  lastSyncedAt = 0;
+  placesCount = null;
+  vaultCreatedAt = null;
+  lastActivityAt = null;
+  list.replaceChildren();
+  clearStatus();
+  showLock('Locked. Enter your phrase to reopen the vault.', { hasVault: true });
+
+  if (broadcast) lockSignal.broadcast();
+
+  await sync.logout();
+  await store.forget();
+}
+
+/* --------------------------------------------------------------------- boot */
+
+/**
+ * The offline worker, and the one sentence it owes when a newer page takes over.
+ *
+ * `sw.js` installs with `skipWaiting()` and claims clients on activate, so a deploy reaches an open tab as soon as the
+ * worker is fetched — but the tab keeps the code it loaded. A fix (or a bug fix's absence) could therefore sit unseen
+ * for as long as the tab lives. The first visit is not an update: there was no controller before, so nothing is said.
+ */
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  const { protocol, hostname } = location;
+  if (protocol !== 'https:' && hostname !== 'localhost' && hostname !== '127.0.0.1') return;
+
+  const hadController = Boolean(navigator.serviceWorker.controller);
+
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return;
+    announce('A newer version of this page has taken over.', {
+      action: 'Reload',
+      /* Long enough to be read when the person comes back to the tab; the action is the only thing it asks for. */
+      duration: 60 * 60 * 1000,
+      onAction: () => location.reload()
+    });
+  });
+
+  /* The install downloads the whole shell. Doing that while the page is still fetching its first
+     modules competes with the screen the person is waiting for; let the first paint happen first. */
+  const start = () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+      /* Offline caching is an enhancement; the app works without it. */
+    });
+  };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(start, { timeout: 4000 });
+  else setTimeout(start, 1500);
+}
+
+/* Old phrases have thirteen words, new ones twenty; both open, so the field counts toward twenty. */
+function countPhraseWords(text) {
+  return text.trim() === '' ? 0 : text.trim().split(/\s+/).length;
+}
+
+function updatePhraseCount() {
+  const count = countPhraseWords(phraseInput.value);
+  const valid = count === 13 || count === 20;
+  phraseCount.textContent = count === 0 ? '' : valid ? `${count} words` : `${count} / 20 words`;
+  phraseCount.classList.toggle('is-short', count > 0 && count < 13);
+  phraseCount.classList.toggle('is-over', count > 20);
+}
+
+function bindEvents() {
+  lockForm.addEventListener('submit', handleUnlock);
+  phraseInput.addEventListener('input', updatePhraseCount);
+  /* The phrase is one line of words, so Enter opens the vault instead of adding an empty line under the words just
+     typed. Shift+Enter still breaks the line, for a phrase pasted in two rows. */
+  phraseInput.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.shiftKey) return;
+    event.preventDefault();
+    lockForm.requestSubmit();
+  });
+  newVaultButton.addEventListener('click', openCreateModal);
+  restoreButton.addEventListener('click', handleRestore);
+  restorePendingOther.addEventListener('click', () => {
+    forgetPendingRestore();
+    void handleRestore();
+  });
+  restorePendingCancel.addEventListener('click', () => {
+    forgetPendingRestore();
+  });
+  restorePendingGo.addEventListener('click', () => {
+    void handleRestore();
+  });
+
+  /* "I have 13 words" is the same form, shown when it is asked for: the welcome is a door, not a replacement. */
+  welcomeOpen.addEventListener('click', () => {
+    lockWelcome.hidden = true;
+    lockNote.hidden = false;
+    lockForm.hidden = false;
+    phraseInput.focus();
+  });
+  welcomeCreate.addEventListener('click', openCreateModal);
+  welcomeRestore.addEventListener('click', handleRestore);
+
+  /* The toolbar has carried a lock button with no handler bound to it: drawn, named, and inert. */
+  lockButton.addEventListener('click', () => void requestLock());
+  syncRefusalDismiss.addEventListener('click', () => {
+    syncRefusalDismissed = true;
+    syncRefusal.hidden = true;
+  });
+
+  addForm.addEventListener('submit', handleAdd);
+  /* Open, it means "type here" while there are words to keep — pressing it used to close the form being typed in and
+     lose them. An empty form has nothing to lose, so the button that says "Close" closes that one instead of pretending
+     to be a second Add. */
+  addToggle.addEventListener('click', () => {
+    if (addForm.hidden) {
+      setAddForm(true);
+    } else if (addUrl.value.trim() === '' && addName.value.trim() === '') {
+      setAddForm(false);
+    } else {
+      addUrl.focus();
+    }
+  });
+  addCancel.addEventListener('click', () => setAddForm(false));
+
+  /* Suggest the site's own name once the address is settled, and stand out of the way the moment
+     a name is typed. */
+  addUrl.addEventListener('blur', suggestName);
+  addUrl.addEventListener('input', () => {
+    addUrl.removeAttribute('aria-invalid');
+    addUrl.classList.remove('invalid');
+  });
+  addName.addEventListener('input', () => {
+    nameTouched = true;
+    delete addName.dataset.suggesting;
+  });
+  list.addEventListener('click', handleListClick);
+  /* A right-click is an open too. It never reaches the `click` listener above. */
+  list.addEventListener('contextmenu', handleSecondaryClick);
+  list.addEventListener('auxclick', handleSecondaryClick);
+  /* A new press ends the last gesture, so two right-clicks count as two opens. */
+  list.addEventListener('pointerdown', () => {
+    countedSecondaryLink = null;
+  });
+
+  searchInput.addEventListener('input', () => {
+    cancelSearchClear();
+    render();
+  });
+
+  sortInput.addEventListener('change', () => {
+    setPrefs({ sort: sortInput.value });
+    render();
+    saveNow();
+  });
+
+  /* The toolbar's sync button is a control, not a lamp: the same press as the Settings row, so the state can be
+     changed without opening anything. */
+  syncIndicator.addEventListener('click', () => {
+    void toggleSyncEnabled();
+  });
+
+  iconSuggestion?.addEventListener('click', () => {
+    void fetchMissingIcons({ explicit: true });
+  });
+
+  settingsButton.addEventListener('click', () => {
+    openSettings();
+    window.scrollTo({ top: 0 });
+  });
+
+  settingsBack.addEventListener('click', () => {
+    if (closeSettingsPane?.()) return;
+    closeSettings();
+    searchInput.focus();
+  });
+
+  /* An address typed by hand, or a fragment cleared in the bar: the view follows it rather than holding a page the
+     address no longer names. */
+  window.addEventListener('hashchange', () => {
+    if (!settingsRouteOpen() && settingsPageOpen) closeSettings();
+  });
+
+  viewToggle.addEventListener('click', switchView);
+
+  document.addEventListener('keydown', (event) => {
+    /* The list's shortcuts are the list's: while settings is the view, `/` and `n` would act on a page nobody can
+       see, and Escape means "back to the bookmarks", the same thing the Back button says. */
+    if (settingsPageOpen && !activeModal) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (closeSettingsPane?.()) return;
+        closeSettings();
+        searchInput.focus();
+        return;
+      }
+      const target = event.target;
+      const typing =
+        target instanceof HTMLElement &&
+        (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+      if (event.key === '/' && !typing) {
+        event.preventDefault();
+        settingsSearch?.focus();
+      }
+      return;
+    }
+    if (activeModal) return;
+
+    const target = event.target;
+    const typing =
+      target instanceof HTMLElement &&
+      (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+
+    if (event.key === '/' && !typing) {
+      event.preventDefault();
+      searchInput.focus();
+      return;
+    }
+
+    if (event.key === 'n' && !typing && state.key) {
+      event.preventDefault();
+      setAddForm(true);
+      return;
+    }
+
+    if (event.key === 'Escape' && !addForm.hidden) {
+      event.preventDefault();
+      setAddForm(false);
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      saveNow();
+      return;
+    }
+    if (!state.key) return;
+    if (syncEnabled()) syncNow();
+  });
+
+  window.addEventListener('focus', () => {
+    if (state.key && syncEnabled()) syncNow();
+  });
+
+  window.addEventListener('pageshow', () => {
+    if (state.key && syncEnabled()) syncNow();
+  });
+
+  /* Another tab locked. Drop this tab's key too, without telling anyone else.
+     It may also have cleared the device, which is not a lock: with no stored copy the unlock form would ask for
+     thirteen words that open nothing. A tab that held a vault and finds none under it starts again on a device that
+     holds nothing. */
+  lockSignal.watch(() => {
+    void (async () => {
+      if (state.key) {
+        let sealed = null;
+        try {
+          sealed = (await store.load(state.accountId))?.sealed ?? null;
+        } catch {
+          sealed = null;
+        }
+        if (!sealed) {
+          location.reload();
+          return;
+        }
+      }
+      await lockVault({ broadcast: false });
+    })();
+  });
+
+  window.addEventListener('online', () => {
+    if (syncEnabled()) syncNow();
+  });
+
+  /* A phrase pasted with line breaks would otherwise fail as a 1-word phrase. */
+  phraseInput.addEventListener('paste', () => {
+    setTimeout(() => {
+      phraseInput.value = phraseInput.value.replace(/\s+/g, ' ').trim();
+    }, 0);
+  });
+}
+
+function boot() {
+  bindEvents();
+  applyAppearance();
+  registerServiceWorker();
+  takeCollectorSetupLink();
+  /* The pictures live on this device, so they are read before a vault that may open without a phrase; `tryRemembered`
+     waits for them, because a remembered device that unlocked first would draw letters until the next render. */
+  void iconsReady;
+  tryRemembered();
+}
+
+boot();

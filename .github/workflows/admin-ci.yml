@@ -1,0 +1,42 @@
+name: admin-ci
+
+# The operator view has its own gate: the node tests and a bundle proof, run only when `admin/`
+# changes. The public app's gate is ci.yml and stays untouched by this one.
+
+on:
+  pull_request:
+    paths: ["admin/**", ".github/workflows/admin-ci.yml"]
+  push:
+    branches: [main]
+    paths: ["admin/**", ".github/workflows/admin-ci.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: admin-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: admin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: ".nvmrc"
+          cache: npm
+          cache-dependency-path: admin/package-lock.json
+
+      - name: install
+        run: npm ci --no-audit --no-fund
+
+      - name: test
+        run: npm test
+
+      - name: bundle check
+        run: npx wrangler deploy --dry-run --outdir "$RUNNER_TEMP/dry-run"

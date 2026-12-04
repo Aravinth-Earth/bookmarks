@@ -1,0 +1,37 @@
+# Dependency updates, opened as pull requests and gated by the same CI as any other change.
+#
+# Every action in a workflow names a commit, not a tag, so a retagged or taken-over action cannot
+# run inside the job whose result is trusted. A pin written by hand is a pin that goes stale, so
+# this file is what moves it: Dependabot rewrites the commit and the `# vX.Y.Z` comment together,
+# and the bump arrives as a diff a person can read instead of as a silent change of behaviour.
+#
+# The npm entry covers the two dev dependencies the build actually runs — the test runner's
+# companions and wrangler — and the lockfile they resolve into.
+
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # One pull request per week rather than one per action: the pins are read together, and the
+    # CI run that follows proves the whole set at once.
+    groups:
+      actions:
+        patterns:
+          - '*'
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    # Minor and patch bumps land as one reviewed change; a major bump stays on its own, because
+    # that is the one that needs a decision rather than a merge.
+    groups:
+      minor-and-patch:
+        patterns:
+          - '*'
+        update-types:
+          - minor
+          - patch

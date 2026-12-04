@@ -1,0 +1,15 @@
+node_modules/
+.wrangler/
+.dev.vars
+*.log
+test-results/
+playwright-report/
+dist/
+admin/node_modules/
+admin/.wrangler/
+
+admin/.cloudflare/
+
+# Local-only material: the operator kit, store listing and assets, QA notes, and
+# anything else that is written for this deployment rather than for a reader.
+local/

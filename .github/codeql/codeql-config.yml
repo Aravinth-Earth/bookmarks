@@ -1,0 +1,10 @@
+# Where the scan looks.
+#
+# The test suites are excluded. They hold HTML fixtures — strings full of tags — and a scanner that
+# reads them as if they shipped reports sanitizer warnings for code whose whole job is to answer
+# "is this button labelled". Nothing under a test path is deployed. Everything else, including the
+# Worker, the Durable Objects and the shipped assets, is scanned exactly as before.
+paths-ignore:
+  - "**/tests/**"
+  - "**/*.test.mjs"
+  - "**/*.spec.mjs"

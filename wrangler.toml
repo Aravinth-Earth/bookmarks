@@ -1,0 +1,186 @@
+# Bookmarks — a sealed vault served on its own origin, at the root.
+#
+# The page and the API are both served by this Worker on bookmarks.332321.xyz, so the security
+# headers cannot be bypassed by fetching a static file directly. There is no `/w/` prefix: this
+# host serves nothing else, so the app owns `/` and the API owns `/api`.
+name = "bookmarks"
+main = "src/index.js"
+compatibility_date = "2026-10-30"
+
+# The two routes are the whole of the public surface. A Worker is also answered at
+# `<name>.<subdomain>.workers.dev`, and a version uploaded for a branch at
+# `<version>-<name>.<subdomain>.workers.dev`; either host serves this app on a second origin, where
+# the same phrase opens a second, empty vault. Both are stated here rather than left to a default,
+# so a change of default cannot publish a host this design never named.
+workers_dev = false
+preview_urls = false
+
+[vars]
+# Creation needs a code, so the cap is spent on people who were invited rather than on whoever
+# finds the link. A code opens exactly one account and is spent by it.
+# `MAX_ACCOUNTS` is not here on purpose. How many seats a deployment sells is a business fact, not
+# source: it is set on the deployment as a secret (`wrangler secret put MAX_ACCOUNTS`) so the
+# repository never states a number. The Registry reads `env.MAX_ACCOUNTS` exactly as it read the
+# var, and answers 429 {error:"full"} at the cap.
+
+# Workers Builds runs `npx wrangler deploy`, not `npm run deploy`, so the repository's own gates
+# have to live on wrangler's path: this command runs before anything is uploaded, and a non-zero
+# exit stops the deploy. CI takes the same path (`wrangler deploy --dry-run`), so a merge cannot
+# reach the host with a guard or test failing behind a green pull request.
+[build]
+command = "npm run check && npm test"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+html_handling = "auto-trailing-slash"
+# A missing page is answered by the Worker's own 404, which links back to `/`.
+not_found_handling = "none"
+# Assets would otherwise be served before the Worker, and the page would lose the CSP/HSTS
+# headers the rest of the site sets.
+run_worker_first = true
+
+# One Durable Object per account: the nonce, the session, the sealed vault and its last three
+# versions. SQLite-backed, matching the other app on this zone.
+[[durable_objects.bindings]]
+name = "VAULTS"
+class_name = "Vault"
+
+# One instance that caps how many accounts may exist, so open creation cannot fill the account
+# with free storage. The same job it does for splitter's rooms.
+[[durable_objects.bindings]]
+name = "REGISTRY"
+class_name = "Registry"
+
+# One instance for the optional usage aggregates. It holds hashed installation ids and daily
+# counters; it never holds a phrase, an account id, a URL or a bookmark.
+[[durable_objects.bindings]]
+name = "USAGE"
+class_name = "Usage"
+
+# Per-source request limits. Each binding counts calls per key inside the Cloudflare location
+# that serves the request; the Worker passes a digest of the caller's address, never the address.
+# The thresholds are the ones `LIMITS` in src/index.js holds, and scripts/check.mjs refuses a
+# deploy where the two disagree. A request over its class's ceiling is answered 429
+# {"error":"rate_limited"} before it reaches storage or an outbound fetch.
+#
+# Sign-in: /account, /challenge, /login — 20 per minute per source. Two requests make one creation,
+# so ten a minute was five tries and one typo spent a third of the budget.
+[[ratelimits]]
+name = "SIGNIN_LIMIT"
+namespace_id = "3101"
+
+  [ratelimits.simple]
+  limit = 20
+  period = 60
+
+# Icon and title: /icon, /title — 30 per ten seconds per source.
+[[ratelimits]]
+name = "FETCH_LIMIT"
+namespace_id = "3102"
+
+  [ratelimits.simple]
+  limit = 30
+  period = 10
+
+# Vault: /vault, /sessions, /logout — 60 per minute per source.
+[[ratelimits]]
+name = "VAULT_LIMIT"
+namespace_id = "3103"
+
+  [ratelimits.simple]
+  limit = 60
+  period = 60
+
+# Every outbound fetch together — 300 per ten seconds per location, ten times one source's
+# ceiling. One key for the whole service, so a pool of addresses, or one address changing inside
+# its own /64, cannot spend the proxy without approaching a number that is still usable.
+# Optional usage event: one per installation per day, with a generous burst for a page that
+# retries after a transient failure.
+[[ratelimits]]
+name = "USAGE_LIMIT"
+namespace_id = "3105"
+
+  [ratelimits.simple]
+  limit = 60
+  period = 60
+
+[[ratelimits]]
+name = "FETCH_ALL_LIMIT"
+namespace_id = "3104"
+
+  [ratelimits.simple]
+  limit = 300
+  period = 10
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Vault"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Registry"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["Usage"]
+
+# The app's own origin, and the only two routes it has. IndexedDB belongs to a host, not a path,
+# so serving the app on this host keeps its remembered key out of reach of every other page on
+# www. A wildcard route does not match the slash-less path, so the bare host needs its own entry.
+[[routes]]
+pattern = "bookmarks.332321.xyz/*"
+zone_name = "332321.xyz"
+
+[[routes]]
+pattern = "bookmarks.332321.xyz"
+zone_name = "332321.xyz"
+
+# Workers Builds runs `npx wrangler preview` for every branch push, and that command refuses to
+# run without this block -- an empty one is enough. The version it uploads takes no host of its own:
+# `preview_urls = false` above is what keeps a branch build from being answered at a URL beside the
+# app's origin.
+[previews]
+
+# A Preview gets its own object namespace, so a branch can exercise sync without touching the
+# data production holds.
+[[previews.durable_objects.bindings]]
+name = "VAULTS"
+class_name = "Vault"
+
+[[previews.durable_objects.bindings]]
+name = "REGISTRY"
+class_name = "Registry"
+
+[[previews.durable_objects.bindings]]
+name = "USAGE"
+class_name = "Usage"
+
+# Event lines are the only thing this Worker intends to log, and `src/events.js` digests the
+# account id before it writes one. Invocation logging is the other half of the same record: it
+# writes one line per request with the request's own path, and every account route carries
+# `/a/<accountId>/`, so leaving it on publishes the id that routes requests to an account and
+# undoes the digesting done for the event lines. Redaction cannot help here, because the value
+# is a path segment rather than a query parameter. Refused requests still leave their event
+# line; served requests leave nothing, which is the volume this app wants anyway.
+[observability]
+enabled = true
+
+[observability.logs]
+invocation_logs = false
+
+# Traces are off. A trace records the request it belongs to, and every account route carries
+# `/a/<accountId>/` in its path — the same value the event lines digest before writing. Leaving
+# traces on would publish it again in a second place, which is the reason invocation logging is
+# off above. `persist` is stated as well as `enabled`: an `enabled = false` written alone was read
+# as "not configured" by a deploy, and the platform default (traces on and persisted) applied.
+[observability.traces]
+enabled = false
+persist = false
+
+# Issues groups a 5xx answer or an uncaught exception and can notify on its first occurrence. It
+# reads those outcomes, not the request path, so enabling it does not put an account id in a log:
+# the event lines stay the only custom records this Worker writes. The operator Worker keeps
+# Issues off for the same reason its logs stay off.
+[observability.issues]
+enabled = true

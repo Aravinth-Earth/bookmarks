@@ -1,0 +1,71 @@
+# Bookmarks operator view — a private Worker on its own hostname.
+#
+# Access is a GitHub sign-in gate inside the Worker. `[vars]` holds the one login that may
+# enter; three secrets must exist before the Worker answers anything at all:
+#
+#   GITHUB_CLIENT_ID
+#   GITHUB_CLIENT_SECRET
+#   SESSION_SECRET
+#
+# One more secret, `VAULT_ADMIN_SECRET`, is optional and enables the account actions. It must
+# equal `ADMIN_SECRET` on the `bookmarks` Worker. Without it the page still reads and shows a
+# banner, and every action form is disabled.
+#
+# While the three sign-in secrets are missing or empty, every route answers 503 and no Durable
+# Object is read. Set them with `cf workers secrets update` before the first real deploy; no
+# value belongs in this file.
+name = "bookmarks-admin"
+main = "src/index.js"
+compatibility_date = "2026-10-30"
+
+[vars]
+# `ADMIN_LOGIN` is not here on purpose. Which account may sign in is a deployment fact, not source: it is a
+# secret (`wrangler secret put ADMIN_LOGIN`) so the repository never names the operator. The preview block
+# below still refuses everything: a preview has no ADMIN_LOGIN, so every sign-in is refused there.
+
+# Cross-script bindings: the classes and the storage live in the public `bookmarks` Worker.
+# `script_name` is what makes that possible without copying any data here. The objects are
+# reached directly, so the public API's 404 on `/a/<id>/admin-*` does not apply to them.
+[[durable_objects.bindings]]
+name = "VAULTS"
+class_name = "Vault"
+script_name = "bookmarks"
+
+[[durable_objects.bindings]]
+name = "REGISTRY"
+class_name = "Registry"
+script_name = "bookmarks"
+
+[[durable_objects.bindings]]
+name = "USAGE"
+class_name = "Usage"
+script_name = "bookmarks"
+
+# Workers Builds runs `wrangler preview` for a branch, which needs this block. A preview gets
+# its own hostname and no secrets: the gate refuses every route there (503) whatever arrives,
+# and the sign-in name is a value no account can match, so a preview can show nothing.
+[previews.vars]
+ALLOWED_LOGIN = "preview-disabled"
+
+[[routes]]
+pattern = "admin.332321.xyz/*"
+zone_name = "332321.xyz"
+
+# Request logging stays off. The sign-in callback URL carries a live authorization code and the
+# state value as query parameters, so an invocation log would keep both after the exchange and
+# contradict the rule that the code is never logged or stored. `wrangler tail` is still there
+# for a deliberate debugging session.
+#
+# `enabled = false` alone is not enough: a deploy with it was read as "not configured", and the
+# platform's default (logs and traces on) applied. The three switches are stated explicitly instead.
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = false
+invocation_logs = false
+persist = false
+
+[observability.traces]
+enabled = false
+persist = false

@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <meta name="color-scheme" content="dark light">
+    <meta name="theme-color" content="#0a0c10">
+    <title>Bookmarks</title>
+    <meta name="description" content="An end-to-end encrypted bookmark vault that keeps working offline. The vault is sealed in this browser and the server cannot read it.">
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
+    <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <script src="/theme.js"></script>
+    <link rel="stylesheet" href="/css/tokens.css">
+    <link rel="stylesheet" href="/css/themes.css">
+    <link rel="modulepreload" href="/app.js">
+    <link rel="stylesheet" href="/bookmarks.css">
+</head>
+<body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <main id="main" class="shell">
+        <header class="masthead">
+            <div class="masthead-copy">
+                <h1>Bookmarks</h1>
+                <p class="lede">One vault, sealed in this browser. The server holds a sealed copy and an account record, never a bookmark.</p>
+            </div>
+            <nav class="site-links" aria-label="About this app">
+                <a href="/about" target="_blank" rel="noopener noreferrer">About</a>
+                <a href="/docs" target="_blank" rel="noopener noreferrer">Docs</a>
+            </nav>
+        </header>
+
+        <section id="lock-view" class="lock">
+            <span class="lock-mark" aria-hidden="true">
+                <svg viewBox="0 0 48 48" focusable="false">
+                    <rect class="lock-mark-frame" x="7" y="7" width="34" height="34" rx="10"/>
+                    <path class="lock-mark-shackle" d="M18 23v-3.5a6 6 0 0 1 12 0V23"/>
+                    <rect class="lock-mark-body" x="15" y="23" width="18" height="14" rx="4"/>
+                    <circle class="lock-mark-dot" cx="24" cy="29" r="1.6"/>
+                    <path class="lock-mark-slot" d="M24 30.4v3.2"/>
+                </svg>
+            </span>
+
+            <div id="lock-welcome" class="lock-welcome" hidden>
+                <h2 class="lock-welcome-title">A sealed place for the pages you keep</h2>
+                <ul class="lock-promises">
+                    <li>Sealed in this browser</li>
+                    <li>The phrase is the only key</li>
+                    <li>Works offline</li>
+                </ul>
+                <p class="field-hint">
+                    This browser holds no vault yet. Create one — it stays on this device, sealed with a phrase only you
+                    have — or open a vault that already exists with its phrase.
+                </p>
+                <div class="lock-actions">
+                    <button id="welcome-create" class="button button-primary" type="button">Create a vault</button>
+                    <button id="welcome-open" class="button button-quiet" type="button">I have a phrase</button>
+                    <button id="welcome-restore" class="button button-quiet" type="button">Restore a backup</button>
+                </div>
+                <p class="field-hint lock-guide"><a href="/docs/start">Read the guide</a> — what the vault keeps, and what it does not.</p>
+            </div>
+
+            <p class="lock-note" id="lock-note">
+                <span class="lock-note-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" focusable="false">
+                        <path d="M12 3.8 2.9 20.2h18.2L12 3.8Z"/>
+                        <path d="M12 9.5v4.3M12 17.2v.1"/>
+                    </svg>
+                </span>
+                <span>There is no recovery. The phrase is the only key: lose it and the vault cannot be
+                opened by anyone, including whoever runs this server.</span>
+            </p>
+
+            <form id="lock-form" class="lock-form" novalidate>
+                <div id="restore-pending" class="restore-pending" hidden>
+                    <span class="restore-pending-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" focusable="false">
+                            <path d="M4 7h16M5.5 7l1 13h11l1-13M9 7V4h6v3M10 12h4"/>
+                        </svg>
+                    </span>
+                    <div class="restore-pending-copy">
+                        <strong>Restore this backup</strong>
+                        <span><span id="restore-pending-name" class="restore-pending-file"></span> Enter the phrase that sealed it, then press Restore this backup.</span>
+                    </div>
+                    <div class="restore-pending-actions">
+                        <button id="restore-pending-cancel" class="button button-quiet restore-pending-cancel" type="button">Cancel</button>
+                        <button id="restore-pending-other" class="button button-quiet restore-pending-other" type="button">Choose another</button>
+                        <button id="restore-pending-go" class="button button-primary restore-pending-go" type="button">Restore this backup</button>
+                    </div>
+                </div>
+                <div class="field">
+                    <label class="field-label" for="phrase">Your phrase</label>
+                    <textarea
+                        id="phrase"
+                        class="phrase-input"
+                        rows="3"
+                        autocomplete="off"
+                        autocapitalize="none"
+                        autocorrect="off"
+                        spellcheck="false"
+                        aria-describedby="phrase-hint"
+                        required></textarea>
+                </div>
+                <p id="phrase-hint" class="field-hint">
+                    Words separated by spaces. The phrase is never sent anywhere.
+                    <span id="phrase-count" class="word-count" aria-live="polite"></span>
+                </p>
+
+                <label class="remember">
+                    <input id="remember" type="checkbox" aria-describedby="remember-hint">
+                    <span>Stay unlocked on this device</span>
+                </label>
+                <details class="remember-more" id="remember-more">
+                    <summary>What “stay unlocked” stores</summary>
+                    <p id="remember-hint" class="field-hint remember-hint">
+                        This vault's key and a sign-in secret, in this browser, for a month. The month is counted
+                        from when the device was remembered, and a record dated later than this device's clock is
+                        treated as expired. The key cannot be read out by a script, but a copied browser profile can
+                        use it. Unticked, the phrase is asked for on every open.
+                    </p>
+                </details>
+
+                <p id="lock-device-note" class="field-hint" hidden></p>
+
+                <p id="lock-error" class="form-error" role="alert" hidden></p>
+
+                <div class="lock-actions">
+                    <button id="unlock-button" class="button button-primary" type="submit">Unlock</button>
+                    <button id="new-vault-button" class="button button-quiet" type="button">New vault</button>
+                    <button id="restore-button" class="button button-quiet" type="button">Restore a backup</button>
+                </div>
+            </form>
+
+
+        </section>
+
+        <section id="app-view" class="app" hidden aria-label="Bookmark vault">
+            <div class="toolbar" role="toolbar" aria-label="Bookmarks">
+                <label class="search">
+                    <span class="visually-hidden">Search bookmarks</span>
+                    <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M10.5 4a6.5 6.5 0 0 1 5.1 10.5l4.2 4.2-1.4 1.4-4.2-4.2A6.5 6.5 0 1 1 10.5 4Zm0 2a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9Z"/>
+                    </svg>
+                    <input
+                        id="search"
+                        type="search"
+                        placeholder="Search"
+                        autocomplete="off"
+                        spellcheck="false">
+                    <kbd class="search-key" aria-hidden="true">/</kbd>
+                </label>
+
+                <label class="sort">
+                    <span class="visually-hidden">Sort bookmarks</span>
+                    <select id="sort">
+                        <option value="clicks">Most used</option>
+                        <option value="lastClicked">Recently used</option>
+                        <option value="recent">Recently added</option>
+                        <option value="name">Name</option>
+                    </select>
+                </label>
+
+                <button id="add-toggle" class="button add-toggle" type="button" aria-expanded="false" aria-controls="add-form" aria-label="Add a bookmark">
+                    <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                    <span class="button-label">Add</span>
+                </button>
+
+                <button id="view-toggle" class="button button-quiet view-toggle" type="button" aria-label="Switch to list view" title="Switch between the pills and list views">
+                    <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                </button>
+
+                <button id="sync-indicator" class="button button-quiet sync-indicator" type="button" data-state="off" aria-label="Sync is off" title="Sync is off">
+                    <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 18h9a4 4 0 0 0 .6-8A6 6 0 0 0 5.2 10 4 4 0 0 0 7 18Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+                </button>
+
+                <button id="lock-button" class="button button-quiet" type="button" aria-label="Lock the vault" title="Lock the vault">
+                    <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="11" width="14" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+                    <span class="button-label">Lock</span>
+                </button>
+
+                <button id="settings-button" class="button button-quiet" type="button" aria-label="Settings">
+                    <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 8h9M19 8h1M4 16h3M13 16h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="15" cy="8" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="16" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+                    <span class="button-label">Settings</span>
+                </button>
+
+            </div>
+
+            <section id="sync-refusal" class="sync-refusal" role="alert" aria-labelledby="sync-refusal-title" hidden>
+                <span class="sync-refusal-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" focusable="false">
+                        <path d="M12 3.6 2.9 20.4h18.2L12 3.6Z"/>
+                        <path d="M12 9.5v4.4M12 17.4v.1"/>
+                    </svg>
+                </span>
+                <div class="sync-refusal-copy">
+                    <p id="sync-refusal-title" class="sync-refusal-title">No room for a new account</p>
+                    <p class="sync-refusal-text">
+                        This server has a fixed number of vault spaces and all of them are in use, so it cannot create a new account.
+                        Write to <a href="mailto:aravinth@332321.xyz?subject=Bookmarks%20account%20request">aravinth@332321.xyz</a> to ask for one; this vault keeps working on this device.
+                    </p>
+                </div>
+                <button id="sync-refusal-dismiss" class="button button-quiet sync-refusal-dismiss" type="button">Dismiss</button>
+            </section>
+
+            <form id="add-form" class="add" novalidate hidden>
+                <label class="field field-grow">
+                    <span class="field-label">Address</span>
+                    <input
+                        id="add-url"
+                        type="text"
+                        inputmode="url"
+                        placeholder="example.com"
+                        autocomplete="off"
+                        autocapitalize="none"
+                        spellcheck="false"
+                        required>
+                </label>
+                <label class="field field-grow">
+                    <span class="field-label">Name <em>optional</em></span>
+                    <input
+                        id="add-name"
+                        type="text"
+                        placeholder="Example"
+                        autocomplete="off"
+                        maxlength="120">
+                </label>
+                <label class="field field-start">
+                    <span class="field-label">Starts at <em>optional</em></span>
+                    <input
+                        id="add-start"
+                        type="number"
+                        min="0"
+                        step="1"
+                        inputmode="numeric"
+                        placeholder="0"
+                        autocomplete="off">
+                </label>
+                <div class="add-actions">
+                    <button class="button button-primary add-button" type="submit">Add</button>
+                    <button id="add-cancel" class="button button-quiet" type="button">Cancel</button>
+                </div>
+            </form>
+
+            <p id="vault-status" class="vault-status" role="status" aria-live="polite"></p>
+            <button id="icon-suggestion" class="button button-quiet icon-suggestion" type="button" hidden></button>
+
+            <p id="view-hint" class="view-hint" hidden>
+                This view opens pages. To edit or delete, switch the view to <strong>List</strong>.
+            </p>
+
+            <ul id="list" class="list" aria-label="Bookmarks"></ul>
+
+            <p id="empty" class="empty" hidden></p>
+
+            <details id="rules" class="rules" aria-labelledby="rules-title" hidden>
+                <summary id="rules-title" class="collected-title">
+                    Rules
+                    <span class="view-hint">What is counted, and what is not.</span>
+                </summary>
+                <div class="rules-body">
+                    <div class="rules-actions">
+                        <button id="rule-add" class="button button-quiet" type="button">Record a site differently</button>
+                        <button id="rule-exclude" class="button button-quiet" type="button">Never collect a site</button>
+                    </div>
+                    <div id="rules-list" class="settings-list"></div>
+                </div>
+            </details>
+
+            <section id="collected" class="collected" aria-labelledby="collected-title" hidden>
+                <h2 id="collected-title" class="collected-title">
+                    Collected on this device
+                    <span id="collected-count" class="collected-count"></span>
+                </h2>
+                <p class="view-hint">Kept by the browser extension. Nothing here is in your vault until you add it; the <strong>⋯</strong> menu on a row can stop its site or remove it.</p>
+
+                <div id="collected-bar" class="collected-bar" role="group" aria-label="Selected collected links" hidden>
+                    <span id="collected-bar-count" class="collected-bar-count"></span>
+                    <button id="collected-add" class="button button-primary" type="button">Add to vault</button>
+                    <button id="collected-dismiss" class="button button-quiet" type="button">Dismiss</button>
+                    <span class="collected-rule">
+                        <label class="collected-scope">
+                            <span class="collected-scope-label">Never collect</span>
+                            <select id="collected-scope">
+                                <option value="site">Site and subdomains</option>
+                                <option value="host">This hostname</option>
+                                <option value="path">This path</option>
+                            </select>
+                        </label>
+                        <button id="collected-exclude" class="button button-quiet" type="button">Exclude</button>
+                    </span>
+                </div>
+
+                <ul id="collected-list" class="list collected-list" data-view="pills" aria-label="Collected links"></ul>
+            </section>
+        </section>
+
+        <section id="settings-view" class="settings-page" hidden aria-label="Settings">
+            <div class="settings-page-head">
+                <button id="settings-back" class="button button-quiet settings-page-back" type="button">
+                    <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <span class="button-label">Back</span>
+                </button>
+                <h1 class="settings-page-title">Settings</h1>
+            </div>
+            <div id="settings-body" class="settings-page-body"></div>
+        </section>
+    </main>
+
+    <div id="modal-root"></div>
+
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+
+    <script type="module" src="/app.js"></script>
+</body>
+</html>

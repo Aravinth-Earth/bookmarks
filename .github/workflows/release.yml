@@ -1,0 +1,46 @@
+name: release
+
+# The extension parcel is built here, not on anyone's machine. A tag push names the release; the
+# run builds `extension/`, attaches the zip, and writes the body from the same build, so the size
+# and the digest in the notes are the file the reader downloads.
+on:
+  push:
+    tags:
+      - "extension-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish"
+        default: "extension-v0.2.15"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The major comes from `.nvmrc`, the same file Workers Builds reads for the deploy, so the
+      # parcel is built on the Node the gate runs on.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: ".nvmrc"
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run package:extension
+
+      - run: node scripts/release-body.mjs > "$RUNNER_TEMP/body.md"
+
+      - name: attach the parcel and the generated body
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "Collected links ${TAG#extension-v} — the parcel"
+          gh release upload "$TAG" dist/*.zip --clobber
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/body.md"

@@ -1,0 +1,3587 @@
+/*
+ * Bookmarks — a dense list that looks like the rest of the site.
+ *
+ * Every colour comes from the site's tokens, so the ten themes repaint this page without a
+ * second palette. Nothing here loads a font, an image or a stylesheet from anywhere else.
+ */
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+
+[hidden] {
+    display: none !important;
+}
+
+html {
+    /* Only dark: with "dark light" the browser draws its own controls — checkboxes, selects, scrollbars — in the
+       system's light style, which is a row of white squares inside a dark page. */
+    color-scheme: dark;
+    /* The native bar is the heaviest line on a dark page; this keeps it in the theme's border tone. */
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong, #30363d) transparent;
+}
+
+/* A selection belongs to the theme too, rather than the system's blue. */
+::selection {
+    background: color-mix(in srgb, var(--accent, #58a6ff) 30%, transparent);
+    color: var(--text-primary, #c9d1d9);
+}
+
+body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--bg-primary, #0a0c10);
+    color: var(--text-primary, #c9d1d9);
+    font-family: var(--font-sans, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif);
+    font-size: var(--font-size-base, 0.9rem);
+    line-height: 1.55;
+    -webkit-text-size-adjust: 100%;
+}
+
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.skip {
+    position: absolute;
+    left: -9999px;
+    top: 0;
+    padding: 0.6rem 1rem;
+    background: var(--bg-elevated, #161b22);
+    color: var(--text-primary, #c9d1d9);
+    z-index: 100;
+}
+
+.skip:focus {
+    left: 0.5rem;
+    top: 0.5rem;
+}
+
+.shell {
+    max-width: none;
+    margin: 0 auto;
+    padding: var(--space-6, 1.5rem) clamp(1rem, 4vw, 4rem) var(--space-8, 2rem);
+}
+
+/* ---------------------------------------------------------------- masthead */
+
+.masthead {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1.5rem;
+    margin-bottom: var(--space-5, 1.25rem);
+}
+
+/* About and Docs are reading, not controls: they sit outside the toolbar so they cannot be mistaken for actions on
+   the vault, and they open in a new tab so following them never drops an unlocked key. */
+.site-links {
+    display: flex;
+    gap: 1.1rem;
+    flex-wrap: wrap;
+    padding-top: 0.15rem;
+    font-size: var(--font-size-sm, 0.8rem);
+}
+
+.site-links a {
+    color: var(--text-muted, #8b949e);
+    text-decoration: none;
+    border-bottom: 1px solid transparent;
+}
+
+.site-links a:hover,
+.site-links a:focus-visible {
+    color: var(--text-primary, #e6edf3);
+    border-bottom-color: currentColor;
+}
+
+.masthead h1 {
+    margin: 0;
+    font-size: var(--font-size-xl, 1.5rem);
+    letter-spacing: -0.01em;
+}
+
+.lede {
+    margin: var(--space-1, 0.25rem) 0 0;
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-sm, 0.8rem);
+    max-width: 46ch;
+}
+
+/* ------------------------------------------------------------------- lock */
+
+/* The first screen is a welcome, so it gets the room of one: a wide card, a soft glow from the
+   theme's own accent, and a mark drawn in the header. Every colour below is a token, so the
+   nine themes repaint the whole scene without a second palette. */
+body:has(#lock-view:not([hidden])) {
+    background:
+        radial-gradient(70rem 42rem at 50% -12rem, var(--accent-soft), transparent 70%),
+        radial-gradient(48rem 34rem at 82% 12%, color-mix(in srgb, var(--accent-alt) 8%, transparent), transparent 72%),
+        var(--bg-primary, #0a0c10);
+    background-attachment: fixed;
+}
+
+.lock {
+    position: relative;
+    max-width: 44rem;
+    margin: clamp(1.5rem, 6vh, 3.5rem) auto 0;
+    padding: clamp(1.15rem, 2.5vw, 2.25rem);
+    background:
+        radial-gradient(120% 90% at 50% -20%, var(--accent-soft), transparent 68%),
+        linear-gradient(
+            180deg,
+            color-mix(in srgb, var(--bg-elevated) 55%, var(--bg-secondary)) 0%,
+            var(--bg-secondary) 38%
+        );
+    border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border, #21262d));
+    border-radius: var(--radius-xl, 12px);
+    box-shadow:
+        0 1px 0 color-mix(in srgb, var(--text-primary) 5%, transparent) inset,
+        0 28px 70px -38px color-mix(in srgb, var(--accent) 45%, transparent),
+        0 18px 40px -30px var(--shadow-color);
+}
+
+.lock-mark {
+    display: inline-grid;
+    place-items: center;
+    width: 3.2rem;
+    height: 3.2rem;
+    margin-bottom: 1.05rem;
+    color: var(--accent, #58a6ff);
+    background: color-mix(in srgb, var(--accent) 10%, var(--bg-inset, #161b22));
+    border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border, #21262d));
+    border-radius: 0.9rem;
+    box-shadow:
+        0 1px 0 color-mix(in srgb, var(--text-primary) 8%, transparent) inset,
+        0 10px 26px -16px color-mix(in srgb, var(--accent) 80%, transparent);
+}
+
+.lock-mark svg {
+    width: 2rem;
+    height: 2rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.lock-mark-frame {
+    opacity: 0.3;
+    stroke-width: 1.5;
+}
+
+.lock-mark-dot {
+    fill: currentColor;
+    stroke: none;
+}
+
+.lock-form {
+    display: grid;
+    gap: var(--space-4, 1rem);
+    margin-top: 0.25rem;
+}
+
+/* A first run is a welcome, not a warning over a phrase box. */
+.lock-welcome {
+    display: grid;
+    gap: 1rem;
+}
+
+.lock-welcome-title {
+    margin: 0;
+    font-size: clamp(1.35rem, 2.2vw, 1.65rem);
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+}
+
+.lock-welcome > .field-hint {
+    max-width: 62ch;
+    margin: 0;
+    color: var(--text-secondary, #8b949e);
+    font-size: var(--font-size-sm, 0.8rem);
+}
+
+/* Three short statements already made by the page, in the width of one strip. */
+.lock-promises {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin: 0.1rem 0;
+    padding: 0;
+    list-style: none;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--bg-inset, #161b22) 65%, transparent);
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 8px);
+}
+
+.lock-promises li {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.45rem;
+    padding: 0.55rem 0.7rem;
+    border-left: 1px solid var(--border, #21262d);
+    color: var(--text-secondary, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+    line-height: 1.4;
+}
+
+.lock-promises li:first-child {
+    border-left: 0;
+}
+
+.lock-promises li::before {
+    content: '';
+    flex: none;
+    width: 0.4rem;
+    height: 0.4rem;
+    margin-top: 0.3rem;
+    border-radius: 50%;
+    background: var(--accent, #58a6ff);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.lock-welcome .lock-actions {
+    margin-top: 0.15rem;
+}
+
+.lock-guide {
+    margin: 0.1rem 0 0;
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+}
+
+.lock-guide a {
+    color: var(--accent, #58a6ff);
+    text-decoration: none;
+    border-bottom: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.lock-guide a:hover,
+.lock-guide a:focus-visible {
+    color: var(--accent-hover, #79c0ff);
+    border-bottom-color: currentColor;
+}
+
+.lock-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2, 0.5rem);
+    align-items: center;
+}
+
+#lock-view .button {
+    transition:
+        background-color var(--transition-fast, 150ms ease),
+        border-color var(--transition-fast, 150ms ease),
+        box-shadow var(--transition-fast, 150ms ease);
+}
+
+#lock-view .button-primary {
+    box-shadow: 0 8px 20px -12px color-mix(in srgb, var(--accent) 85%, transparent);
+}
+
+#lock-view .button-primary:hover {
+    box-shadow: 0 10px 24px -10px color-mix(in srgb, var(--accent) 90%, transparent);
+}
+
+#lock-view .phrase-input {
+    min-height: 5.25rem;
+    padding: 0.7rem 0.8rem;
+    background: color-mix(in srgb, var(--bg-inset, #161b22) 80%, transparent);
+}
+
+#lock-view .phrase-input:focus-visible {
+    border-color: var(--accent, #58a6ff);
+    box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+.lock-note {
+    margin: var(--space-4, 1rem) 0 0;
+    padding-top: var(--space-4, 1rem);
+    border-top: 1px solid var(--border, #21262d);
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+}
+
+/* A chosen backup is a state, not an error: the file, the phrase it needs, and a way to pick another
+   sit above the field instead of in a red sentence. */
+.restore-pending {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: var(--space-3, 0.75rem);
+    align-items: center;
+    padding: var(--space-3, 0.75rem) var(--space-4, 1rem);
+    border: 1px solid color-mix(in srgb, var(--accent, #58a6ff) 34%, var(--border, #21262d));
+    border-left: 3px solid var(--accent, #58a6ff);
+    border-radius: var(--radius-lg, 8px);
+    background: color-mix(in srgb, var(--accent, #58a6ff) 7%, var(--bg-inset, #0d1117));
+}
+
+.restore-pending[hidden] {
+    display: none;
+}
+
+.restore-pending-icon {
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    border: 1px solid color-mix(in srgb, var(--accent, #58a6ff) 28%, var(--border, #21262d));
+    border-radius: var(--radius-md, 6px);
+    background: color-mix(in srgb, var(--accent, #58a6ff) 9%, transparent);
+    color: var(--accent, #58a6ff);
+}
+
+.restore-pending-icon svg {
+    width: 1.1rem;
+    height: 1.1rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.restore-pending-copy {
+    display: grid;
+    gap: 0.1rem;
+    min-width: 0;
+}
+
+.restore-pending-copy strong {
+    font-size: var(--font-size-sm, 0.84rem);
+    font-weight: 600;
+}
+
+.restore-pending-copy > span {
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.74rem);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.restore-pending-file {
+    color: var(--text-primary, #c9d1d9);
+    font-weight: 600;
+}
+
+.restore-pending-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-2, 0.5rem);
+    flex-wrap: wrap;
+}
+
+.restore-pending-cancel,
+.restore-pending-other,
+.restore-pending-go {
+    flex: none;
+    padding: 0.3rem 0.65rem;
+}
+
+@media (max-width: 40rem) {
+    .restore-pending {
+        grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .restore-pending-actions {
+        grid-column: 1 / -1;
+        justify-content: flex-start;
+    }
+}
+
+.remember {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2, 0.5rem);
+    color: var(--text-secondary, #8b949e);
+    font-size: var(--font-size-sm, 0.8rem);
+    cursor: pointer;
+}
+
+.remember input {
+    width: 1rem;
+    height: 1rem;
+    accent-color: var(--accent, #58a6ff);
+}
+
+/* The hint explains the checkbox above it, so it sits with it rather than in the next row. */
+.remember-hint {
+    margin-top: calc(-1 * var(--space-3, 0.75rem));
+}
+
+/* ------------------------------------------------------------------ forms */
+
+.field {
+    display: grid;
+    gap: var(--space-1, 0.25rem);
+    min-width: 0;
+}
+
+.field-label {
+    color: var(--text-secondary, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+
+.field-label em {
+    font-style: normal;
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--text-muted, #8b949e);
+}
+
+.field-hint {
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+}
+
+.phrase-input {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: var(--font-size-md, 1rem);
+    letter-spacing: 0.01em;
+    resize: vertical;
+    min-height: 4.5rem;
+}
+
+input[type='text'],
+input[type='search'],
+textarea,
+select {
+    width: 100%;
+    padding: 0.5rem 0.65rem;
+    background: var(--bg-inset, #0d1117);
+    color: var(--text-primary, #c9d1d9);
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-md, 6px);
+    font: inherit;
+}
+
+input::placeholder {
+    color: var(--text-muted, #8b949e);
+}
+
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+button:focus-visible,
+a:focus-visible {
+    outline: 2px solid var(--focus-ring, var(--accent, #58a6ff));
+    outline-offset: 2px;
+}
+
+.form-error {
+    margin: 0;
+    color: var(--danger, #f85149);
+    font-size: var(--font-size-sm, 0.8rem);
+}
+
+/* ---------------------------------------------------------------- buttons */
+
+.button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    padding: 0.5rem 0.9rem;
+    min-height: 2.25rem;
+    background: var(--bg-inset, #0d1117);
+    color: var(--text-primary, #c9d1d9);
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-md, 6px);
+    font: inherit;
+    font-size: var(--font-size-sm, 0.8rem);
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.button:hover {
+    background: var(--bg-hover, #1c2128);
+    border-color: var(--border-strong, #30363d);
+}
+
+.button-primary {
+    background: var(--accent, #58a6ff);
+    border-color: var(--accent, #58a6ff);
+    color: var(--accent-contrast, #0a0c10);
+    font-weight: 600;
+}
+
+.button-primary:hover {
+    background: var(--accent-hover, #79c0ff);
+    border-color: var(--accent-hover, #79c0ff);
+}
+
+.button-quiet {
+    background: transparent;
+}
+
+.button-danger {
+    color: var(--danger, #f85149);
+    border-color: color-mix(in srgb, var(--danger, #f85149) 40%, transparent);
+}
+
+.button-danger:hover {
+    background: color-mix(in srgb, var(--danger, #f85149) 12%, transparent);
+}
+
+.button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* ---------------------------------------------------------------- toolbar */
+
+/* One control for the two views. The icon draws the view a tap moves to and the accessible name
+   states it, so the two-step select is gone. */
+.view-toggle {
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    padding: 0.5rem 0.6rem;
+}
+
+.view-toggle .button-icon {
+    display: block;
+}
+
+/* The toolbar's own icons exist for the phone width, where the labels are hidden. */
+.button-icon {
+    display: none;
+    width: 1.05rem;
+    height: 1.05rem;
+}
+
+.toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: flex;
+    gap: var(--space-2, 0.5rem);
+    align-items: center;
+    padding: var(--space-2, 0.5rem) 0;
+    background: color-mix(in srgb, var(--bg-primary, #0a0c10) 92%, transparent);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border, #21262d);
+}
+
+.search {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.search-icon {
+    position: absolute;
+    left: 0.55rem;
+    top: 50%;
+    width: 1rem;
+    height: 1rem;
+    transform: translateY(-50%);
+    fill: var(--text-muted, #8b949e);
+    pointer-events: none;
+}
+
+.search input {
+    padding-left: 1.9rem;
+    /* Room for the keycap on the right, so a long query never runs under it. */
+    padding-right: 1.9rem;
+}
+
+/* The `/` shortcut is real but invisible. A keycap inside the field says it once, quietly, and the
+   field keeps the room so the hint never covers what was typed. */
+.search-key {
+    position: absolute;
+    right: 0.45rem;
+    top: 50%;
+    transform: translateY(-50%);
+    padding: 0 0.3rem;
+    background: var(--bg-inset, #0d1117);
+    color: var(--text-muted, #8b949e);
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-sm, 4px);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 0.68rem;
+    line-height: 1.35;
+    pointer-events: none;
+}
+
+/* A query replaces the hint: the keycap goes as soon as there is text, so it cannot sit over the
+   words or the browser's clear button. It stays while the empty field is focused, because the page
+   focuses Search when a vault opens, and a hint that vanishes in that state is never read. */
+.search input:not(:placeholder-shown) ~ .search-key {
+    display: none;
+}
+
+/* Paper has no `/` key either. */
+@media print {
+    .search-key {
+        display: none;
+    }
+}
+
+.search input::-webkit-search-cancel-button {
+    cursor: pointer;
+}
+
+.sort {
+    flex: 0 0 auto;
+}
+
+.sort select {
+    width: auto;
+    min-width: 8.5rem;
+}
+
+/* A refusal is not a passing message: it stays in the page, in the danger colour, until the
+   person dismisses it or turns Sync off. It sits in the flow so it never covers the vault. */
+.sync-refusal {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: var(--space-3, 0.75rem);
+    align-items: start;
+    margin: var(--space-3, 0.75rem) 0 0;
+    padding: 0.8rem 0.9rem;
+    border: 1px solid color-mix(in srgb, var(--danger, #f85149) 50%, var(--border, #21262d));
+    border-left: 4px solid var(--danger, #f85149);
+    background: color-mix(in srgb, var(--danger, #f85149) 10%, var(--bg-elevated, #161b22));
+    border-radius: var(--radius-lg, 8px);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary, #c9d1d9) 4%, transparent);
+}
+
+.sync-refusal[hidden] {
+    display: none;
+}
+
+/* A refusal is a state with a reason, not a paragraph that happened to turn red. */
+.sync-refusal-icon {
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    border: 1px solid color-mix(in srgb, var(--danger, #f85149) 32%, var(--border, #21262d));
+    border-radius: var(--radius-md, 6px);
+    background: color-mix(in srgb, var(--danger, #f85149) 10%, var(--bg-inset, #0d1117));
+    color: color-mix(in srgb, var(--danger, #f85149) 70%, var(--text-primary, #c9d1d9));
+}
+
+.sync-refusal-icon svg {
+    width: 1.1rem;
+    height: 1.1rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.sync-refusal-copy {
+    min-width: 0;
+}
+
+.sync-refusal-title {
+    margin: 0;
+    /* Mixed toward the theme's text colour so the red stays readable on a light surface. */
+    color: color-mix(in srgb, var(--danger, #f85149) 55%, var(--text-primary, #c9d1d9));
+    font-size: var(--font-size-sm, 0.86rem);
+    font-weight: 700;
+    letter-spacing: 0.01em;
+}
+
+.sync-refusal-text {
+    max-width: 66ch;
+    margin: 0.25rem 0 0;
+    color: var(--text-primary, #c9d1d9);
+    font-size: var(--font-size-sm, 0.8rem);
+    line-height: 1.5;
+}
+
+.sync-refusal-text a {
+    color: color-mix(in srgb, var(--danger, #f85149) 55%, var(--text-primary, #c9d1d9));
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.sync-refusal-dismiss {
+    flex: none;
+    align-self: start;
+    padding: 0.25rem 0.6rem;
+}
+
+/* The reason keeps the width; the dismissal drops under it rather than squeezing the sentence. */
+@media (max-width: 40rem) {
+    .sync-refusal {
+        grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .sync-refusal-dismiss {
+        grid-column: 2;
+        justify-self: start;
+    }
+}
+
+/* --------------------------------------------------------------- add form */
+
+.add {
+    display: grid;
+    /* Address and Name stay the wide columns; Starts at and the actions take one control's worth each, so all
+       four controls share a row instead of pushing the buttons onto a second line. */
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) minmax(6rem, 8rem) auto;
+    gap: var(--space-2, 0.5rem);
+    align-items: end;
+    padding: var(--space-4, 1rem) 0;
+}
+
+/* The grid gives a starting count one control's width; min-width lets it shrink rather than overflow. */
+.field-start {
+    min-width: 0;
+}
+
+.field-start input {
+    width: 100%;
+}
+
+.add-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    /* On a narrow tablet the two buttons wrap inside their column rather than narrowing the address fields. */
+    flex-wrap: wrap;
+    gap: var(--space-2, 0.5rem);
+}
+
+.add-button {
+    min-height: 2.4rem;
+}
+
+.add-toggle {
+    flex: 0 0 auto;
+}
+
+/* Above the phone breakpoint the form is an open sheet under the toolbar rather than a bare row of inputs, so
+   opening Add reads as one deliberate panel and the list below keeps its place. */
+@media (min-width: 46rem) {
+    .add {
+        margin: var(--space-3, 0.75rem) 0;
+        padding: var(--space-4, 1rem);
+        background: var(--bg-secondary, #121620);
+        border: 1px solid var(--border, #21262d);
+        border-radius: var(--radius-lg, 8px);
+    }
+}
+
+/* ------------------------------------------------------------------- list */
+
+.vault-status {
+    margin: 0 0 var(--space-2, 0.5rem);
+    min-height: 1.2em;
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+}
+
+/* Pictures are fetched only when the person asks; the control that asks is visible, not buried. It
+   sits in the line under the toolbar as a quiet notice, not as a primary button. */
+.icon-suggestion {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin: 0 0 var(--space-2, 0.5rem);
+    padding: 0.3rem 0.6rem;
+    min-height: 1.75rem;
+    color: var(--text-muted, #8b949e);
+    border-color: transparent;
+    border-radius: var(--radius-full, 999px);
+    font-size: var(--font-size-xs, 0.7rem);
+}
+
+.icon-suggestion:hover {
+    color: var(--text-secondary, #8b949e);
+    background: var(--bg-elevated, #161b22);
+    border-color: var(--border, #21262d);
+}
+
+.icon-suggestion svg {
+    flex: none;
+    width: 0.9rem;
+    height: 0.9rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+/* The ask is waiting on the server: the mark breathes once a second rather than the button changing
+   its shape, so the sentence it is counting stays still. */
+.icon-suggestion[data-state='busy'] {
+    opacity: 0.75;
+    cursor: progress;
+}
+
+.icon-suggestion[data-state='busy'] svg {
+    animation: icon-suggestion-breathe 1.4s ease-in-out infinite;
+}
+
+@keyframes icon-suggestion-breathe {
+    50% {
+        opacity: 0.35;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .icon-suggestion[data-state='busy'] svg {
+        animation: none;
+        opacity: 0.6;
+    }
+}
+
+.icon-suggestion[hidden] {
+    display: none;
+}
+
+.list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 1px;
+    font-size: var(--bookmark-font-size, 1rem);
+}
+
+[data-size='small'] {
+    --bookmark-font-size: 0.85rem;
+}
+
+[data-size='medium'] {
+    --bookmark-font-size: 1rem;
+}
+
+[data-size='large'] {
+    --bookmark-font-size: 1.15rem;
+}
+
+/* The list is the table: name, address, clicks, last use, actions. */
+.row {
+    display: grid;
+    grid-template-columns: 2.125rem minmax(0, 1.2fr) minmax(0, 1fr) 4.5rem 6rem 6.5rem;
+    align-items: center;
+    gap: var(--space-2, 0.5rem);
+    border-radius: var(--radius-lg, 8px);
+    padding: 1px var(--space-1, 0.25rem);
+}
+
+/* The link covers the tile and the name, so both open the page and the columns stay aligned. */
+.row-link {
+    grid-column: 1 / 3;
+}
+
+.row-head {
+    display: grid;
+    padding-bottom: 0.15rem;
+    border-bottom: 1px solid var(--border, #21262d);
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+
+.row-head:hover {
+    background: transparent;
+}
+
+.row-head > span {
+    align-self: end;
+}
+
+/* The name sits inside the link, past the tile; line the label up with it. */
+.row-head > span:nth-child(2) {
+    padding-left: 0.5rem;
+}
+
+.row-head .clicks,
+.clicks {
+    text-align: right;
+}
+
+/* One row's own menu: a small sheet anchored to the button that asked for it. */
+.collected-more {
+    padding-inline: 0.45rem;
+    font-size: 1rem;
+    line-height: 1;
+}
+
+.row-menu {
+    position: fixed;
+    z-index: 40;
+    display: grid;
+    gap: 0.15rem;
+    inline-size: 17rem;
+    max-inline-size: calc(100vw - 1.5rem);
+    padding: 0.35rem;
+    border: 1px solid var(--border-strong, #30363d);
+    border-radius: 0.6rem;
+    background: var(--bg-elevated, #161b22);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    max-block-size: calc(100vh - 1rem);
+    overflow: auto;
+}
+
+/* The row's name anchors the sheet: a sighted reader sees which address the four actions belong to. */
+.row-menu-title {
+    margin: 0;
+    padding: 0.3rem 0.6rem 0.45rem;
+    border-bottom: 1px solid var(--border, #21262d);
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.72rem);
+    font-weight: 600;
+    line-height: 1.35;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.row-menu-item {
+    display: grid;
+    gap: 0.1rem;
+    inline-size: 100%;
+    padding: 0.5rem 0.6rem;
+    border: 0;
+    border-radius: 0.45rem;
+    background: transparent;
+    color: var(--text-primary, #c9d1d9);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.row-menu-item strong {
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+
+.row-menu-item span {
+    color: var(--text-muted, #8b949e);
+    font-size: 0.75rem;
+}
+
+.row-menu-item:hover,
+.row-menu-item:focus-visible {
+    background: var(--bg-inset, #0d1117);
+}
+
+.row-menu-item.is-danger strong {
+    color: var(--danger, #f85149);
+}
+
+.row-actions {
+    justify-content: flex-end;
+}
+
+.row-when {
+    color: var(--text-muted, #8b949e);
+    font-size: calc(var(--bookmark-font-size, 1rem) * 0.75);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* Past the phone layout the uses count and the day sit side by side, so a hairline keeps the
+   number from reading as part of the date. The header takes the same padding to stay aligned. */
+@media (min-width: 40.01rem) {
+    .row-head .row-when,
+    .row > .row-when {
+        padding-left: 0.45rem;
+        border-left: 1px solid color-mix(in srgb, var(--border, #21262d) 55%, transparent);
+    }
+}
+
+.row:hover {
+    background: var(--bg-hover, #1c2128);
+}
+
+.row.flash {
+    animation: row-flash 1.4s ease;
+}
+
+@keyframes row-flash {
+    0%,
+    100% {
+        background: transparent;
+    }
+
+    15%,
+    45% {
+        background: color-mix(in srgb, var(--accent, #58a6ff) 22%, transparent);
+    }
+}
+
+.row-link {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3, 0.75rem);
+    min-width: 0;
+    padding: 0.35rem var(--space-1, 0.25rem);
+    color: inherit;
+    text-decoration: none;
+    border-radius: var(--radius-md, 6px);
+}
+
+.tile {
+    flex: 0 0 auto;
+    width: 2.125rem;
+    height: 2.125rem;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-lg, 8px);
+    background: var(--tile-seed, var(--bg-elevated, #161b22));
+    color: var(--tile-fg, var(--text-primary, #c9d1d9));
+    font-weight: 700;
+    font-size: 0.95rem;
+    line-height: 1;
+    user-select: none;
+}
+
+.tile img {
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    object-fit: cover;
+}
+
+.row-label {
+    display: grid;
+    min-width: 0;
+    line-height: 1.25;
+}
+
+.row-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 1em;
+}
+
+.row-host {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted, #8b949e);
+    font-size: calc(var(--bookmark-font-size, 1rem) * 0.78);
+}
+
+/* The name sits beside the tile inside the link, so hiding it leaves the tile on its own. The
+   link keeps its accessible name from aria-label. Only the pills view drops the label: the list
+   is a table, and its Name column stays filled whatever the bookmark's own setting says. */
+.list[data-view='pills'] .row.icon-only .row-name {
+    display: none;
+}
+
+.clicks {
+    min-width: 2.5ch;
+    text-align: right;
+    color: var(--text-muted, #8b949e);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: calc(var(--bookmark-font-size, 1rem) * 0.72);
+    font-variant-numeric: tabular-nums;
+}
+
+.row-actions {
+    display: flex;
+    gap: 2px;
+    opacity: 0.55;
+    transition: opacity var(--transition-fast, 150ms ease);
+}
+
+.row:hover .row-actions,
+.row:focus-within .row-actions {
+    opacity: 1;
+}
+
+.icon-button {
+    display: grid;
+    place-items: center;
+    width: 1.85rem;
+    height: 1.85rem;
+    padding: 0;
+    background: transparent;
+    color: var(--text-muted, #8b949e);
+    border: 1px solid transparent;
+    border-radius: var(--radius-md, 6px);
+    cursor: pointer;
+}
+
+.icon-button:hover {
+    color: var(--text-primary, #c9d1d9);
+    background: var(--bg-elevated, #161b22);
+    border-color: var(--border, #21262d);
+}
+
+.icon-button svg {
+    width: 1rem;
+    height: 1rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.icon-button.pinned {
+    color: var(--accent, #58a6ff);
+}
+
+.icon-button.pinned svg {
+    fill: currentColor;
+    stroke: currentColor;
+}
+
+body.adding #empty button {
+    display: none;
+}
+
+/* The first screen is a card, not a sentence floating in the list's place: the mark names the kind of
+   empty, the sentence explains it, and the first-run action is the one thing to press. */
+.empty {
+    display: grid;
+    justify-items: center;
+    gap: 0.7rem;
+
+    max-width: 26rem;
+    margin: var(--space-6, 1.5rem) auto;
+    padding: var(--space-6, 1.5rem) var(--space-5, 1.25rem);
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 8px);
+    background: var(--bg-elevated, #161b22);
+    color: var(--text-muted, #8b949e);
+    text-align: center;
+}
+
+.empty-mark {
+    display: grid;
+    place-items: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-full, 999px);
+    background: var(--bg-inset, #0d1117);
+    color: var(--text-muted, #8b949e);
+}
+
+.empty svg {
+    width: 1.15rem;
+    height: 1.15rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.empty-sentence {
+    max-width: 34ch;
+    line-height: 1.5;
+}
+
+/* -------------------------------------------------------------------- pills */
+
+/*
+ * The compact view the retired app used: one wrapped pill per bookmark, coloured by the site,
+ * carrying its initial and its click count. Actions live in the list view, so a pill stays a
+ * single link and nothing inside it competes with the navigation.
+ */
+
+.list[data-view='pills'] {
+    display: flex;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    gap: 0.4rem;
+    padding: 0.4rem 0 0;
+}
+
+.list[data-view='pills'] .row {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.28rem 0.65rem;
+    border-radius: var(--radius-full, 999px);
+    /* The site's own colour, at full strength: the pill is a label for that site, and mixing it
+       into the surface turned every pill the same grey. Full strength also means the foreground
+       chosen from that same colour is guaranteed to sit on it. */
+    background: var(--tile-seed, var(--bg-elevated, #161b22));
+    border: 1px solid color-mix(in srgb, var(--tile-seed) 74%, #000);
+    color: var(--tile-fg, var(--text-primary, #c9d1d9));
+}
+
+.list[data-view='pills'] .row:hover {
+    filter: brightness(1.12);
+}
+
+.list[data-view='pills'] .row-link {
+    padding: 0;
+    gap: 0.35rem;
+    color: inherit;
+}
+
+/* The pill is the target, not only the words inside it. The anchor stretches over the pill's
+   own padding and over the count, so a tap anywhere on the shape opens the bookmark; the count
+   is a label, so it lets the click through instead of swallowing it. */
+.list[data-view='pills'] .row {
+    position: relative;
+}
+
+.list[data-view='pills'] .row-link::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: var(--radius-full, 999px);
+}
+
+.list[data-view='pills'] .clicks {
+    position: relative;
+    pointer-events: none;
+}
+
+/* A focus ring around the whole pill, because that is now the thing the link covers. */
+.list[data-view='pills'] .row:focus-within {
+    outline: 2px solid var(--focus-ring, var(--accent, #58a6ff));
+    outline-offset: 2px;
+}
+
+.list[data-view='pills'] .row-link:focus-visible {
+    outline: none;
+}
+
+.list[data-view='pills'] .tile {
+    width: 1.3rem;
+    height: 1.3rem;
+    background: transparent;
+    /* On a saturated pill the letter has to follow the pill's own foreground, or a light site
+       colour leaves it invisible. */
+    color: var(--tile-fg, var(--text-primary, #c9d1d9));
+    color: color-mix(in srgb, var(--tile-fg, #ffffff) 92%, transparent);
+    font-size: 0.85em;
+}
+
+.list[data-view='pills'] .row-label {
+    display: inline;
+}
+
+.list[data-view='pills'] .row-host,
+.list[data-view='pills'] .row-when,
+.list[data-view='pills'] .row-head {
+    display: none;
+}
+
+/* Read-only view: say where editing lives instead of putting a pencil on every chip. */
+.view-hint {
+    margin: 0 0 var(--space-2, 0.5rem);
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.75rem);
+}
+
+.list[data-view='pills'] .row-name {
+    max-width: 15rem;
+}
+
+.list[data-view='pills'] .clicks {
+    color: var(--tile-fg, var(--text-primary, #c9d1d9));
+    color: color-mix(in srgb, var(--tile-fg, #ffffff) 74%, transparent);
+    font-size: 0.8em;
+}
+
+.list[data-view='pills'] .clicks::before {
+    content: '| ';
+    opacity: 0.6;
+}
+
+.list[data-view='pills'] .row-actions {
+    display: none;
+}
+
+/* ----------------------------------------------------------------- modals */
+
+body.modal-open {
+    overflow: hidden;
+    overscroll-behavior: none;
+}
+
+.modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: grid;
+    place-items: center;
+    padding: var(--space-4, 1rem);
+    background: var(--scrim, rgba(0, 0, 0, 0.7));
+}
+
+/* A sheet sits above the page on its own layer: the header is a touch brighter than the body,
+   the body is the reading surface, and the footer stays put while the middle scrolls. */
+.modal {
+    width: 100%;
+    max-width: 34rem;
+    max-height: 85vh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    -webkit-overflow-scrolling: touch;
+    background:
+        linear-gradient(
+            180deg,
+            color-mix(in srgb, var(--bg-elevated, #161b22) 48%, var(--bg-secondary, #121620)) 0,
+            var(--bg-secondary, #121620) 9rem
+        );
+    border: 1px solid color-mix(in srgb, var(--accent, #58a6ff) 16%, var(--border-strong, #30363d));
+    border-radius: calc(var(--radius-xl, 12px) + 2px);
+    box-shadow:
+        0 1px 0 color-mix(in srgb, var(--text-primary, #c9d1d9) 6%, transparent) inset,
+        0 26px 64px -28px var(--shadow-color, rgba(0, 0, 0, 0.5)),
+        0 4px 16px -8px var(--shadow-color, rgba(0, 0, 0, 0.5));
+}
+
+.modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3, 0.75rem);
+    padding: var(--space-4, 1rem);
+    background: color-mix(in srgb, var(--bg-elevated, #161b22) 28%, var(--bg-secondary, #121620));
+    border-bottom: 1px solid color-mix(in srgb, var(--accent, #58a6ff) 12%, var(--border, #21262d));
+}
+
+.modal-title {
+    margin: 0;
+    font-size: var(--font-size-md, 1rem);
+    letter-spacing: -0.01em;
+}
+
+.modal-body {
+    display: grid;
+    gap: var(--space-4, 1rem);
+    padding: var(--space-4, 1rem);
+}
+
+.modal-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-2, 0.5rem);
+    padding: var(--space-3, 0.75rem) var(--space-4, 1rem) var(--space-4, 1rem);
+    background: var(--bg-secondary, #121620);
+    border-top: 1px solid color-mix(in srgb, var(--accent, #58a6ff) 12%, var(--border, #21262d));
+    box-shadow: 0 -10px 18px -18px var(--shadow-color, rgba(0, 0, 0, 0.5));
+}
+
+/* The create-vault sheet puts the consent box and the usage choice between the phrase and Create;
+   a delete sheet puts the phrase and the typed confirmation there. A sticky bar would sit on top
+   of those controls in a short window, hiding the thing the button waits for, so on a sheet with
+   a phrase input the bar follows the content instead of floating over it. */
+.modal:has(.phrase-line) .modal-actions,
+.modal:has(.phrase-input) .modal-actions {
+    position: static;
+}
+
+/* On a phone the sheet keeps the whole viewport minus a small frame, and the scroll stays inside
+   it so a swipe at the end of the phrase does not move the page behind the sheet. */
+@media (max-width: 40rem) {
+    .modal-backdrop {
+        padding: var(--space-2, 0.5rem);
+    }
+
+    .modal {
+        max-height: calc(100vh - var(--space-4, 1rem));
+        max-height: calc(100dvh - var(--space-4, 1rem));
+        border-radius: var(--radius-lg, 8px);
+    }
+
+    .modal-actions {
+        padding-bottom: var(--space-3, 0.75rem);
+    }
+}
+
+.modal-close {
+    display: grid;
+    place-items: center;
+    width: 1.9rem;
+    height: 1.9rem;
+    padding: 0;
+    background: transparent;
+    color: var(--text-muted, #8b949e);
+    border: 1px solid transparent;
+    border-radius: var(--radius-md, 6px);
+    font-size: 1rem;
+    cursor: pointer;
+}
+
+.modal-close:hover {
+    color: var(--text-primary, #c9d1d9);
+    background: var(--bg-hover, #1c2128);
+}
+
+.modal-note {
+    margin: 0;
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+}
+
+.modal-note strong {
+    color: var(--text-secondary, #8b949e);
+}
+
+/* The new-device choice is two paths, not one grey paragraph: each card names a route and what
+   it keeps. The cards are reading, not controls — the sheet's buttons below make the choice — so
+   there is no hover, no pointer and no motion to reduce. */
+.sync-intro {
+    max-width: 46ch;
+    color: var(--text-secondary, #8b949e);
+    font-size: var(--font-size-sm, 0.85rem);
+    line-height: 1.5;
+}
+
+.sync-options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3, 0.75rem);
+    align-items: stretch;
+}
+
+.sync-option {
+    display: grid;
+    grid-template-rows: auto auto 1fr;
+    gap: 0.45rem;
+    padding: var(--space-3, 0.75rem);
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 8px);
+    background: var(--bg-inset, #0d1117);
+    color: var(--text-primary, #c9d1d9);
+}
+
+/* The offered route carries the accent; the quiet one stays a plain card, so the eye reads an
+   order without the second path looking disabled. */
+.sync-option-primary {
+    border-color: color-mix(in srgb, var(--accent, #58a6ff) 45%, var(--border, #21262d));
+    background: color-mix(in srgb, var(--accent, #58a6ff) 7%, var(--bg-inset, #0d1117));
+}
+
+.sync-option-icon {
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-md, 6px);
+    background: var(--bg-elevated, #161b22);
+    color: var(--text-muted, #8b949e);
+}
+
+.sync-option-primary .sync-option-icon {
+    border-color: color-mix(in srgb, var(--accent, #58a6ff) 32%, var(--border, #21262d));
+    background: color-mix(in srgb, var(--accent, #58a6ff) 10%, transparent);
+    color: var(--accent, #58a6ff);
+}
+
+.sync-option-icon svg {
+    width: 1.1rem;
+    height: 1.1rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.sync-option-title {
+    font-size: var(--font-size-sm, 0.85rem);
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    color: var(--text-primary, #e6edf3);
+}
+
+.sync-option-sentence {
+    font-size: var(--font-size-xs, 0.75rem);
+    line-height: 1.5;
+    color: var(--text-muted, #8b949e);
+}
+
+/* The sheet is narrow on a phone; side-by-side cards would be two slivers of wrapped text. */
+@media (max-width: 40rem) {
+    .sync-options {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* The phrase is the document, not a field: a paper-like inset with room around the words and a
+   line height that keeps twenty words readable at a glance. */
+.phrase-line {
+    margin: 0;
+    padding: var(--space-4, 1rem) var(--space-4, 1rem) calc(var(--space-4, 1rem) + 0.15rem);
+    background:
+        linear-gradient(
+            180deg,
+            color-mix(in srgb, var(--bg-elevated, #161b22) 44%, var(--bg-inset, #0d1117)) 0,
+            var(--bg-inset, #0d1117) 70%
+        );
+    border: 1px solid color-mix(in srgb, var(--accent, #58a6ff) 14%, var(--border, #21262d));
+    border-radius: var(--radius-lg, 8px);
+    box-shadow:
+        inset 0 1px 0 color-mix(in srgb, var(--text-primary, #c9d1d9) 5%, transparent),
+        inset 0 -1px 0 color-mix(in srgb, var(--bg-primary, #0a0c10) 45%, transparent);
+    color: var(--text-primary, #c9d1d9);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 0.97rem;
+    letter-spacing: 0.01em;
+    line-height: 2;
+    /* One sentence that wraps at its word boundaries; no chips, no horizontal scroll. */
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-spacing: 0.16em;
+    text-wrap: pretty;
+    /* One click selects the whole phrase, ready for Ctrl+C. */
+    user-select: all;
+    cursor: text;
+}
+
+.copy-button {
+    min-width: 8.8rem;
+}
+
+.copy-button.copied {
+    color: var(--success-text, #3fb950);
+    border-color: color-mix(in srgb, var(--success, #3fb950) 45%, var(--border, #21262d));
+}
+
+/* ---------------------------------------------------------- phrase actions */
+
+.phrase-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2, 0.5rem);
+}
+
+/* A count is a number, not a paragraph: the edit sheet gives it one number's width and puts the
+   row's two switches beside each other instead of stacking two small native checkboxes. */
+.edit-count input[type='number'] {
+    width: 7rem;
+}
+
+.edit-options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2, 0.5rem);
+}
+
+.edit-option {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2, 0.55rem);
+    min-height: 2.75rem;
+    padding: 0.55rem 0.7rem;
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 8px);
+    background: var(--bg-inset, #0d1117);
+    color: var(--text-secondary, #8b949e);
+    font-size: var(--font-size-sm, 0.8rem);
+    cursor: pointer;
+}
+
+.edit-option:hover {
+    color: var(--text-primary, #c9d1d9);
+    border-color: var(--border-strong, #30363d);
+    background: var(--bg-elevated, #161b22);
+}
+
+.edit-option:has(input:checked) {
+    color: var(--text-primary, #c9d1d9);
+    border-color: color-mix(in srgb, var(--accent, #58a6ff) 42%, var(--border, #21262d));
+    background: color-mix(in srgb, var(--accent, #58a6ff) 7%, var(--bg-inset, #0d1117));
+}
+
+.edit-option:focus-within {
+    outline: 2px solid var(--focus-ring, var(--accent, #58a6ff));
+    outline-offset: 2px;
+}
+
+.edit-option input {
+    flex: none;
+    width: 1.15rem;
+    height: 1.15rem;
+    margin: 0;
+    accent-color: var(--accent, #58a6ff);
+}
+
+@media (max-width: 40rem) {
+    .edit-options {
+        grid-template-columns: 1fr;
+    }
+}
+
+.confirm-saved {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2, 0.5rem);
+    font-size: var(--font-size-sm, 0.8rem);
+    color: var(--text-secondary, #8b949e);
+    cursor: pointer;
+}
+
+.confirm-saved input {
+    margin-top: 0.2rem;
+    width: 1rem;
+    height: 1rem;
+    accent-color: var(--accent, #58a6ff);
+}
+
+/* On the vault sheet the acknowledgement is the one required step, so it becomes a card rather
+   than another line of small print. The card is scoped by its sibling, not by :has, so browsers
+   without :has still get it; the checked wash and rail use :has(:checked), and the accent-filled
+   box itself is the fallback for the checked state. */
+.phrase-line ~ .confirm-saved {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-3, 0.75rem);
+    padding: var(--space-3, 0.75rem) var(--space-4, 1rem);
+    background: var(--bg-inset, #0d1117);
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 8px);
+    color: var(--text-primary, #c9d1d9);
+    font-size: var(--font-size-sm, 0.8rem);
+    line-height: 1.45;
+    cursor: pointer;
+    transition:
+        background-color var(--transition-fast, 150ms ease),
+        border-color var(--transition-fast, 150ms ease),
+        box-shadow var(--transition-fast, 150ms ease);
+}
+
+.phrase-line ~ .confirm-saved:hover {
+    background: var(--bg-elevated, #161b22);
+    border-color: var(--border-strong, #30363d);
+}
+
+.phrase-line ~ .confirm-saved:has(:checked) {
+    background: color-mix(in srgb, var(--accent, #58a6ff) 8%, var(--bg-inset, #0d1117));
+    border-color: color-mix(in srgb, var(--accent, #58a6ff) 52%, var(--border, #21262d));
+    box-shadow: inset 3px 0 0 var(--accent, #58a6ff);
+}
+
+.phrase-line ~ .confirm-saved:focus-within {
+    outline: 2px solid var(--focus-ring, var(--accent, #58a6ff));
+    outline-offset: 2px;
+}
+
+/* The card carries the focus ring; the box inside it does not need a second one. */
+.phrase-line ~ .confirm-saved input:focus-visible {
+    outline: none;
+}
+
+.phrase-line ~ .confirm-saved input {
+    flex: 0 0 auto;
+    width: 1.25rem;
+    height: 1.25rem;
+    margin: 0.05rem 0 0;
+    accent-color: var(--accent, #58a6ff);
+    cursor: pointer;
+}
+
+/* Without :has the box is still unmistakably ticked, not just a slightly brighter square. */
+.phrase-line ~ .confirm-saved input:checked {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #58a6ff) 22%, transparent);
+}
+
+/* The optional "stay unlocked" row stays a quiet line beside the card. */
+.phrase-line ~ .remember {
+    padding-inline: var(--space-1, 0.25rem);
+    color: var(--text-muted, #8b949e);
+}
+
+/* The three usage choices are one panel with full-width rows, so the selected tier is visible
+   without reading the radio itself. */
+.usage-choice {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: var(--space-2, 0.5rem);
+    background: var(--bg-inset, #0d1117);
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 8px);
+}
+
+.usage-choice legend {
+    padding: 0 var(--space-2, 0.5rem);
+    color: var(--text-primary, #c9d1d9);
+    font-size: var(--font-size-xs, 0.7rem);
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.usage-choice label {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3, 0.75rem);
+    min-height: 2.75rem;
+    padding: var(--space-2, 0.5rem) var(--space-3, 0.75rem);
+    color: var(--text-secondary, #8b949e);
+    border: 1px solid transparent;
+    border-radius: var(--radius-md, 6px);
+    font-size: var(--font-size-sm, 0.8rem);
+    cursor: pointer;
+    transition:
+        background-color var(--transition-fast, 150ms ease),
+        border-color var(--transition-fast, 150ms ease),
+        color var(--transition-fast, 150ms ease);
+}
+
+.usage-choice label:hover {
+    background: color-mix(in srgb, var(--bg-elevated, #161b22) 70%, transparent);
+    color: var(--text-primary, #c9d1d9);
+}
+
+.usage-choice label:has(input:checked) {
+    background: color-mix(in srgb, var(--accent, #58a6ff) 9%, var(--bg-inset, #0d1117));
+    border-color: color-mix(in srgb, var(--accent, #58a6ff) 34%, var(--border, #21262d));
+    color: var(--text-primary, #c9d1d9);
+}
+
+.usage-choice label:focus-within {
+    outline: 2px solid var(--focus-ring, var(--accent, #58a6ff));
+    outline-offset: 1px;
+}
+
+/* The row carries the focus ring for the radio it contains. */
+.usage-choice input:focus-visible {
+    outline: none;
+}
+
+.usage-choice input {
+    flex: 0 0 auto;
+    width: 1.15rem;
+    height: 1.15rem;
+    margin: 0;
+    accent-color: var(--accent, #58a6ff);
+}
+
+.usage-choice .hint {
+    margin: 0;
+    padding: var(--space-3, 0.75rem) var(--space-2, 0.5rem) var(--space-1, 0.25rem);
+    border-top: 1px solid var(--border, #21262d);
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+    line-height: 1.45;
+}
+
+/* The one next step is the only filled button on the sheet; until the box is ticked it is a
+   legible outline instead of a faded accent that still looks pressable. */
+.modal:has(.phrase-line) .modal-actions .button-primary {
+    min-height: 2.5rem;
+    padding-inline: var(--space-5, 1.25rem);
+    transition:
+        background-color var(--transition-fast, 150ms ease),
+        border-color var(--transition-fast, 150ms ease),
+        box-shadow var(--transition-fast, 150ms ease);
+}
+
+.modal:has(.phrase-line) .modal-actions .button-primary:not(:disabled) {
+    box-shadow:
+        0 1px 0 color-mix(in srgb, var(--text-inverse, #0a0c10) 18%, transparent) inset,
+        0 10px 24px -14px color-mix(in srgb, var(--accent, #58a6ff) 85%, transparent);
+}
+
+.modal:has(.phrase-line) .modal-actions .button-primary:disabled {
+    background: var(--bg-inset, #0d1117);
+    border-color: var(--border, #21262d);
+    color: var(--text-secondary, #8b949e);
+    opacity: 1;
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary, #c9d1d9) 4%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .phrase-line ~ .confirm-saved,
+    .usage-choice label,
+    .modal:has(.phrase-line) .modal-actions .button-primary {
+        transition: none;
+    }
+}
+
+/* --------------------------------------------------------------- settings */
+
+.settings-list {
+    display: grid;
+    gap: var(--space-2, 0.5rem);
+}
+
+/* ---- the settings sheet ---------------------------------------------------------------- */
+
+/* Two rows per line where there is room for them, three where there is a lot: the sheet used to be one long column
+   that the reader had to scroll through one switch at a time. */
+.settings-modal {
+    max-width: 46rem;
+}
+
+.settings-modal .modal-body {
+    /* Everything in this sheet is on the page at once, so the page gives it the whole screen instead of a slice. */
+    max-height: 86vh;
+}
+
+.settings-item input[type='checkbox'],
+.settings-item input[type='radio'] {
+    inline-size: 1.5rem;
+    block-size: 1.5rem;
+    accent-color: var(--accent, #2f81f7);
+}
+
+.settings-list {
+    display: grid;
+    gap: 0.3rem;
+    align-content: start;
+}
+
+@media (min-width: 46rem) {
+    .settings-modal .settings-list {
+        grid-template-columns: 1fr 1fr;
+    }
+}
+
+/* On a wide screen the sheet takes the width it is given and lays its rows three across: every control is on the page
+   at once, so the only thing left to save is lines. */
+@media (min-width: 80rem) {
+    .settings-modal {
+        max-width: 60rem;
+    }
+
+    .settings-modal .settings-list {
+        grid-template-columns: repeat(3, 1fr);
+    }
+}
+
+@media (min-width: 80rem) {
+    .settings-modal .modal-body {
+        max-height: 90vh;
+    }
+}
+
+@media (min-width: 110rem) {
+    .settings-modal {
+        max-width: 72rem;
+    }
+
+    .settings-modal .settings-list {
+        grid-template-columns: repeat(4, 1fr);
+    }
+}
+
+/* The sheet is one width at every window size, so its rows are two per line at every window size: three columns of
+   cards inside a 46rem sheet were cramped on a monitor and doubled on a laptop, which read as two different designs. */
+/* A change says so where it was made, and the row holds still while it says it. */
+.settings-saved {
+    color: var(--success, #3fb950);
+    font-size: var(--font-size-xs, 0.7rem);
+    white-space: nowrap;
+}
+
+.settings-saved::before {
+    content: '✓ ';
+}
+
+/* The one line under a control's name, and the label above a group: dimmer than the name they sit under, and no
+   dimmer than 4.5:1 against the card, which the muted grey in the page's tokens is not. */
+.settings-modal .settings-item > span,
+.settings-modal .settings-heading {
+    color: var(--text-secondary, #8b949e);
+}
+
+.settings-item.just-saved {
+    border-color: color-mix(in srgb, var(--success, #3fb950) 55%, var(--border, #21262d));
+}
+
+/* A destructive row has to look destructive where it sits, not only under a label that says so. */
+.settings-item.button-danger {
+    color: var(--danger, #f85149);
+    border-color: color-mix(in srgb, var(--danger, #f85149) 32%, var(--border, #21262d));
+}
+
+.settings-item.button-danger span {
+    color: color-mix(in srgb, var(--danger, #f85149) 70%, var(--text-muted, #8b949e));
+}
+
+.settings-item.button-danger:hover {
+    background: color-mix(in srgb, var(--danger, #f85149) 8%, var(--bg-inset, #0d1117));
+    border-color: color-mix(in srgb, var(--danger, #f85149) 55%, var(--border, #21262d));
+}
+
+.settings-item {
+    display: grid;
+    gap: 0.22rem;
+    min-width: 0;
+    width: 100%;
+    /* WCAG 2.2 AA asks for 24x24 CSS px; a row is the whole target, so it is taller than the text needs. */
+    min-height: 2.9rem;
+    align-content: center;
+    padding: 0.65rem 0.75rem;
+    background: var(--bg-inset, #0d1117);
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 8px);
+    color: var(--text-primary, #c9d1d9);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+/* A switch row: the words on the left, the control on the right, one line each and the control
+   centred against both. Without this the checkbox fell under the hint, small and unlabelled. */
+.settings-item.settings-control {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 0.75rem;
+}
+
+.settings-item.settings-control > strong,
+.settings-item.settings-control > span {
+    grid-column: 1;
+}
+
+.settings-item.settings-control > input[type='checkbox'] {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    justify-self: end;
+    inline-size: 1.5rem;
+    block-size: 1.5rem;
+    margin: 0;
+    accent-color: var(--accent, #2f81f7);
+}
+
+.settings-item.settings-control.is-disabled {
+    cursor: not-allowed;
+    opacity: 0.7;
+}
+
+/* A choice row: the words on the left, the select on the right, and the row itself is the container
+   so the select drops under the words when this card is narrow rather than when the window is. */
+.settings-item.settings-choice {
+    container-type: inline-size;
+    grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.settings-item.settings-choice > select {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    justify-self: end;
+    /* The page's select rule asks for 100%; here the row widths decide, and 11rem is the floor. */
+    inline-size: auto;
+    min-inline-size: 11rem;
+    /* WCAG 2.2 AA asks for 24x24 CSS px; a select on a phone is the whole target. */
+    min-block-size: 2.75rem;
+}
+
+/* Below this the words and an 11rem select stop sharing a line: the select takes the next row and its
+   full width. The threshold is the card's own content width, so a phone card wraps while a wide
+   desktop card keeps the select on the right. */
+@container (max-width: 24rem) {
+    .settings-item.settings-choice > select {
+        grid-column: 1;
+        grid-row: 3;
+        justify-self: stretch;
+        inline-size: 100%;
+        margin-block-start: 0.35rem;
+    }
+}
+
+/* The dots beside the Theme sentence are drawn from the palette that sentence names, so they repaint
+   with the theme instead of describing a fixed one. They sit inside the hint span, are sized here
+   rather than inherited, and stay on the same line as the words on a phone. */
+.theme-swatch {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.15rem;
+    margin-inline-end: 0.35rem;
+    vertical-align: middle;
+    line-height: 1;
+}
+
+.theme-swatch-dot {
+    display: block;
+    inline-size: 0.45rem;
+    block-size: 0.45rem;
+    border: 1px solid var(--border-strong, #30363d);
+    border-radius: 50%;
+}
+
+.theme-swatch-dot:nth-child(1) {
+    background: var(--bg-primary, #0a0c10);
+}
+
+.theme-swatch-dot:nth-child(2) {
+    background: var(--accent, #2f81f7);
+}
+
+.theme-swatch-dot:nth-child(3) {
+    background: var(--accent-alt, #a371f7);
+}
+
+.settings-item:hover {
+    border-color: var(--border-strong, #30363d);
+    background: var(--bg-elevated, #161b22);
+}
+
+.settings-item span {
+    color: var(--text-muted, #8b949e);
+    font-size: 0.78rem;
+    line-height: 1.4;
+}
+
+.settings-item span.settings-warn {
+    color: var(--warning, #d29922);
+}
+
+/* The account id is the one value a person copies out and compares elsewhere: monospace keeps
+   its pairs of hex legible, and the Copy chip says the row is the control that copies it. */
+.settings-item.has-action {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+}
+
+.settings-item.has-action > strong {
+    grid-column: 1;
+    grid-row: 1;
+}
+
+.settings-item > .settings-value {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.01em;
+}
+
+.settings-item.has-action > .settings-value {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    color: var(--text-secondary, #8b949e);
+}
+
+.settings-item > .settings-action {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: start;
+    padding: 0.05rem 0.42rem;
+    border: 1px solid var(--border-strong, #30363d);
+    border-radius: 999px;
+    color: var(--text-secondary, #8b949e);
+    font-size: 0.64rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    line-height: 1.6;
+    text-transform: uppercase;
+    white-space: nowrap;
+    transition:
+        color var(--transition-fast, 150ms ease),
+        border-color var(--transition-fast, 150ms ease);
+}
+
+.settings-item:hover > .settings-action,
+.settings-item:focus-visible > .settings-action {
+    color: var(--text-primary, #c9d1d9);
+    border-color: var(--accent, #2f81f7);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .settings-item > .settings-action {
+        transition: none;
+    }
+}
+
+/* The name of a row is the thing to read; the line under it is an explanation. The gap between the two sizes was
+   small enough that a pane read as one texture. */
+.settings-item > strong {
+    font-size: 0.95rem;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    overflow-wrap: break-word;
+}
+
+/* An account id is sixty-four characters with nothing to break on; without this the row is wider than a phone. */
+.settings-item > span,
+.settings-pane-status,
+.settings-result strong {
+    overflow-wrap: anywhere;
+}
+
+/* A row that only states a fact: no hover lift, because there is nothing to press. */
+.settings-stamp,
+.settings-stamp:hover {
+    background: var(--bg-inset, #0d1117);
+    border-color: var(--border, #21262d);
+    cursor: default;
+}
+
+/* The invite row holds a field rather than a switch: its surface is not something to press, so it
+   keeps the flat card and the plain cursor, and its field and button stay inside the card's width
+   at every sheet width instead of pushing the page sideways. */
+.settings-invite,
+.settings-invite:hover {
+    background: var(--bg-inset, #0d1117);
+    border-color: var(--border, #21262d);
+    cursor: default;
+}
+
+.settings-invite .settings-invite-field {
+    min-width: 0;
+}
+
+.settings-invite .settings-invite-use {
+    justify-self: start;
+    width: auto;
+    cursor: pointer;
+}
+
+.settings-heading {
+    margin: 0.45rem 0 0.25rem;
+    color: var(--text-muted, #8b949e);
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.09em;
+}
+
+/* A group starts where the last one stopped: the space above a label is what says a new question is beginning. */
+.settings-list + .settings-heading {
+    margin-top: 1.15rem;
+}
+
+/* Connected places: one row per sign-in, with the timestamps in the muted voice. */
+.places-list {
+    display: grid;
+    gap: var(--space-2, 0.5rem);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.places-row {
+    display: grid;
+    gap: 0.15rem;
+    padding: 0.55rem 0.75rem;
+    background: var(--bg-inset, #0d1117);
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 8px);
+}
+
+.places-row strong {
+    color: var(--text-primary, #c9d1d9);
+    font-weight: 600;
+}
+
+.places-row span {
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+}
+
+/* The action belongs to its row: one place ends, not every place, so it sits under the name it
+   names rather than in a bar of its own. */
+.places-row .places-signout {
+    justify-self: start;
+    width: auto;
+    margin-top: 0.2rem;
+    padding: 0.15rem 0.5rem;
+    font-size: var(--font-size-xs, 0.7rem);
+}
+
+/* Count activity: one line per change, read where the count is. No scroll box and no per-row
+   action — the list is capped at a score of lines, so it stays a reading and not a second list
+   to manage. */
+.activity-block {
+    display: grid;
+    gap: 0.3rem;
+}
+
+.activity-list {
+    display: grid;
+    gap: 0.3rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.activity-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.2rem 0.6rem;
+    padding: 0.5rem 0.65rem;
+    background: var(--bg-inset, #0d1117);
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 8px);
+    color: var(--text-secondary, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.activity-bookmark {
+    flex-basis: 100%;
+    color: var(--text-primary, #c9d1d9);
+    font-weight: 600;
+}
+
+/* The cause and the moment are one reading; the count is the change that came out of it. */
+.activity-meta {
+    display: flex;
+    flex: 1 1 14rem;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.1rem 0.45rem;
+    min-width: 0;
+}
+
+.activity-change {
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: flex-end;
+    gap: 0.1rem 0.45rem;
+    margin-left: auto;
+    padding-left: 0.5rem;
+    border-left: 1px solid color-mix(in srgb, var(--border, #21262d) 65%, transparent);
+    text-align: right;
+}
+
+.activity-when {
+    color: var(--text-muted, #8b949e);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.activity-device,
+.activity-cause {
+    color: var(--text-secondary, #8b949e);
+}
+
+.activity-count {
+    color: var(--text-primary, #c9d1d9);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.activity-slot {
+    color: var(--text-muted, #8b949e);
+    font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 40rem) {
+    .activity-change {
+        inline-size: 100%;
+        justify-content: flex-start;
+        margin-left: 0;
+        padding-left: 0;
+        border-left: 0;
+        text-align: left;
+    }
+}
+
+/* ----------------------------------------------------------------- status */
+
+/* The page's one transient line. It sits at the foot of the viewport rather than in the masthead: a
+   message about a write should not cover the About/Docs links or the toolbar that started it. The
+   surface reads as a snackbar — solid, square enough to be a message, and click-through except for
+   the one action it may carry. */
+.status {
+    position: fixed;
+    left: auto;
+    right: var(--space-4, 1rem);
+    bottom: calc(var(--space-4, 1rem) + env(safe-area-inset-bottom, 0px));
+    z-index: 45;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2, 0.5rem);
+    max-width: min(calc(100vw - 2rem), 35rem);
+    margin: 0;
+    padding: 0.7rem 0.95rem;
+    background: var(--bg-elevated, #161b22);
+    color: var(--text-primary, #c9d1d9);
+    border: 1px solid var(--border-strong, #30363d);
+    border-left: 3px solid var(--accent, #58a6ff);
+    border-radius: var(--radius-lg, 8px);
+    font-size: var(--font-size-sm, 0.8rem);
+    line-height: 1.45;
+    box-shadow:
+        0 1px 0 color-mix(in srgb, var(--text-primary, #c9d1d9) 6%, transparent) inset,
+        0 18px 38px -18px var(--shadow-color, rgba(0, 0, 0, 0.5)),
+        0 4px 12px -6px var(--shadow-color, rgba(0, 0, 0, 0.5));
+    opacity: 0;
+    transform: translateY(0.5rem);
+    pointer-events: none;
+    transition: opacity var(--transition-base, 200ms ease), transform var(--transition-base, 200ms ease);
+}
+
+.status.visible {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+.status button {
+    margin-left: 0;
+    padding: 0.2rem 0.6rem;
+    background: color-mix(in srgb, var(--accent, #58a6ff) 10%, transparent);
+    color: var(--accent, #58a6ff);
+    border: 1px solid color-mix(in srgb, var(--accent, #58a6ff) 55%, transparent);
+    border-radius: var(--radius-full, 999px);
+    font: inherit;
+    font-size: inherit;
+    cursor: pointer;
+    /* The surface itself is click-through; the one control inside it is not. */
+    pointer-events: auto;
+}
+
+.status button:hover,
+.status button:focus-visible {
+    background: color-mix(in srgb, var(--accent, #58a6ff) 18%, transparent);
+    border-color: var(--accent, #58a6ff);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .status {
+        transition: none;
+    }
+}
+
+/* --------------------------------------------------------------- responsive */
+
+@media (max-width: 40rem) {
+    .shell {
+        padding: var(--space-3, 0.75rem) var(--space-3, 0.75rem) var(--space-6, 1.5rem);
+    }
+
+    /* On a phone the list is the screen: the introduction goes, the title shrinks, and the two
+       actions become icons so the controls fit one row under the search field. */
+    .masthead {
+        margin-bottom: var(--space-2, 0.5rem);
+    }
+
+    .masthead h1 {
+        font-size: var(--font-size-lg, 1.15rem);
+    }
+
+    .lede {
+        display: none;
+    }
+
+    /* The phone has no spare corner, so the message spans the width instead of growing a column:
+       the sentence stays left-aligned and the action drops to its own row rather than squeezing it. */
+    .status {
+        left: var(--space-3, 0.75rem);
+        right: var(--space-3, 0.75rem);
+        bottom: calc(var(--space-3, 0.75rem) + env(safe-area-inset-bottom, 0px));
+        display: grid;
+        justify-items: start;
+        gap: var(--space-2, 0.5rem);
+        max-width: none;
+        text-align: left;
+        border-radius: var(--radius-lg, 8px);
+    }
+
+    .status button {
+        justify-self: start;
+    }
+
+    .add {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    /* Add takes the room; Cancel keeps a comfortable fixed target beside it. Both are thumb height. */
+    .add-actions {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 5.5rem;
+        gap: var(--space-2, 0.5rem);
+    }
+
+    .add-button {
+        width: 100%;
+        min-height: 2.5rem;
+    }
+
+    .add-actions .button {
+        min-height: 2.5rem;
+    }
+
+    /* Two lines of controls and a heading fitted into 120px of a phone screen: every pixel here is one the first
+       bookmark does not get. */
+    .masthead {
+        margin-bottom: 0.1rem;
+    }
+
+    .masthead h1 {
+        font-size: 1rem;
+        line-height: 1.2;
+        margin: 0;
+    }
+
+    .toolbar {
+        flex-wrap: wrap;
+        gap: 0.2rem;
+        padding: 0.05rem 0 0.15rem;
+    }
+
+    .search input {
+        height: 2.5rem;
+        padding: 0.35rem 0.55rem 0.35rem 1.9rem;
+    }
+
+    /* A phone has no `/` key, so the keycap would point at nothing. */
+    .search-key {
+        display: none;
+    }
+
+    .toolbar .button {
+        flex: 0 0 auto;
+        width: 2.5rem;
+        height: 2.5rem;
+        min-height: 2.5rem;
+        padding: 0;
+    }
+
+    .search {
+        flex: 1 1 100%;
+    }
+
+    /* One select and four icon buttons: a second select made a crowded, clipped row. */
+    .sort {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+
+    .sort select {
+        width: 100%;
+        min-width: 0;
+        height: 2.5rem;
+        padding-block: 0;
+    }
+
+    .toolbar .button-label {
+        display: none;
+    }
+
+    .toolbar .button-icon {
+        display: block;
+        width: 1.15rem;
+        height: 1.15rem;
+    }
+
+    .vault-status {
+        margin: var(--space-1, 0.25rem) 0;
+    }
+
+    .row-actions {
+        opacity: 1;
+    }
+
+    /* A phone has no room for six columns. Six fixed tracks and two flexible ones inside 390px left the name at 0px
+       and the address at 5px: a row became a tile, a number, a date and three buttons with nothing naming it. Two
+       lines instead — the name and address on the left, the count and the day together as one right-hand pair, the
+       actions spanning both lines — and the drawn header goes, because nothing lines up under it any more.
+       The count and the day get a track each, not a shrink-to-fit box: a table keeps its columns
+       when every row's number and date are different widths. */
+    .row {
+        grid-template-columns: minmax(0, 1fr) 2.5rem 4.25rem auto;
+        grid-template-areas:
+            'link uses when actions'
+            'addr uses when actions';
+        column-gap: 0.45rem;
+        row-gap: 0.12rem;
+        align-items: center;
+        padding: 0.3rem var(--space-1, 0.25rem);
+        border-bottom: 1px solid color-mix(in srgb, var(--border, #21262d) 65%, transparent);
+        border-radius: 0;
+    }
+
+    /* Rows touch, so the hairline is the only thing between them rather than a line plus a gap. */
+    .list:not([data-view='pills']) {
+        gap: 0;
+    }
+
+    /* The collected list carries one more cell for its checkbox. */
+    #collected-list .row {
+        grid-template-columns: 1.75rem minmax(0, 1fr) 2.5rem 4.25rem auto;
+        grid-template-areas:
+            'pick link uses when actions'
+            'pick addr uses when actions';
+    }
+
+    /* Fill the track the grid gives each of them, so every row's uses and day start on the same
+       edge. Pills keep their own inline sizing. */
+    .list:not([data-view='pills']) .row > .clicks {
+        width: 2.5rem;
+    }
+
+    .list:not([data-view='pills']) .row > .row-when {
+        width: 4.25rem;
+    }
+
+    /* The collected table's desktop placements sit later in this file; name the mobile cells with
+       an id so the link does not stretch across the count and the day again. */
+    #collected-list .row > .row-link {
+        grid-area: link;
+    }
+
+    #collected-list .row > .row-host {
+        grid-area: addr;
+    }
+
+    #collected-list .row > .clicks {
+        grid-area: uses;
+    }
+
+    #collected-list .row > .row-when {
+        grid-area: when;
+    }
+
+    #collected-list .row > .row-actions {
+        grid-area: actions;
+    }
+
+    /* The last row closes the list rather than trailing a rule into the page. */
+    .row:last-child,
+    #collected-list .row:last-child {
+        border-bottom: 0;
+    }
+
+    .row > .row-pick {
+        grid-area: pick;
+        align-self: center;
+    }
+
+    .row > .row-link {
+        grid-area: link;
+    }
+
+    .row > .row-host {
+        grid-area: addr;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    /* The count and the day are one pair on the right, not two numbers in two rows: both end on
+       the same edge and a hairline says they belong together. */
+    .row > .clicks,
+    .row > .row-when {
+        justify-self: end;
+        align-self: center;
+        text-align: right;
+    }
+
+    .row > .clicks {
+        grid-area: uses;
+        min-width: 2.5ch;
+        font-size: calc(var(--bookmark-font-size, 1rem) * 0.78);
+    }
+
+    .row > .row-when {
+        grid-area: when;
+        padding-left: 0.45rem;
+        border-left: 1px solid color-mix(in srgb, var(--border, #21262d) 55%, transparent);
+        white-space: nowrap;
+    }
+
+    .row-head {
+        display: none;
+    }
+
+    .row > .row-actions {
+        grid-area: actions;
+        gap: 0;
+    }
+
+    /* A thumb needs a target, not a 1.85rem icon: every row action is a 40px square, with the
+       icon centred in it and no gap eating the name's width. */
+    .row > .row-actions .icon-button {
+        width: 2.5rem;
+        height: 2.5rem;
+        padding: 0;
+        place-items: center;
+    }
+
+    .row > .row-actions .icon-button svg {
+        width: 1.1rem;
+        height: 1.1rem;
+    }
+
+    /* The collected row's actions are words rather than icons; they keep their text but take the
+       same thumb height, and the more button becomes the square its glyph already looks like. */
+    .row > .row-actions .button {
+        height: 2.5rem;
+        min-height: 2.5rem;
+    }
+
+    .row > .row-actions .collected-more {
+        width: 2.5rem;
+        padding: 0;
+    }
+
+    /* The lettered tile is the first thing to go when the line is short: it repeats the first letter of the name
+       that is right beside it, and it costs the name a third of its space. */
+    .row > .row-link .tile {
+        display: none;
+    }
+
+    .row > .row-link {
+        padding: 0.1rem 0;
+    }
+
+    /* The collected row indents a grouped child through its link; with the link no longer spanning columns, the
+       indent moves to the row. */
+    .collected-list .row[data-depth='1'] {
+        padding-left: 1rem;
+    }
+
+    .collected-list .row[data-depth='2'] {
+        padding-left: 2rem;
+    }
+
+    #collected-list .row[data-depth='1'] .row-link,
+    #collected-list .row[data-depth='2'] .row-link {
+        padding-left: 0;
+    }
+
+    /* The exclusion rule is its own row on a phone, after the selection's primary actions. */
+    .collected-rule {
+        flex: 1 1 100%;
+        padding: 0.4rem 0 0;
+        border-left: 0;
+        border-top: 1px solid var(--border, #2a2f36);
+    }
+
+    .collected-scope {
+        flex: 1 1 auto;
+    }
+
+    .collected-scope select {
+        max-width: 100%;
+    }
+
+    /* Pills are a reading view but still a target: a little more space between them and a full
+       thumb height on every chip. */
+    .list[data-view='pills'] {
+        gap: 0.5rem;
+        padding-top: 0.5rem;
+    }
+
+    .list[data-view='pills'] .row {
+        min-height: 2.25rem;
+        padding: 0.35rem 0.7rem;
+        border-bottom: 0;
+        border-radius: var(--radius-full, 999px);
+    }
+}
+
+/* At 320px three thumb-sized action targets eat most of the line: the number and day tracks give
+   back what they can, but the targets themselves never get smaller. */
+@media (max-width: 26rem) {
+    .row {
+        grid-template-columns: minmax(0, 1fr) 2.25rem 3.5rem auto;
+        column-gap: 0.3rem;
+    }
+
+    #collected-list .row {
+        grid-template-columns: 1.5rem minmax(0, 1fr) 2.25rem 3.5rem auto;
+    }
+
+    .list:not([data-view='pills']) .row > .clicks {
+        width: 2.25rem;
+    }
+
+    .list:not([data-view='pills']) .row > .row-when {
+        width: 3.5rem;
+    }
+}
+
+/* A refused address marks the field, not only the corner of the screen. */
+.field input.invalid,
+.field textarea.invalid {
+    border-color: var(--danger, #f85149);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+    }
+}
+
+
+/* ---------------------------------------------------------------- collected links */
+
+/* The extension's rows, below the vault's own. The markup is the vault's row, so pills and list both come for
+   free; only the heading, the rule above it and the indentation of a grouped row are this section's own. */
+/* ---- rules, below the collected list ---------------------------------------------------- */
+
+.rules {
+    margin-top: 2rem;
+}
+
+/* Rules are reference material: they belong to the list/table view and start closed, so the everyday pill view is not
+   a wall of settings. Opening the summary is a deliberate act. */
+.rules > summary {
+    cursor: pointer;
+    list-style: none;
+}
+.rules > summary::-webkit-details-marker { display: none; }
+.rules > summary::after {
+    content: '▾';
+    margin-left: 0.4rem;
+    color: var(--text-muted, #8b949e);
+    font-size: 0.75em;
+}
+.rules[open] > summary::after { content: '▴'; }
+.rules-body { margin-top: 0.75rem; }
+
+.rules-actions {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin: 0 0 0.75rem;
+}
+
+.rules .settings-item.settings-rule {
+    grid-template-columns: minmax(8rem, auto) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+/* On a phone the three columns left the explanation about 47px wide and taller than the card.
+   The site and its tools share the first line; the sentence gets the whole width under them. */
+@media (max-width: 40rem) {
+    .rules .settings-item.settings-rule {
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: start;
+        gap: 0.35rem 0.6rem;
+    }
+
+    .rules .settings-item.settings-rule > strong {
+        grid-column: 1;
+        grid-row: 1;
+    }
+
+    .rules .settings-item.settings-rule > .rule-tools {
+        grid-column: 2;
+        grid-row: 1;
+        justify-self: end;
+    }
+
+    .rules .settings-item.settings-rule > span:not(.rule-tools) {
+        grid-column: 1 / -1;
+        grid-row: 2;
+    }
+}
+
+.rule-remove {
+    font-size: 0.75rem;
+    padding: 0.24rem 0.55rem;
+}
+
+.pill {
+    padding: 0.08rem 0.5rem;
+    border: 1px solid var(--border, #21262d);
+    border-radius: 999px;
+    color: var(--text-muted, #8b949e);
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+
+.collected {
+    margin-top: 1.75rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border, #2a2f36);
+}
+
+.collected-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.5rem;
+    margin: 0 0 0.35rem;
+    font-size: 1rem;
+    font-weight: 600;
+}
+
+.collected-count {
+    color: var(--text-muted, #8b949e);
+    font-size: 0.875rem;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+}
+
+.collected .view-hint {
+    margin: 0 0 0.5rem;
+}
+
+/* A grouped row holds the rows under it, and the indent is the only thing that says so. Pills never indent: a
+   chip is a chip, and its count already states what it rolls up. */
+.collected-list .row[data-depth='1'] .row-link {
+    padding-left: 1rem;
+}
+
+.collected-list .row[data-depth='2'] .row-link {
+    padding-left: 2rem;
+}
+
+.collected-list[data-view='pills'] .row .row-link {
+    padding-left: 0;
+}
+
+.collected-add {
+    white-space: nowrap;
+}
+
+
+
+/* ------------------------------------------------------------------ collected: bulk selection */
+
+/* A collected row gains one cell for its checkbox, so this list carries seven tracks where the vault's own carries
+   six. The link still covers the tile and the name, which is the target a person aims at. */
+.collected-list .row {
+    grid-template-columns: 1.75rem 2.125rem minmax(0, 1.2fr) minmax(0, 1fr) 4rem 5.5rem 6rem;
+}
+
+.collected-list .row-link {
+    grid-column: 2 / 4;
+}
+
+.collected-list .row-head .row-pick,
+.collected-list .row .row-pick {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    /* The box is 13 px; the target a thumb aims at is the cell, and WCAG asks for 24. */
+    min-width: 1.5rem;
+    min-height: 1.5rem;
+    cursor: pointer;
+}
+
+/* Pills are a reading view: no checkbox, no bar, nothing to press. */
+.list[data-view='pills'] .row .row-pick {
+    display: none;
+}
+
+.list[data-view='pills'] .row-head {
+    display: none;
+}
+
+.collected-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0 0 0.6rem;
+    padding: 0.45rem 0.6rem;
+    border: 1px solid var(--border, #2a2f36);
+    border-left: 3px solid var(--accent, #58a6ff);
+    border-radius: var(--radius-md, 6px);
+    background: var(--bg-elevated, #161b22);
+}
+
+/* The count is the state of the selection, so it gets the shape of one rather than another grey sentence. */
+.collected-bar-count {
+    margin-right: auto;
+    padding: 0.12rem 0.5rem;
+    border: 1px solid color-mix(in srgb, var(--accent, #58a6ff) 26%, var(--border, #2a2f36));
+    border-radius: var(--radius-full, 999px);
+    background: color-mix(in srgb, var(--accent, #58a6ff) 8%, var(--bg-inset, #0d1117));
+    color: var(--text-secondary, #c9d1d9);
+    font-size: var(--font-size-xs, 0.72rem);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+/* The scope and its button are one decision, so they travel together and sit apart from Dismiss. */
+.collected-rule {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding-left: 0.55rem;
+    border-left: 1px solid var(--border, #2a2f36);
+}
+
+.collected-scope {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.collected-scope-label {
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+    white-space: nowrap;
+}
+
+.collected-scope select {
+    /* The page-wide select rule asks for 100%; beside the visible label this one takes its words. */
+    width: auto;
+    max-width: 100%;
+    padding: 0.2rem 0.4rem;
+    border: 1px solid var(--border, #2a2f36);
+    border-radius: var(--radius-md, 6px);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: var(--font-size-xs, 0.75rem);
+}
+
+/* ---------------------------------------------------------------- control density (audit phase 1) */
+
+/* The toolbar is a search and a cluster of actions. The search took the whole row and pushed five controls into the
+   last few centimetres; it now stops growing where a query stops being readable. */
+.toolbar .search {
+    max-inline-size: 26rem;
+    flex: 1 1 16rem;
+}
+
+/* ---------------------------------------------------------------- control density (audit phase 3) */
+
+/* The phrase is exactly thirteen words, so the field says how many it holds: without it a person finds out by
+   being refused. */
+.word-count {
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted, #8b949e);
+}
+
+.word-count.is-short {
+    color: var(--warning, #d29922);
+}
+
+.word-count.is-over {
+    color: var(--danger, #f85149);
+}
+
+/* The reasoning behind the remember switch is worth reading once and not worth four lines above the button. */
+.remember-more {
+    margin: -0.2rem 0 0.2rem;
+}
+
+.remember-more > summary {
+    cursor: pointer;
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.72rem);
+    min-height: 1.75rem;
+    display: flex;
+    align-items: center;
+}
+
+.remember-more > summary:hover {
+    color: var(--text-primary, #c9d1d9);
+}
+
+/* The sentence that matters most sits above the field at normal contrast, not under the buttons in grey. */
+.lock-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    border: 1px solid color-mix(in srgb, var(--warning, #d29922) 45%, var(--border, #21262d));
+    background: color-mix(in srgb, var(--warning, #d29922) 8%, transparent);
+    color: var(--text-primary, #c9d1d9);
+    border-radius: var(--radius-lg, 8px);
+    padding: 0.7rem 0.8rem;
+    margin: 0 0 1rem;
+    font-size: var(--font-size-sm, 0.85rem);
+    line-height: 1.5;
+}
+
+.lock-note-icon {
+    display: inline-flex;
+    flex: none;
+    margin-top: 0.1rem;
+    color: var(--warning, #d29922);
+}
+
+.lock-note-icon svg {
+    width: 1.1rem;
+    height: 1.1rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+/* ---------------------------------------------------------------- control density (audit phase 2) */
+
+/* Export, import and the icon actions, behind one labelled summary. The label names what is inside: an unlabelled
+   chevron is a guess, and these are the rows a person comes back for once. */
+.settings-more {
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 8px);
+    padding: 0.2rem 0.5rem 0.2rem;
+    margin-top: 0.35rem;
+}
+
+.settings-more > summary {
+    cursor: pointer;
+    min-height: 2.5rem;
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    color: var(--text-primary, #c9d1d9);
+    font-weight: 600;
+    list-style: none;
+}
+
+.settings-more > summary::-webkit-details-marker {
+    display: none;
+}
+
+/* A disclosure that looks like a row still has to say it opens: a border-drawn chevron turns
+   over when the advanced actions are showing, without adding a glyph to the readable name. */
+.settings-more > summary::after {
+    content: '';
+    flex: 0 0 auto;
+    inline-size: 0.5rem;
+    block-size: 0.5rem;
+    margin-inline-start: auto;
+    border-right: 2px solid var(--text-muted, #8b949e);
+    border-bottom: 2px solid var(--text-muted, #8b949e);
+    transform: translateY(-0.15rem) rotate(45deg);
+    transition: transform var(--transition-fast, 150ms ease);
+}
+
+.settings-more[open] > summary::after {
+    transform: translateY(0.1rem) rotate(225deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .settings-more > summary::after {
+        transition: none;
+    }
+}
+
+.settings-more[open] > summary {
+    border-bottom: 1px solid var(--border, #21262d);
+    margin-bottom: 0.4rem;
+}
+
+/* ---------------------------------------------------------------- the sync indicator */
+
+/* One icon, three states, colour and nothing else: off is grey, on is the accent, a problem is the warning. The
+   words live in the label, so nothing here is colour-only.
+   The toolbar's icons are hidden on wide screens, where the buttons carry words instead — but this button has no
+   label, so its icon is the whole control and stays. Without this it was an empty box with a tooltip. */
+.sync-indicator .button-icon {
+    display: block;
+}
+
+
+.sync-indicator[data-state='off'] {
+    color: var(--text-muted, #8b949e);
+}
+
+.sync-indicator[data-state='on'] {
+    color: var(--accent, #2f81f7);
+}
+
+.sync-indicator[data-state='error'] {
+    color: var(--warning, #d29922);
+}
+
+/* A sync that is actually moving says so: the cloud pulses while the line under the list reads
+   "Syncing…". The words carry the state; the motion is only a second cue, so it is dropped when
+   the person asked for reduced motion. */
+.sync-indicator[data-busy='true'] .button-icon {
+    animation: sync-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes sync-pulse {
+    0%, 100% { opacity: 0.45; transform: scale(0.94); }
+    50% { opacity: 1; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sync-indicator[data-busy='true'] .button-icon {
+        animation: none;
+        opacity: 1;
+    }
+}
+
+/* ---------------------------------------------------------------- settings as a page */
+
+/* The sheet became a view: it takes the width of the page, it has a heading and a way back, and the list is not
+   behind it. Only the frame changes here — the rows, chips and sections are the same ones the sheet drew. */
+.settings-page {
+    display: block;
+    max-width: 52rem;
+    margin: 0 auto;
+    padding: 0 0 4rem;
+}
+
+.settings-page-head {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+    margin: 0 0 1.25rem;
+}
+
+.settings-page-title {
+    font-size: 1.5rem;
+    margin: 0;
+    letter-spacing: -0.01em;
+}
+
+.settings-page-back .button-label {
+    margin-left: 0.15rem;
+}
+
+/* Two columns of rows where the page has the room. The sections stay in one order — the chips are the map — and
+   only the rows inside each one spread. */
+/* A sidebar is a map and a pane is a place. Five panes need no search field of their own: the labels are the index,
+   and the address names the one that is open (`#/settings/sync`), so a support answer can be a link. On a phone the
+   map is the first screen and a pane is pushed over it, the way every list-and-detail settings screen works. */
+.settings-page {
+    max-width: 68rem;
+}
+
+.settings-page-body {
+    display: grid;
+    grid-template-columns: 14.5rem minmax(0, 1fr);
+    gap: 2rem;
+    align-items: start;
+}
+
+/* The field is part of the map: it narrows the map when the words are known, and it is the first thing `/` reaches. */
+.settings-search-wrap {
+    position: relative;
+    grid-column: 1 / -1;
+    margin: 0 0 0.5rem;
+}
+
+.settings-search {
+    inline-size: 100%;
+    margin: 0;
+    /* Room for the magnifier and the one clear control, without the field's text running under either. */
+    padding: 0.5rem 2.3rem 0.5rem 2.15rem;
+    border: 1px solid var(--border, #21262d);
+    border-radius: 0.55rem;
+    background: var(--bg-inset, #0d1117);
+    color: var(--text-primary, #c9d1d9);
+    font: inherit;
+    font-size: 0.88rem;
+}
+
+.settings-search::-webkit-search-cancel-button {
+    display: none;
+}
+
+.settings-search::placeholder {
+    color: var(--text-muted, #8b949e);
+}
+
+.settings-search-icon {
+    position: absolute;
+    left: 0.65rem;
+    top: 50%;
+    display: grid;
+    place-items: center;
+    width: 1rem;
+    height: 1rem;
+    transform: translateY(-50%);
+    color: var(--text-muted, #8b949e);
+    pointer-events: none;
+}
+
+.settings-search-icon svg {
+    width: 1rem;
+    height: 1rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.settings-search-clear {
+    position: absolute;
+    right: 0.3rem;
+    top: 50%;
+    display: grid;
+    place-items: center;
+    width: 1.9rem;
+    height: 1.9rem;
+    padding: 0;
+    transform: translateY(-50%);
+    border: 1px solid transparent;
+    border-radius: var(--radius-md, 6px);
+    background: transparent;
+    color: var(--text-muted, #8b949e);
+    font: inherit;
+    font-size: 1rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.settings-search-clear:hover,
+.settings-search-clear:focus-visible {
+    color: var(--text-primary, #c9d1d9);
+    background: var(--bg-hover, #1c2128);
+    border-color: var(--border, #21262d);
+}
+
+.settings-search-clear[hidden] {
+    display: none;
+}
+
+.settings-search:focus-visible {
+    outline: 2px solid var(--accent, #58a6ff);
+    outline-offset: 1px;
+}
+
+.settings-results {
+    display: grid;
+    gap: 0.3rem;
+}
+
+.settings-results[hidden] {
+    display: none;
+}
+
+.settings-result {
+    display: grid;
+    gap: 0.1rem;
+    padding: 0.6rem 0.7rem;
+    border: 1px solid var(--border, #21262d);
+    border-radius: 0.55rem;
+    background: var(--bg-inset, #0d1117);
+    color: var(--text-primary, #c9d1d9);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.settings-result:hover {
+    border-color: var(--border-strong, #30363d);
+    background: var(--bg-elevated, #161b22);
+}
+
+.settings-result strong {
+    font-size: 0.92rem;
+    font-weight: 600;
+}
+
+.settings-result-detail {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    color: var(--text-secondary, #8b949e);
+    font-size: 0.8rem;
+    line-height: 1.4;
+}
+
+.settings-result-pane {
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--text-secondary, #8b949e);
+}
+
+.settings-result mark {
+    padding: 0 0.08em;
+    border-radius: 0.15em;
+    background: color-mix(in srgb, var(--accent, #58a6ff) 24%, transparent);
+    color: var(--text-primary, #e6edf3);
+}
+
+.settings-results-count {
+    margin: 0 0.2rem 0.2rem;
+    color: var(--text-secondary, #8b949e);
+    font-size: 0.85rem;
+}
+
+/* A miss is a state with a way out, not a grey sentence at the end of the map. */
+.settings-results-empty {
+    display: grid;
+    justify-items: start;
+    gap: 0.4rem;
+    margin: 0.6rem 0.2rem;
+    padding: 1rem;
+    border: 1px dashed var(--border-strong, #30363d);
+    border-radius: var(--radius-lg, 8px);
+    background: var(--bg-inset, #0d1117);
+    color: var(--text-secondary, #8b949e);
+    font-size: 0.84rem;
+}
+
+.settings-results-empty strong {
+    color: var(--text-primary, #c9d1d9);
+    font-size: 0.95rem;
+}
+
+.settings-results-empty-icon {
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-md, 6px);
+    background: var(--bg-elevated, #161b22);
+    color: var(--text-muted, #8b949e);
+}
+
+.settings-results-empty-icon svg {
+    width: 1.1rem;
+    height: 1.1rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.settings-results-clear {
+    margin-top: 0.2rem;
+}
+
+/* A result is a door, and the row it opens is marked once it is on screen. */
+.settings-item.is-found {
+    border-color: var(--accent, #58a6ff);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #58a6ff) 32%, transparent);
+}
+
+.settings-nav {
+    position: sticky;
+    top: 0.75rem;
+    display: grid;
+    gap: 0.1rem;
+    align-content: start;
+    padding-top: 0.15rem;
+}
+
+.settings-nav-item {
+    display: flex;
+    align-items: center;
+    inline-size: 100%;
+    min-height: 2.6rem;
+    padding: 0.5rem 0.75rem;
+    border: 0;
+    border-radius: 0.55rem;
+    background: transparent;
+    color: var(--text-secondary, #8b949e);
+    font: inherit;
+    font-size: 0.92rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.settings-nav-item:hover {
+    background: var(--bg-inset, #0d1117);
+    color: var(--text-primary, #c9d1d9);
+}
+
+.settings-nav-item.is-current {
+    background: color-mix(in srgb, var(--accent, #58a6ff) 16%, transparent);
+    color: var(--text-primary, #c9d1d9);
+    font-weight: 600;
+}
+
+.settings-pane {
+    min-width: 0;
+    outline: none;
+}
+
+.settings-pane:focus-visible {
+    outline: 2px solid var(--accent, #58a6ff);
+    outline-offset: 0.5rem;
+    border-radius: 0.5rem;
+}
+
+.settings-pane-head {
+    display: grid;
+    gap: 0.15rem;
+    margin: 0 0 1rem;
+}
+
+.settings-pane-title {
+    margin: 0;
+    font-size: 1.15rem;
+    letter-spacing: -0.01em;
+}
+
+/* The title is where focus lands when a pane opens; a ring around a heading reads as a text field. */
+.settings-pane-title:focus {
+    outline: none;
+}
+
+.settings-pane-status {
+    margin: 0;
+    color: var(--text-secondary, #8b949e);
+    font-size: 0.85rem;
+}
+
+/* A danger group is set apart from the settings above it: one line, a warmer label, and the row itself already
+   carries the danger colour. */
+.settings-danger {
+    padding-top: 0.55rem;
+    border-top: 1px solid color-mix(in srgb, var(--danger, #f85149) 28%, var(--border, #21262d));
+}
+
+.settings-heading:has(+ .settings-danger) {
+    color: color-mix(in srgb, var(--danger, #f85149) 72%, var(--text-secondary, #8b949e));
+}
+
+.settings-pane-back {
+    display: none;
+    justify-self: start;
+    margin-bottom: 0.35rem;
+}
+
+/* A pane is already the column, so its rows are one per line. */
+.settings-page-body .settings-list {
+    grid-template-columns: 1fr;
+}
+
+@media (min-width: 90rem) {
+    .settings-page-body .settings-list {
+        grid-template-columns: 1fr 1fr;
+    }
+}
+
+@media (max-width: 45.99rem) {
+    .settings-page {
+        max-width: none;
+    }
+
+    .settings-page-body {
+        display: block;
+    }
+
+    .settings-page-body[data-view='list'] .settings-pane-host {
+        display: none;
+    }
+
+    .settings-page-body[data-view='pane'] .settings-nav {
+        display: none;
+    }
+
+    /* One way back, not two: on a phone the page's back button returns from a pane to the list, and the pane's own
+       control stays hidden — showing both at once read as two different destinations. */
+
+    /* A row that leads somewhere says so. */
+    .settings-nav-item::after {
+        content: '›';
+        margin-left: auto;
+        font-size: 1.1rem;
+        line-height: 1;
+        color: var(--text-muted, #8b949e);
+    }
+
+    .settings-nav {
+        position: static;
+    }
+
+    .settings-nav-item {
+        min-height: 3rem;
+        border-bottom: 1px solid var(--border, #21262d);
+        border-radius: 0;
+        font-size: 1rem;
+    }
+
+    .settings-nav-item.is-current {
+        background: transparent;
+    }
+}
+
+/* Settings is its own page: its title is the h1, and the list's masthead is not also on screen. */
+body.settings-open .masthead {
+    display: none;
+}
+
+.rule-tools {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.rule-change {
+    font-size: 0.75rem;
+    padding: 0.24rem 0.55rem;
+}
+
+/* ------------------------------------------------------- first screen, narrow */
+
+@media (max-width: 40rem) {
+    .lock {
+        max-width: none;
+        margin: 1rem 0 0;
+        padding: 1.15rem;
+        border-radius: var(--radius-lg, 8px);
+    }
+
+    .lock-mark {
+        width: 2.9rem;
+        height: 2.9rem;
+        margin-bottom: 0.85rem;
+    }
+
+    .lock-welcome {
+        gap: 0.85rem;
+    }
+
+    .lock-welcome-title {
+        font-size: 1.3rem;
+    }
+
+    .lock-promises {
+        grid-template-columns: 1fr;
+    }
+
+    .lock-promises li {
+        border-top: 1px solid var(--border, #21262d);
+        border-left: 0;
+    }
+
+    .lock-promises li:first-child {
+        border-top: 0;
+    }
+
+    /* One full-width way forward, then the two quieter ways in side by side. */
+    .lock-actions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .lock-actions .button {
+        width: 100%;
+        min-height: 2.5rem;
+    }
+
+    .lock-actions .button-primary {
+        grid-column: 1 / -1;
+    }
+}
+
+@media (max-width: 26rem) {
+    .lock-actions {
+        grid-template-columns: 1fr;
+    }
+
+    .lock-actions .button-primary {
+        grid-column: auto;
+    }
+}
