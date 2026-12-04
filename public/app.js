@@ -2306,9 +2306,14 @@ async function reconcileRows() {
   if (!state.rowHydrated) {
     /* Load the rows already on this device, but do not put them on screen yet: the local
        document may hold an edit this device made offline, and capture below turns that edit into
-       rows before the rebuilt document replaces the screen. */
-    await engine.hydrate();
+       rows before the rebuilt document replaces the screen. A place with no local vault at all
+       has nothing to preserve, so it takes the one-time manifest instead. */
+    const hydrated = await engine.hydrate();
     state.rowHydrated = true;
+    if (!hydrated && holdsNothing()) {
+      await pullRowManifest();
+      absorbed = applyRowsToState(engine.document()) || absorbed;
+    }
   }
 
   await engine.capture(state.document);
