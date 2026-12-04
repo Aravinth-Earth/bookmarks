@@ -27,6 +27,7 @@ import {
   nextRevision,
   openRow,
   parseRevision,
+  pruneCountRecords,
   pruneDeletedRecords,
   rowAssociated,
   rowKeyFor,
@@ -202,7 +203,7 @@ test('a row cannot be moved to another key, kind or revision', async () => {
     /not sealed under this key/
   );
 
-  const flipped = row.ct.slice(0, -1) + (row.ct.endsWith('A') ? 'B' : 'A');
+  const flipped = (row.ct[0] === 'A' ? 'B' : 'A') + row.ct.slice(1);
   await assert.rejects(
     () => openRow({ vaultKey, hmacKey, row: { ...row, ct: flipped } }),
     /not sealed under this key/
@@ -267,6 +268,20 @@ test('a tombstone is kept for the window and then pruned', () => {
   assert.deepEqual(
     pruneDeletedRecords([dead, live], T1 + (TOMBSTONE_DAYS + 1) * DAY).map((r) => r.payload.id),
     ['bm-2']
+  );
+});
+
+test('count cells are removed only after the tombstone window, and a re-add keeps them', () => {
+  const dead = record('k', revision(T1), bookmark({ deletedAt: iso(T1) }));
+  const count = record('c', revision(T1), { id: 'bm-1', device: 'dev-1', n: 5 });
+
+  assert.equal(pruneCountRecords([count], [dead], T1 + 30 * DAY).length, 1);
+  assert.equal(pruneCountRecords([count], [dead], T1 + (TOMBSTONE_DAYS + 1) * DAY).length, 0);
+
+  const readded = record('k', revision(T2), bookmark({ name: 'Back' }));
+  assert.equal(
+    pruneCountRecords([count], [dead, readded], T1 + (TOMBSTONE_DAYS + 1) * DAY).length,
+    1
   );
 });
 

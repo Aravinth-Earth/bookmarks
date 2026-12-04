@@ -447,12 +447,12 @@ export function isDeleted(record) {
 }
 
 /**
- * The visible bookmark records: one per id, the newest revision, tombstones filtered out.
+ * The winning record for each bookmark id, tombstones included.
  *
- * This is the rule a list draws from. A deleted row stays in the store as a tombstone until its
- * retention ends; it is never returned here.
+ * A tombstone is a bookmark record like any other; keeping the winner in one place lets a caller
+ * that needs to know whether a bookmark was deleted (and when) read the same answer the list does.
  */
-export function visibleBookmarkRecords(records) {
+export function bookmarkRecordsById(records) {
   const winners = new Map();
   for (const record of records) {
     if (!record || !isObject(record.payload)) continue;
@@ -461,7 +461,17 @@ export function visibleBookmarkRecords(records) {
     const seen = winners.get(id);
     winners.set(id, seen ? mergeBookmarkRecords(seen, record) : record);
   }
-  return [...winners.values()].filter((record) => !isDeleted(record));
+  return winners;
+}
+
+/**
+ * The visible bookmark records: one per id, the newest revision, tombstones filtered out.
+ *
+ * This is the rule a list draws from. A deleted row stays in the store as a tombstone until its
+ * retention ends; it is never returned here.
+ */
+export function visibleBookmarkRecords(records) {
+  return [...bookmarkRecordsById(records).values()].filter((record) => !isDeleted(record));
 }
 
 /**
@@ -512,4 +522,21 @@ export function tombstoneExpired(record, now = Date.now) {
 /** Drop tombstones that have outlived their window; keep every live record. */
 export function pruneDeletedRecords(records, now = Date.now) {
   return records.filter((record) => !isDeleted(record) || !tombstoneExpired(record, now));
+}
+
+/**
+ * Drop the count cells whose bookmark tombstone has outlived the window.
+ *
+ * The cells must stay while the tombstone does: a device that returns inside the window has to
+ * see the deletion and the counts that belong to it, and only then are both removed. A later
+ * re-add is a bookmark record with a higher revision, so it wins over the tombstone and its
+ * cells stay.
+ */
+export function pruneCountRecords(counts, bookmarkRecords, now = Date.now) {
+  const expired = new Set();
+  for (const [id, record] of bookmarkRecordsById(bookmarkRecords)) {
+    if (isDeleted(record) && tombstoneExpired(record, now)) expired.add(id);
+  }
+  if (expired.size === 0) return counts;
+  return counts.filter((record) => !expired.has(record.payload.id));
 }
