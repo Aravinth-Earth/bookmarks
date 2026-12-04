@@ -4,10 +4,10 @@
  * Two jobs: serve the static app through the ASSETS binding while adding the site's security
  * headers, and hand /api/* to the handlers below.
  *
- * Nothing here can read a vault. A bookmark, a name, a click count and an icon arrive as one
- * AES-GCM blob sealed in the browser under a key derived from a phrase this process never sees.
- * The account id and the auth secret are the only account-shaped values it holds, and neither
- * opens anything.
+ * Nothing here can read a vault. A bookmark, a name, a count and an icon arrive as ciphertext
+ * sealed in the browser under a key derived from a phrase this process never sees — the v1 blob or
+ * the v2 rows. The account id and the auth secret are the only account-shaped values it holds, and
+ * neither opens anything.
  */
 
 import { aboutPage } from './about.js';
@@ -247,6 +247,14 @@ async function sourceDigest(request, accountId) {
 
 /** The caller's request again, at the object, carrying the source the Worker decided on. */
 function forwardTo(stub, target, request, source) {
+  /* A WebSocket upgrade is forwarded as the request itself: the runtime's handshake rides on
+     headers a reconstructed Request would have to preserve byte for byte, and this route reads
+     no source. Every other route gets the source header, set here rather than trusted from the
+     caller. */
+  if (new URL(target).pathname === '/socket') {
+    return stub.fetch(new Request(target, request));
+  }
+
   const headers = new Headers(request.headers);
   headers.set('x-vault-source', source);
 
@@ -383,6 +391,10 @@ const ROUTE_CLASS = {
   '/sessions': 'vault',
   '/status': 'signin',
   '/vault': 'vault',
+  '/sync': 'vault',
+  '/changes': 'vault',
+  '/manifest': 'vault',
+  '/socket': 'vault',
   '/usage': 'usage',
   [ICON_PATH]: 'fetch',
   [TITLE_PATH]: 'fetch'
@@ -1603,7 +1615,7 @@ async function handleApi(request, env, url) {
        refusal — and a network fault is what makes a client retry the whole blob. The declared
        length is therefore refused here, before anything is sent on. The object's own check stays
        as the backstop, because a caller can omit the length or lie about it. */
-    const cap = forward === '/vault'
+    const cap = forward === '/vault' || forward === '/sync'
       ? MAX_VAULT_BODY
       : forward === '/account'
           ? MAX_ACCOUNT_BODY
@@ -1634,6 +1646,9 @@ async function handleApi(request, env, url) {
 
       const stub = env.VAULTS.get(env.VAULTS.idFromName(accountId));
       const target = new URL(`https://vault${forward}`, 'https://vault');
+      /* The object's feed routes read their page from the query, and `forward` is only the path.
+         Carrying the caller's search here keeps `?since=` and `?cursor=` intact. */
+      target.search = url.search;
       return forwardTo(stub, target, request, await sourceDigest(request, accountId));
     });
   }
