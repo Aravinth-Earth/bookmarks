@@ -190,6 +190,15 @@ test('the summary carries the counters of every account and no id', async () => 
     storedChars: 84_000,
     capChars: 320_000,
     sessions: 4,
+    activePlaces: 0,
+    rows: 0,
+    rowBytes: 0,
+    reads: 0,
+    writes: 0,
+    conflicts: 0,
+    throttles: 0,
+    v2: 0,
+    v1: 2,
     disabled: 0
   });
 
@@ -234,6 +243,107 @@ test('an unreachable object keeps its row and is marked unavailable', async () =
   assert.equal(summary.accounts[1].available, false);
   assert.equal(summary.accounts[1].status, 404);
   assert.equal(summary.totals.ctChars, STATS.ctChars, 'only the readable row is summed');
+});
+
+test('the summary reads rows, places, traffic and the free-tier lower bound', async () => {
+  const stats = {
+    ...STATS,
+    protocol: 'v2',
+    blob: true,
+    blobRetiredAt: 1_700_150_000_000,
+    rows: { count: 10, bytes: 2_000, head: 12 },
+    places: { total: 2, active: 1, signedIn: 1, v1: 0, v2: 2 },
+    traffic: { day: '2023-11-16', reads: 70_000, writes: 0, conflicts: 2, throttles: 3 }
+  };
+  const { env } = fakeEnv({ ids: [FIRST], stats: () => stats });
+  const summary = await collectSummary(env, 1_700_200_000_000);
+  const row = summary.accounts[0];
+
+  assert.equal(row.protocol, 'v2');
+  assert.equal(row.blob, true);
+  assert.equal(row.blobRetiredAt, 1_700_150_000_000);
+  assert.deepEqual(row.rows, { count: 10, bytes: 2_000, head: 12 });
+  assert.deepEqual(row.places, { total: 2, active: 1, signedIn: 1, v1: 0, v2: 2 });
+  assert.deepEqual(row.traffic, { day: '2023-11-16', reads: 70_000, writes: 0, conflicts: 2, throttles: 3 });
+  assert.equal(summary.totals.v2, 1);
+  assert.equal(summary.totals.rows, 10);
+  assert.equal(summary.today.requests, 70_000);
+  assert.equal(summary.today.usedPercent, 70);
+  assert.deepEqual(summary.today.alerts, [70]);
+});
+
+test('every account field is classified metadata, and the nested counters are closed', async () => {
+  const stats = {
+    ...STATS,
+    protocol: 'v2',
+    blob: true,
+    blobRetiredAt: 1_700_150_000_000,
+    rows: { count: 10, bytes: 2_000, head: 12 },
+    places: { total: 2, active: 1, signedIn: 1, v1: 0, v2: 2 },
+    traffic: { day: '2023-11-16', reads: 4, writes: 3, conflicts: 0, throttles: 1 }
+  };
+  const { env } = fakeEnv({ ids: [FIRST], stats: () => stats });
+  const summary = await collectSummary(env, 1_700_200_000_000);
+  const row = summary.accounts[0];
+
+  /* A new field added to a row without being named here fails the build. The list is the
+     operator page's whole vocabulary; none of it can be a bookmark, a URL, a name or a key. */
+  assert.deepEqual(Object.keys(row).sort(), [
+    'available',
+    'blob',
+    'blobRetiredAt',
+    'capChars',
+    'ctChars',
+    'disabled',
+    'fingerprint',
+    'firstSetupAt',
+    'lastSignInAt',
+    'paidUntil',
+    'pausedAt',
+    'places',
+    'protocol',
+    'rows',
+    'sessions',
+    'storedChars',
+    'traffic',
+    'units',
+    'updatedAt',
+    'usedPercent',
+    'vaultVersion',
+    'via'
+  ]);
+  assert.deepEqual(Object.keys(row.rows).sort(), ['bytes', 'count', 'head']);
+  assert.deepEqual(Object.keys(row.places).sort(), ['active', 'signedIn', 'total', 'v1', 'v2']);
+  assert.deepEqual(Object.keys(row.traffic).sort(), ['conflicts', 'day', 'reads', 'throttles', 'writes']);
+
+  const keys = new Set();
+  (function walk(value) {
+    if (Array.isArray(value)) {
+      for (const entry of value) walk(entry);
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    for (const [key, entry] of Object.entries(value)) {
+      keys.add(key);
+      walk(entry);
+    }
+  })(summary);
+  for (const forbidden of ['authSecret', 'proofKey', 'sessionToken', 'ct', 'iv', 'bookmarks', 'url']) {
+    assert.equal(keys.has(forbidden), false, `${forbidden} is not a field in the summary`);
+  }
+});
+
+test('a stats answer with an unmapped field is not copied into the summary', async () => {
+  const { env } = fakeEnv({
+    ids: [FIRST],
+    stats: () => ({ ...STATS, protocol: 'v2', secretNote: 'do not copy', ct: 'sealed bytes' })
+  });
+  const summary = await collectSummary(env, 1_700_200_000_000);
+  const text = JSON.stringify(summary);
+
+  assert.equal(text.includes('do not copy'), false);
+  assert.equal(text.includes('sealed bytes'), false);
+  assert.equal(summary.accounts[0].secretNote, undefined);
 });
 
 test('the summary asks each object once', async () => {
@@ -297,7 +407,7 @@ test('the page renders the same numbers and no id or script', async () => {
   assert.equal(summary.accounts[0].id, undefined, 'the API summary has no full id');
   /* The card names what is allocated, which is what the quota is compared against; the live figure sits in each row. */
   assert.match(html, /84,000 allocated \/ 320,000/);
-  assert.match(html, /42,000 \/ 160,000 \(26%\)/, 'the percentage is the quota\'s own arithmetic');
+  assert.match(html, /<strong>26%<\/strong><span class="size-ratio"> · 42,000 \/ 160,000/, 'the percentage is the quota\'s own arithmetic');
   assert.match(html, /42,000 allocated/, 'and the disk figure is stated beside it');
   assert.doesNotMatch(html, /<script/i);
 });

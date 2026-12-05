@@ -204,6 +204,12 @@ that is still on v1 keeps the copy it knows how to read. Ending the old place in
 is what lets the last report retire it. A later v1 `PUT /vault` recreates the blob; the next
 all-v2 report retires it again.
 
+The operator account table also reads metadata only: row count, row bytes and head, live places
+in three states (active, signed in, and v1/v2), and today's counters per account (reads, writes,
+conflicts, throttles), all summed as a lower bound. Unauthenticated traffic and the Worker's own
+static replies never reach an account object, so the request figure is labelled as such rather
+than as a platform total.
+
 ## Retention
 
 A tombstone is a `bookmark` row with `deletedAt`. Clients hide the bookmark immediately and keep

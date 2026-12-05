@@ -200,6 +200,12 @@ It **cannot** see, and does not ask for:
 indexes or stores vault content. There is no audit log beyond the `by` and `reason` written on a
 disable record.
 
+The v2 fields are metadata only: `protocol`, `blob` / `blobRetiredAt`, `rows` (count, bytes and
+head), `places` (total, active, signed-in, v1 and v2), and `traffic` (today's reads, writes,
+conflicts and throttles). The request figure is a lower bound from the account objects;
+unauthenticated traffic and the Worker's own static replies never reach an object and are not in
+it.
+
 ## 7. Reading the page
 
 - **Header**: slots used, how many rows answered, when the page was generated, and that all
