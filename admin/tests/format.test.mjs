@@ -99,6 +99,39 @@ test('the cloud column tells a paused copy from an idle one', () => {
   assert.match(never, /<td data-label="Cloud"><span class="chip unavailable">no copy<\/span>/);
 });
 
+test('the table says which places are on v1 and whether the blob is still kept', () => {
+  const v1 = page({
+    protocol: 'v1',
+    places: { total: 2, active: 1, signedIn: 1, v1: 2, v2: 0 },
+    blob: true,
+    blobRetiredAt: null
+  });
+  assert.match(v1, /v1 2 · v2 0/, 'both places report v1');
+  assert.match(v1, /blob kept/);
+
+  const lastOne = page({
+    protocol: 'v2',
+    places: { total: 2, active: 0, signedIn: 2, v1: 0, v2: 2 },
+    blob: false,
+    blobRetiredAt: GENERATED
+  });
+  assert.match(lastOne, /v1 0 · v2 2/, 'the last place switched to v2');
+  assert.match(lastOne, /blob retired/);
+});
+
+test('the request strip states the alert thresholds and the one already crossed', () => {
+  const under = page({}, {}, {
+    today: { requests: 500, reads: 400, writes: 100, conflicts: 0, throttles: 0, allowance: 100_000, usedPercent: 1, alerts: [] }
+  });
+  assert.match(under, /Alert at 70% and 90%\./);
+  assert.doesNotMatch(under, /alert at 70%/);
+
+  const crossed = page({}, {}, {
+    today: { requests: 80_000, reads: 70_000, writes: 10_000, conflicts: 0, throttles: 0, allowance: 100_000, usedPercent: 80, alerts: [70] }
+  });
+  assert.match(crossed, /alert at 70%/);
+});
+
 test('the page has no trial or read-only columns any more', () => {
   const html = page();
 

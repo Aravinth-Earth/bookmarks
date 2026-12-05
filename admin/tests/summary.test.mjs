@@ -333,6 +333,35 @@ test('every account field is classified metadata, and the nested counters are cl
   }
 });
 
+test('a partial or stale stats answer cannot turn a total into NaN', async () => {
+  const broken = {
+    ...STATS,
+    rows: { count: 'many', bytes: -4 },
+    places: { total: null, active: 'x', signedIn: undefined, v1: 1.5, v2: NaN },
+    traffic: { reads: 1.5, writes: null, conflicts: 'x', throttles: -2 },
+    blobRetiredAt: 'soon'
+  };
+  const { env } = fakeEnv({ ids: [FIRST], stats: () => broken });
+  const summary = await collectSummary(env);
+  const row = summary.accounts[0];
+
+  assert.deepEqual(row.rows, { count: 0, bytes: 0, head: 0 });
+  assert.deepEqual(row.places, { total: 2, active: 0, signedIn: 2, v1: 0, v2: 0 });
+  assert.deepEqual(row.traffic, { day: '', reads: 0, writes: 0, conflicts: 0, throttles: 0 });
+  assert.equal(row.blobRetiredAt, null);
+
+  for (const value of [
+    summary.totals.rows,
+    summary.totals.rowBytes,
+    summary.totals.reads,
+    summary.totals.writes,
+    summary.today.requests,
+    summary.today.usedPercent
+  ]) {
+    assert.ok(Number.isFinite(value), 'a total is a number, never NaN');
+  }
+});
+
 test('a stats answer with an unmapped field is not copied into the summary', async () => {
   const { env } = fakeEnv({
     ids: [FIRST],
