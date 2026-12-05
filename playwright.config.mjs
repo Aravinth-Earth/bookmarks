@@ -43,7 +43,7 @@ export default defineConfig({
                route that mints a code, because creation is invite-only and the suite has no operator page. These are
                `--var` overrides of `wrangler.toml` and apply to this run only. Removed before wrangler opens it, never
                after — a state directory deleted while workerd holds it answers SQLITE_CANTOPEN. */
-          command: `rm -rf .wrangler/e2e-state-${PORT} && npx wrangler dev --port ${PORT} --ip 127.0.0.1 --local --persist-to .wrangler/e2e-state-${PORT} --var MAX_ACCOUNTS:16 --var E2E:true`,
+          command: `rm -rf .wrangler/e2e-state-${PORT} && npx wrangler dev --port ${PORT} --ip 127.0.0.1 --local --persist-to .wrangler/e2e-state-${PORT} --var MAX_ACCOUNTS:40 --var E2E:true`,
           url: `${BASE}/api/health`,
           reuseExistingServer: false,
           timeout: 180_000,

@@ -20,10 +20,11 @@ import {
 test('a new vault opens on an empty list and says so', async ({ page }) => {
   const phrase = await createVault(page);
 
-  expect(phrase.split(' ')).toHaveLength(13);
+  expect(phrase.split(' ')).toHaveLength(20);
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(0);
-  await expect(page.locator('#empty')).toContainText(/no bookmarks yet/i);
-  await expect(page.locator('#vault-status')).toContainText(/0 bookmarks/i);
+  await expect(page.locator('#empty')).toContainText(/nothing here yet/i);
+  /* An empty vault says nothing on the status line; the sentence arrives with the first bookmark. */
+  await expect(page.locator('#vault-status')).toBeEmpty();
 });
 
 test('a bookmark is added, found by search, and is still there after a lock and unlock', async ({ page }) => {

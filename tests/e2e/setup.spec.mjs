@@ -50,7 +50,10 @@ test('answering the question turns collection on and asks for the defaults', asy
 
   const defaults = page.getByRole('dialog', { name: 'How much should it keep?' });
   await expect(defaults).toBeVisible();
-  await expect(defaults.getByRole('combobox').first()).toHaveValue('addresses');
+  /* The dialog asks how long to keep collected links; a year is the default. The per-site slice is
+     chosen later, in Settings, so there is no scope field here. */
+  await expect(defaults.getByText('Keep collected links for')).toBeVisible();
+  await expect(defaults.getByRole('combobox').first()).toHaveValue('365');
 
   await defaults.getByRole('button', { name: 'Done' }).click();
   await expect(defaults).toBeHidden();
@@ -60,7 +63,8 @@ test('answering the question turns collection on and asks for the defaults', asy
 
   await visit(context, '/after-setup');
   await expect(page.locator('#collected-list .row:not(.row-head)')).toHaveCount(1, { timeout: 30_000 });
-  expect((await collectedRows(page))[0].url).toBe('https://e2e.local/after-setup');
+  /* The default slice is the hostname, so one visit to a page is recorded under the site root. */
+  expect((await collectedRows(page))[0].url).toBe('https://e2e.local/');
 });
 
 test('"Keep it off" leaves collection off, and nothing is collected', async ({ page, context }) => {

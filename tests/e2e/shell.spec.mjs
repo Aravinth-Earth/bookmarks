@@ -100,7 +100,7 @@ test('the app looks the same with the site unreachable, and still renders offlin
   await expect(page.locator('#lock-view')).toBeVisible();
 
   const phrase = await createVault(page);
-  expect(phrase.split(/\s+/).length, 'the vault is sealed with a phrase').toBe(13);
+  expect(phrase.split(/\s+/).length, 'the vault is sealed with a phrase').toBe(20);
 
   /* 1. Styled, with the site blocked. */
   await expectStyled(page);

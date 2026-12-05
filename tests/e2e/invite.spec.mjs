@@ -13,11 +13,14 @@
 import {
   addBookmark,
   closeSettings,
+  answerUsageQuestion,
   createVault,
   expect,
   launch,
   openSettings,
   openVault,
+  enterPhrase,
+  revealPhraseForm,
   settingsItem,
   test,
   turnOnSyncPatiently
@@ -69,14 +72,14 @@ test('a server that needs a code asks for one, and three refusals read as three 
     });
   });
 
-  await turnOnSyncPatiently(page, phrase);
+  await turnOnSyncPatiently(page, phrase, { invite: false });
 
   /* The question appears on the page, in the section whose switch asked it, with the keyboard on it. */
-  const row = page.locator('#modal-root [data-setting="sync-invite"]');
+  const row = page.locator('#settings-view [data-setting="sync-invite"]');
   await expect(row).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('#invite-code')).toBeFocused();
   await expect(page.locator('#invite-code')).toHaveValue('');
-  await expect(page.locator('#modal-root')).toContainText(/This is a code, not the phrase/i);
+  await expect(page.locator('#settings-view')).toContainText(/This is a code, not the phrase/i);
 
   /* The first request carried an empty code rather than a missing field. */
   expect(sent[0].invite, 'the first creation request carries an invite field').toBe('');
@@ -137,6 +140,7 @@ test('an account that already exists turns sync on without a code and never trie
   const second = await launch();
   try {
     const other = await openVault(await second.context.newPage());
+    await revealPhraseForm(other);
 
     let creationAttempts = 0;
     await other.route('**/api/a/*/account', (route) => {
@@ -148,12 +152,12 @@ test('an account that already exists turns sync on without a code and never trie
       });
     });
 
-    await other.locator('#phrase').fill(phrase);
-    await other.locator('#unlock-button').click();
+    await enterPhrase(other, phrase);
 
     const prompt = other.getByRole('dialog', { name: 'This vault is on the server' });
     await expect(prompt, 'the account is found, so the copy is offered').toBeVisible({ timeout: 30_000 });
     await prompt.getByRole('button', { name: 'Load from server' }).click();
+    await answerUsageQuestion(other);
 
     await expect(other.locator('#vault-status')).toContainText(/Synced/i, { timeout: 60_000 });
     expect(creationAttempts, 'an existing account is signed in to, never created again').toBe(0);
@@ -179,7 +183,7 @@ test('the code field fits a phone and a monitor, and says what it is to a screen
   );
 
   await turnOnSyncPatiently(page, phrase);
-  await expect(page.locator('#modal-root [data-setting="sync-invite"]')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('#settings-view [data-setting="sync-invite"]')).toBeVisible({ timeout: 15_000 });
 
   for (const [width, height, name] of [
     [390, 844, 'phone'],
@@ -189,12 +193,13 @@ test('the code field fits a phone and a monitor, and says what it is to a screen
     await page.waitForTimeout(400);
 
     const measured = await page.evaluate(() => {
-      const sheet = document.querySelector('.settings-modal .modal-body');
+      /* Settings is a page now: the document is what must not scroll sideways. */
+      const root = document.documentElement;
       const row = document.querySelector('[data-setting="sync-invite"]');
       const field = document.querySelector('#invite-code');
       const box = row.getBoundingClientRect();
       return {
-        sheetOverflow: sheet.scrollWidth - sheet.clientWidth,
+        sheetOverflow: root.scrollWidth - root.clientWidth,
         rowOverflow: row.scrollWidth - row.clientWidth,
         rowWidth: Math.round(box.width),
         fieldWidth: Math.round(field.getBoundingClientRect().width),

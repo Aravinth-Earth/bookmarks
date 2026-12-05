@@ -14,6 +14,7 @@ import {
   expect,
   expectCollectedCount,
   openSettings,
+  recordSite,
   settingsItem,
   test,
   toggleSetting,
@@ -34,6 +35,8 @@ test('nothing is collected until the vault turns it on', async ({ page, context 
 test('a page opened in the browser is listed with its count once collection is on', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
+  /* One row per page, so the row is the address that was opened. */
+  await recordSite(page, 'addresses');
 
   await visit(context, '/first');
   await expectCollectedCount(page, 1);
@@ -61,6 +64,7 @@ test('opening the same page again raises its count instead of adding a row', asy
 test('a page added to the vault leaves the section and keeps its visits', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
+  await recordSite(page, 'addresses');
 
   await visit(context, '/keep');
   await visit(context, '/keep');
@@ -98,6 +102,8 @@ test('a bookmark opened in the browser raises its own count', async ({ page, con
 test('a batch of collected rows is added in one action', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
+  /* One row per page, so the three pages are three rows. */
+  await recordSite(page, 'addresses');
 
   await visit(context, '/batch-one');
   await visit(context, '/batch-two');
@@ -116,6 +122,7 @@ test('a batch of collected rows is added in one action', async ({ page, context 
 test('dismissing a row removes it and leaves the vault alone', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
+  await recordSite(page, 'addresses');
 
   await visit(context, '/dismiss-me');
   await expectCollectedCount(page, 1);
@@ -123,6 +130,11 @@ test('dismissing a row removes it and leaves the vault alone', async ({ page, co
   await page.locator('#view-toggle').click();
   await page.locator('#collected-list [data-pick]').first().check();
   await page.locator('#collected-dismiss').click();
+
+  /* Dismissing is irreversible, so it asks once. */
+  const confirm = page.getByRole('dialog', { name: /Dismiss this collected link/ });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: 'Dismiss' }).click();
 
   await expect(page.locator('#collected')).toBeHidden({ timeout: 20_000 });
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(0);
