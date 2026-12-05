@@ -112,6 +112,10 @@ function percent(used, cap) {
   return Math.min(100, Math.round((used / cap) * 100));
 }
 
+function countOf(value, fallback = 0) {
+  return Number.isInteger(value) && value >= 0 ? value : fallback;
+}
+
 /**
  * Read the Registry's ids, then every account's own counters.
  *
@@ -177,7 +181,29 @@ export async function collectSummary(env, generatedAt = Date.now(), { includeIds
           firstSetupAt: stats.createdAt ?? stats.updatedAt ?? null,
           lastSignInAt: stats.lastSeenAt ?? stats.updatedAt ?? null,
           paidUntil: stats.paidUntil,
-          updatedAt: stats.updatedAt
+          updatedAt: stats.updatedAt,
+          protocol: stats.protocol === 'v2' ? 'v2' : 'v1',
+          blob: stats.blob === true,
+          blobRetiredAt: countOf(stats.blobRetiredAt, 0) || null,
+          rows: {
+            count: countOf(stats.rows?.count),
+            bytes: countOf(stats.rows?.bytes),
+            head: countOf(stats.rows?.head)
+          },
+          places: {
+            total: countOf(stats.places?.total, countOf(stats.sessions)),
+            active: countOf(stats.places?.active),
+            signedIn: countOf(stats.places?.signedIn, countOf(stats.sessions)),
+            v1: countOf(stats.places?.v1),
+            v2: countOf(stats.places?.v2)
+          },
+          traffic: {
+            day: typeof stats.traffic?.day === 'string' ? stats.traffic.day : '',
+            reads: countOf(stats.traffic?.reads),
+            writes: countOf(stats.traffic?.writes),
+            conflicts: countOf(stats.traffic?.conflicts),
+            throttles: countOf(stats.traffic?.throttles)
+          }
         };
       } catch {
         return { ...row, available: false, status: 0 };
@@ -191,10 +217,51 @@ export async function collectSummary(env, generatedAt = Date.now(), { includeIds
       storedChars: sum.storedChars + (row.available ? row.storedChars : 0),
       capChars: sum.capChars + (row.available ? row.capChars : 0),
       sessions: sum.sessions + (row.available ? row.sessions : 0),
+      activePlaces: sum.activePlaces + (row.available ? row.places.active : 0),
+      rows: sum.rows + (row.available ? row.rows.count : 0),
+      rowBytes: sum.rowBytes + (row.available ? row.rows.bytes : 0),
+      reads: sum.reads + (row.available ? row.traffic.reads : 0),
+      writes: sum.writes + (row.available ? row.traffic.writes : 0),
+      conflicts: sum.conflicts + (row.available ? row.traffic.conflicts : 0),
+      throttles: sum.throttles + (row.available ? row.traffic.throttles : 0),
+      v2: sum.v2 + (row.available && row.protocol === 'v2' ? 1 : 0),
+      v1: sum.v1 + (row.available && row.protocol !== 'v2' ? 1 : 0),
       disabled: sum.disabled + (row.available && row.disabled ? 1 : 0)
     }),
-    { ctChars: 0, storedChars: 0, capChars: 0, sessions: 0, disabled: 0 }
+    {
+      ctChars: 0,
+      storedChars: 0,
+      capChars: 0,
+      sessions: 0,
+      activePlaces: 0,
+      rows: 0,
+      rowBytes: 0,
+      reads: 0,
+      writes: 0,
+      conflicts: 0,
+      throttles: 0,
+      v2: 0,
+      v1: 0,
+      disabled: 0
+    }
   );
+
+  /* The lower bound the account objects can see. Unauthenticated traffic and the Worker's own
+     static responses never reach an account object, so the page labels this as the account sum,
+     not as Cloudflare's total. */
+  const requestCount = totals.reads + totals.writes;
+  const today = {
+    requests: requestCount,
+    reads: totals.reads,
+    writes: totals.writes,
+    conflicts: totals.conflicts,
+    throttles: totals.throttles,
+    allowance: 100_000,
+    usedPercent: percent(requestCount, 100_000),
+    alerts: []
+  };
+  if (today.usedPercent >= 90) today.alerts.push(90);
+  else if (today.usedPercent >= 70) today.alerts.push(70);
 
   /* The codes and the cap live in the same Registry, so one more question answers both. */
   let invites = [];
@@ -245,6 +312,7 @@ export async function collectSummary(env, generatedAt = Date.now(), { includeIds
     invites,
     reachable: accounts.filter((row) => row.available).length,
     totals,
+    today,
     accounts
   };
 }
@@ -300,6 +368,27 @@ export function relativeHint(value, now = Date.now()) {
   return minutes < 0 ? `in ${text}` : `${text} ago`;
 }
 
+/**
+ * The same distance in a table cell, where a column is narrow and the row has to stay one line:
+ * `now`, `5m`, `3h`, `2d`. The exact timestamp is always beside it, so nothing is lost.
+ */
+export function tableHint(value, now = Date.now()) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '';
+
+  const seconds = Math.round((now - value) / 1_000);
+  const span = Math.abs(seconds);
+  if (span < 60) return seconds < 0 ? 'soon' : 'now';
+
+  const [count, unit] =
+    span < 3_600
+      ? [Math.round(span / 60), 'm']
+      : span < 86_400
+        ? [Math.round(span / 3_600), 'h']
+        : [Math.round(span / 86_400), 'd'];
+
+  return seconds < 0 ? `in ${count}${unit}` : `${count}${unit} ago`;
+}
+
 /** An absolute timestamp with its relative hint, or a single dash when there is no value. */
 function when(value, now) {
   const absolute = formatTimestamp(value);
@@ -327,6 +416,17 @@ export function renderPage(
   const configuredDefault = summary.defaultCapChars ?? DEFAULT_CAP_CHARS;
   const allAccounts = Array.isArray(summary.accounts) ? summary.accounts : [];
   const usage = summary.usage ?? { configured: false };
+  const totals = summary.totals ?? {};
+  const today = summary.today ?? {
+    requests: 0,
+    reads: 0,
+    writes: 0,
+    conflicts: 0,
+    throttles: 0,
+    allowance: 100_000,
+    usedPercent: 0,
+    alerts: []
+  };
   const pageKey = accountId ? 'account' : page === 'usage' || page === 'invites' ? page : 'accounts';
   const pageTitle = pageKey === 'usage'
     ? 'Usage · Bookmarks operator'
@@ -471,7 +571,7 @@ export function renderPage(
             : '';
         return `<tr class="is-unavailable">
         <th scope="row"><code>${row.fingerprint ? escapeHtml(row.fingerprint) : '—'}</code><span class="sub">unavailable</span></th>
-        <td colspan="8" data-label="Status">${why}. Its counters are left out of the totals; the Registry still holds its slot.
+        <td colspan="9" data-label="Status">${why}. Its counters are left out of the totals; the Registry still holds its slot.
           ${endAction ? `<div class="actions">${endAction}</div>` : ''}</td>
       </tr>`;
       }
@@ -483,23 +583,37 @@ export function renderPage(
       const fp = escapeHtml(row.fingerprint);
       const id = escapeHtml(row.id ?? '');
       const actions = accountActions(row);
+      /* A summary built by hand, or by a build before these counters existed, still renders. */
+      const protocol = row.protocol === 'v2' ? 'v2' : 'v1';
+      const places = row.places ?? {
+        total: row.sessions ?? 0,
+        active: 0,
+        signedIn: row.sessions ?? 0,
+        v1: protocol === 'v1' ? row.sessions ?? 0 : 0,
+        v2: protocol === 'v2' ? row.sessions ?? 0 : 0
+      };
+      const rowsInfo = row.rows ?? { count: 0, bytes: 0, head: 0 };
+      const traffic = row.traffic ?? { reads: 0, writes: 0, conflicts: 0, throttles: 0 };
+      const blob = row.blob === true;
+      const blobRetiredAt = Number.isInteger(row.blobRetiredAt) ? row.blobRetiredAt : null;
 
       return `<tr>
         <th scope="row"><code>${fp}</code><span class="sub account-id">${id}</span>${row.id ? `<a class="sub detail-link" href="${detailHref(row.id)}">Details</a>` : ''}</th>
         <td data-label="State"><span class="chip ${status}">${status}</span>${detail ? `<span class="sub">${detail}</span>` : ''}</td>
+        <td data-label="Protocol"><span class="chip ${protocol === 'v2' ? 'live' : 'used'}">${protocol}</span></td>
+        <td data-label="Places"><span>${places.active} active · ${places.signedIn} in</span><span class="sub">v1 ${places.v1} · v2 ${places.v2}</span></td>
+        <td data-label="Rows"><span>${rowsInfo.count}</span><span class="sub">${size(rowsInfo.bytes)} chars</span></td>
         <td data-label="Size">
-          <span class="size-line">${size(row.ctChars)} / ${size(row.capChars)} (${escapeHtml(row.usedPercent)}%)</span>
+          <span class="size-line"><strong>${escapeHtml(row.usedPercent)}%</strong><span class="size-ratio"> · ${size(row.ctChars)} / ${size(row.capChars)}</span></span>
           <span class="meter" aria-hidden="true" style="--used: ${Math.max(0, Math.min(100, Number(row.usedPercent) || 0))}%"><span></span></span>
           <span class="sub">${size(row.storedChars)} allocated</span>
         </td>
+        <td data-label="Today"><span>${traffic.reads} r · ${traffic.writes} w</span><span class="sub">409 ${traffic.conflicts} · 429 ${traffic.throttles}</span></td>
         <td data-label="Cloud">${(() => {
           const cloud = cloudState(row);
-          return `<span class="chip ${cloud.chip}">${cloud.label}</span>${cloud.at > 0 ? `<span class="sub">${cloud.prefix} ${relativeHint(cloud.at, now)}</span>` : ''}`;
+          return `<span class="chip ${cloud.chip}">${cloud.label}</span>${cloud.at > 0 ? `<span class="sub">${cloud.prefix} ${tableHint(cloud.at, now)}</span>` : ''}<span class="sub">${blob ? (blobRetiredAt ? 'blob after rollback' : 'blob kept') : 'blob retired'}</span>`;
         })()}</td>
-        <td data-label="Places">${escapeHtml(row.sessions)}</td>
-        <td data-label="Admitted">${escapeHtml(enrolled(row.via))}</td>
-        <td data-label="First setup">${when(row.firstSetupAt, now)}</td>
-        <td data-label="Last sign-in">${when(row.lastSignInAt, now)}</td>
+        <td data-label="Last sign-in">${formatTimestamp(row.lastSignInAt)}${row.lastSignInAt > 0 ? `<span class="sub">${tableHint(row.lastSignInAt, now)}</span>` : ''}</td>
         <td class="actions" data-label="Actions"><div class="actions">${canAct ? actions.join('') : '<span class="sub">Not configured</span>'}</div></td>
       </tr>`;
     })
@@ -537,7 +651,10 @@ export function renderPage(
   <div class="wide"><span>Account id</span><code class="account-id">${id}</code></div>
   <div><span>Size</span><strong>${size(selected.ctChars)} / ${size(selected.capChars)} (${escapeHtml(selected.usedPercent ?? 0)}%)</strong><span class="meter" aria-hidden="true" style="--used: ${Math.max(0, Math.min(100, Number(selected.usedPercent) || 0))}%"><span></span></span><small>${size(selected.storedChars)} allocated</small></div>
   <div><span>Cloud copy</span><strong>${cloudState(selected).label}</strong><small>${cloudState(selected).at > 0 ? `${cloudState(selected).prefix} ${formatTimestamp(cloudState(selected).at)} · ${relativeHint(cloudState(selected).at, now)}` : 'no cloud write recorded'}</small></div>
-  <div><span>Places</span><strong>${escapeHtml(selected.sessions ?? 0)}</strong></div>
+  <div><span>Protocol</span><strong>${escapeHtml(selected.protocol ?? 'v1')}</strong><small>${selected.blob ? (selected.blobRetiredAt ? 'blob kept after rollback' : 'v1 blob kept') : 'v1 blob retired'}</small></div>
+  <div><span>Places</span><strong>${escapeHtml(selected.places?.active ?? 0)} active · ${escapeHtml(selected.places?.signedIn ?? selected.sessions ?? 0)} signed in</strong><small>v1 ${escapeHtml(selected.places?.v1 ?? 0)} · v2 ${escapeHtml(selected.places?.v2 ?? 0)}</small></div>
+  <div><span>Rows</span><strong>${escapeHtml(selected.rows?.count ?? 0)}</strong><small>${size(selected.rows?.bytes ?? 0)} chars · head ${escapeHtml(selected.rows?.head ?? 0)}</small></div>
+  <div><span>Today</span><strong>${escapeHtml(selected.traffic?.reads ?? 0)} reads · ${escapeHtml(selected.traffic?.writes ?? 0)} writes</strong><small>409 ${escapeHtml(selected.traffic?.conflicts ?? 0)} · 429 ${escapeHtml(selected.traffic?.throttles ?? 0)}</small></div>
   <div><span>Admitted</span><strong>${escapeHtml(enrolled(selected.via))}</strong></div>
   <div><span>First setup</span><strong>${when(selected.firstSetupAt, now)}</strong></div>
   <div><span>Last sign-in</span><strong>${when(selected.lastSignInAt, now)}</strong></div>
@@ -563,8 +680,9 @@ ${canAct ? `<form method="post" action="/accounts/cap" class="form-row" aria-lab
 <table class="accounts-table">
 <caption>Accounts on this server</caption>
 <thead><tr>
-  <th scope="col">Account</th><th scope="col">State</th><th scope="col">Size</th><th scope="col">Cloud</th>
-  <th scope="col">Places</th><th scope="col">Admitted</th><th scope="col">First setup</th><th scope="col">Last sign-in</th><th scope="col">Actions</th>
+  <th scope="col">Account</th><th scope="col">State</th><th scope="col">Protocol</th><th scope="col">Places</th>
+  <th scope="col">Rows</th><th scope="col">Size</th><th scope="col">Today</th><th scope="col">Cloud</th>
+  <th scope="col">Last sign-in</th><th scope="col">Actions</th>
 </tr></thead>
 <tbody>
 ${rows}
@@ -721,8 +839,11 @@ ${exact}
       : `<div class="kpis" aria-label="Accounts summary">
   <span class="kpi"><strong>${summary.count}</strong> / ${escapeHtml(maxText)} accounts</span>
   <span class="kpi"><strong>${disabledCount}</strong> disabled</span>
-  <span class="kpi"><strong>${escapeHtml(summary.totals.sessions)}</strong> places</span>
-  <span class="kpi">${size(summary.totals.storedChars)} allocated / ${size(summary.totals.capChars)}</span>
+  <span class="kpi"><strong>${escapeHtml(totals.v2 ?? 0)}</strong> on v2</span>
+  <span class="kpi"><strong>${escapeHtml(totals.sessions)}</strong> places</span>
+  <span class="kpi"><strong>${escapeHtml(totals.rows ?? 0)}</strong> rows</span>
+  <span class="kpi"><strong>${escapeHtml(today.requests)}</strong> requests today</span>
+  <span class="kpi">${size(totals.storedChars)} allocated / ${size(totals.capChars)}</span>
 </div>`;
 
   const pageNav = `<nav class="page-nav" aria-label="Operator pages">
@@ -796,6 +917,17 @@ ${inviteRows}
     --bg: #0a0e13; --panel: #10151c; --panel-2: #0c1117; --line: #222a33; --line-strong: #303a46;
     --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --accent-soft: rgba(88, 166, 255, 0.14);
     --ok: #3fb950; --warn: #d29922; --bad: #f85149; --radius: 0.7rem;
+    --btn-fg: #cfe8ff; --btn-danger-fg: #ffd7d3;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --bg: #f6f8fa; --panel: #ffffff; --panel-2: #eef1f5; --line: #e2e7ee; --line-strong: #cfd6e0;
+      --text: #1a2029; --muted: #5b6674; --accent: #0b62d6; --accent-soft: rgba(11, 98, 214, 0.12);
+      --ok: #1a7f37; --warn: #8a6100; --bad: #cf222e;
+      --btn-fg: #0b4fae; --btn-danger-fg: #b01a25;
+    }
+    input::placeholder { color: #646e7b; }
   }
   * { box-sizing: border-box; }
   html { scroll-behavior: smooth; scrollbar-width: thin;
@@ -881,10 +1013,10 @@ ${inviteRows}
   input[type=number] { width: 8rem; }
   input::placeholder { color: #6b7480; }
   button { cursor: pointer; border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
-           color: #cfe8ff; background: var(--accent-soft); font-weight: 600; font-size: 0.86rem; }
+           color: var(--btn-fg); background: var(--accent-soft); font-weight: 600; font-size: 0.86rem; }
   button:hover { background: color-mix(in srgb, var(--accent) 24%, transparent); }
   button.danger { border-color: color-mix(in srgb, var(--bad) 68%, var(--line));
-                  color: #ffd7d3; background: rgba(248, 81, 73, 0.12); }
+                  color: var(--btn-danger-fg); background: color-mix(in srgb, var(--bad) 12%, transparent); }
   button.danger:hover { background: rgba(248, 81, 73, 0.24); border-color: var(--bad); }
   button.danger:focus-visible { outline-color: var(--bad); }
   button:disabled, button[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed;
@@ -942,7 +1074,17 @@ ${inviteRows}
              white-space: nowrap; box-shadow: inset 0 -1px 0 var(--line-strong); }
   tbody th { font-weight: 500; font-size: 0.9rem; white-space: nowrap; min-width: 10rem; }
   td { font-size: 0.88rem; }
-  td.actions { min-width: 12rem; }
+  td.actions { min-width: 10rem; }
+  /* Ten columns have to fit a 1280 window without the page scrolling sideways: the dense
+     account table gets its own smaller type and padding, and every supplementary line stays on
+     one line so a cell cannot be widened by a wrapped word. */
+  .accounts-table { min-width: 68rem; font-size: 0.84rem; }
+  .accounts-table th, .accounts-table td { padding: 0.5rem 0.55rem; }
+  .accounts-table tbody th { min-width: 9.5rem; }
+  .accounts-table td .sub { display: block; white-space: nowrap; }
+  .accounts-table td[data-label="Places"] > span,
+  .accounts-table td[data-label="Rows"] > span,
+  .accounts-table td[data-label="Today"] > span { display: block; white-space: nowrap; }
   .sub { color: var(--muted); font-size: 0.75rem; font-weight: 400; margin-top: 0.15rem; }
   .muted { color: var(--muted); }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere;
@@ -1056,7 +1198,7 @@ ${inviteRows}
     /* The cards are not a scroll region: let them grow with their text. */
     .scroll-region { border: 0; background: transparent; overflow: visible; contain: none; }
     caption, thead { display: none; }
-    table, .codes table { min-width: 0; width: 100%; }
+    table, .codes table, .accounts-table { min-width: 0; width: 100%; }
     tbody tr { display: block; border: 1px solid var(--line); border-radius: var(--radius);
                background: var(--panel); margin-bottom: 0.6rem; padding: 0.35rem 0.15rem; }
     tbody th, tbody td { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 0.2rem 0.6rem;
@@ -1077,8 +1219,9 @@ ${inviteRows}
     td.actions { min-width: 0; display: flex; flex-wrap: wrap; gap: 0.3rem; }
     .meter { max-width: none; }
     /* "96,960 / 1,400,000 (7%)" is one line in a table column; in a 132 px card it ran 36 px past the card and gave the
-       page a horizontal scrollbar at 320. */
+       page a horizontal scrollbar at 320. The ratio also drops under the percentage so it never breaks mid-number. */
     .size-line { white-space: normal; }
+    .size-ratio { display: block; }
     .accounts-table td[data-label="Size"] .meter { margin-top: 0.1rem; }
     .accounts-table td[data-label="Size"] .sub { margin-top: 0; }
     /* An unavailable row has one long sentence, not a label/value pair: give it the full card
@@ -1118,6 +1261,16 @@ ${inviteRows}
   body[data-page="invites"] #accounts, body[data-page="invites"] #audit, body[data-page="invites"] #usage { display: none; }
   body[data-page="account"] #accounts, body[data-page="account"] #audit, body[data-page="account"] #usage, body[data-page="account"] #access, body[data-page="account"] #codes { display: none; }
   .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 0.65rem 1rem; margin: 0.75rem 0; }
+  /* Today's request figure is a strip, not a fact card: the number and its allowance first, then
+     the three counts that break it down. */
+  .today { display: grid; grid-template-columns: minmax(18rem, 2fr) repeat(3, minmax(6rem, 1fr));
+           gap: 0.55rem 1.2rem; align-items: start; margin: 0.85rem 0 0.2rem; }
+  .today > div { display: grid; gap: 0.15rem; align-content: start; }
+  .today .wide { grid-column: auto; }
+  .today > div > span { color: var(--muted); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.07em; }
+  .today strong { font-size: 0.95rem; font-variant-numeric: tabular-nums; }
+  .today small { color: var(--muted); font-size: 0.72rem; }
+  .today .meter { max-width: none; margin-top: 0.2rem; }
   .detail-grid > div { display: grid; gap: 0.15rem; align-content: start; }
   .detail-grid .wide { grid-column: span 2; }
   .detail-grid > div > span { color: var(--muted); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.07em; }
@@ -1290,6 +1443,10 @@ ${inviteRows}
   @media (max-width: 48rem) {
     .accounts { grid-template-columns: 1fr; }
     .toolbar .filters { flex-basis: 100%; }
+    /* The request strip keeps its headline full width and puts the three breakdowns in pairs
+       below it, instead of forcing the desktop's four columns onto a phone. */
+    .today { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem 0.9rem; }
+    .today .wide { grid-column: 1 / -1; }
     .kpis { font-size: 0.72rem; gap: 0.35rem; }
     .kpi { padding: 0.26rem 0.55rem; }
     .kpi strong { font-size: 0.88rem; }
@@ -1389,6 +1546,13 @@ ${
 
 <section id="accounts" tabindex="-1">
 <h2>Accounts</h2>
+<div class="today" aria-label="Account requests today">
+  <div class="wide"><span>Account requests today (lower bound)</span><strong>${escapeHtml(today.requests)} / 100,000 (${escapeHtml(today.usedPercent)}%)</strong><span class="meter" aria-hidden="true" style="--used: ${Math.max(0, Math.min(100, Number(today.usedPercent) || 0))}%"><span></span></span></div>
+  <div><span>Reads</span><strong>${escapeHtml(today.reads)}</strong></div>
+  <div><span>Writes</span><strong>${escapeHtml(today.writes)}</strong></div>
+  <div><span>409 / 429</span><strong>${escapeHtml(today.conflicts)} / ${escapeHtml(today.throttles)}</strong></div>
+</div>
+<p class="hint">Worker and DO free allowance is 100,000 each; unauthenticated traffic is not in this sum. Alert at 70% and 90%${today.alerts.length ? ` — alert at ${today.alerts[0]}%` : ''}.</p>
 <div class="toolbar">
   <form method="get" action="/accounts" class="filters" role="search" aria-label="Filter accounts">
     <label for="filter-state">State

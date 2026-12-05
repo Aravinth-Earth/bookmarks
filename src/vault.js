@@ -1226,6 +1226,7 @@ export class Vault {
         source,
         retry_after: retryAfter
       });
+      this.countTraffic('throttles');
       return json({ error: 'locked', retryAfter }, 429);
     }
 
@@ -1240,6 +1241,7 @@ export class Vault {
         account: account.accountId,
         retry_after: retryAfter
       });
+      this.countTraffic('throttles');
       return json({ error: 'throttled', retryAfter }, 429);
     }
 
@@ -1356,6 +1358,16 @@ export class Vault {
     return this.rows;
   }
 
+  /** One request for the operator's daily counter; a missing SQL store just skips it. */
+  countTraffic(kind) {
+    try {
+      if (!this.storage.sql) return;
+      this.rowStore().countTraffic(kind, new Date(this.now()).toISOString().slice(0, 10));
+    } catch {
+      /* The operator page losing a count must never change the answer to a vault request. */
+    }
+  }
+
   /** Delete every row with the account. The v1 key list does not reach SQL tables. */
   clearRows() {
     if (!this.storage.sql) return;
@@ -1401,6 +1413,7 @@ export class Vault {
       if (gone) return this.deletedRefusal(gone);
       return json({ error: 'no_account' }, 404);
     }
+    await this.markV2(auth);
 
     const body = await readJson(request, MAX_VAULT_BODY);
     if (body.tooLarge) return json({ error: 'too_large' }, 413);
@@ -1411,6 +1424,7 @@ export class Vault {
     const incoming = body.value.rows ?? [];
     if (!Array.isArray(incoming)) return json({ error: 'invalid' }, 400);
     if (incoming.length > MAX_SYNC_ROWS) return json({ error: 'too_many_rows' }, 413);
+    this.countTraffic(incoming.length > 0 ? 'writes' : 'reads');
 
     const store = this.rowStore();
     let result;
@@ -1465,6 +1479,7 @@ export class Vault {
     if (since === null) return json({ error: 'bad_since' }, 400);
     const limit = readInt(url.searchParams.get('limit'), CHANGE_LIMIT, 1, MAX_CHANGE_LIMIT);
     if (limit === null) return json({ error: 'bad_limit' }, 400);
+    this.countTraffic('reads');
 
     const store = this.rowStore();
     const head = store.head();
@@ -1497,6 +1512,7 @@ export class Vault {
     }
     const limit = readInt(url.searchParams.get('limit'), CHANGE_LIMIT, 1, MAX_CHANGE_LIMIT);
     if (limit === null) return json({ error: 'bad_limit' }, 400);
+    this.countTraffic('reads');
 
     const store = this.rowStore();
     const page = store.manifest(limit, cursor);
@@ -1578,6 +1594,7 @@ export class Vault {
 
     const auth = await this.authorize(request);
     if (!auth) return json({ error: 'unauthorized' }, 401);
+    this.countTraffic('reads');
 
     const vault = await this.storage.get('vault');
     if (!vault) return json({ error: 'no_vault' }, 404);
@@ -1638,6 +1655,7 @@ export class Vault {
     const current = (await this.storage.get('vault')) ?? { version: 0 };
     if (baseVersion !== current.version) {
       /* The current blob comes back so the caller can merge and retry in one round trip. */
+      this.countTraffic('conflicts');
       return json(
         {
           error: 'conflict',
@@ -1668,6 +1686,7 @@ export class Vault {
 
     const vault = { version, iv, ct, updatedAt, ...(count === null ? {} : { iterations: count }) };
     await this.storage.put('vault', vault);
+    this.countTraffic('writes');
     /* A write is sync activity, so a pause is over. */
     await this.storage.delete(SYNC_PAUSED_KEY);
 
@@ -2040,9 +2059,21 @@ export class Vault {
     const now = this.now();
     /* Only live places are counted, so an expired session that has not been pruned yet does
        not inflate the number an operator reads. */
-    const sessions = [...(await this.storage.list({ prefix: 'session:' }))].filter(
+    const live = [...(await this.storage.list({ prefix: 'session:' }))].filter(
       ([, session]) => (session.expiresAt ?? 0) > now
+    );
+    const sessions = live.length;
+    const activePlaces = live.filter(
+      ([, session]) => now - (session.lastSeenAt ?? 0) <= 2 * 60 * 1000
     ).length;
+    const v2Places = live.filter(([, session]) => session.protocol === 'v2').length;
+    const rowStats = this.storage.sql
+      ? this.rowStore().stats()
+      : { rows: 0, bytes: 0, head: 0 };
+    const day = new Date(now).toISOString().slice(0, 10);
+    const traffic = this.storage.sql
+      ? this.rowStore().traffic(day)
+      : { day, reads: 0, writes: 0, conflicts: 0, throttles: 0 };
 
     return json({
       plan: account.plan ?? 'free',
@@ -2058,6 +2089,15 @@ export class Vault {
       updatedAt: vault.updatedAt ?? null,
       capChars: this.capChars(account),
       sessions,
+      places: {
+        total: sessions,
+        active: activePlaces,
+        signedIn: sessions - activePlaces,
+        v1: sessions - v2Places,
+        v2: v2Places
+      },
+      rows: rowStats,
+      traffic,
       protocol: account.protocol === 'v2' ? 'v2' : 'v1',
       blob: (vault.version ?? 0) > 0,
       blobRetiredAt: account.blobRetiredAt ?? null,

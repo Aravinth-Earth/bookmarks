@@ -449,6 +449,37 @@ test('a v2 report without rows does not retire the blob', async () => {
   assert.equal(harnessed.storage.raw.has('vault'), false);
 });
 
+test('admin stats carry rows, places and today traffic', async () => {
+  const harnessed = harness();
+  const token = await login(harnessed);
+  await sync(harnessed, token, { since: 0, rows: [row(keyA)] });
+  await read(
+    await harnessed.vault.fetch(
+      request('/changes?since=1', { method: 'GET', headers: auth(token) })
+    )
+  );
+
+  const stats = await read(
+    await harnessed.vault.fetch(
+      request('/admin-stats', {
+        method: 'GET',
+        headers: { 'x-admin-secret': ADMIN_SECRET }
+      })
+    )
+  );
+  assert.equal(stats.status, 200);
+  assert.equal(stats.body.protocol, 'v2');
+  assert.equal(stats.body.rows.rows, 1);
+  assert.ok(stats.body.rows.bytes > 0);
+  assert.ok(stats.body.rows.head >= 1);
+  assert.equal(stats.body.places.total, 1);
+  assert.equal(stats.body.places.v2, 1);
+  assert.equal(stats.body.places.v1, 0);
+  assert.ok(stats.body.traffic.writes >= 1);
+  assert.ok(stats.body.traffic.reads >= 1);
+  assert.equal(stats.body.traffic.conflicts, 0);
+});
+
 test('deleting the account removes its rows with the rest of the storage', async () => {
   const harnessed = harness();
   const token = await login(harnessed);

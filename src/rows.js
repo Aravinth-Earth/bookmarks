@@ -21,6 +21,7 @@ const REVISION = /^[0-9a-z]{9}-[0-9a-z]{4}-[A-Za-z0-9_-]{8}$/;
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 const IV_CHARS = 16;
 const KINDS = new Set(['bookmark', 'count', 'device', 'meta']);
+const TRAFFIC = new Set(['reads', 'writes', 'conflicts', 'throttles']);
 
 export class RowError extends Error {
   constructor(code, message, status = 400) {
@@ -98,6 +99,15 @@ export class RowStore {
       `CREATE TABLE IF NOT EXISTS row_state (
          name TEXT PRIMARY KEY,
          value INTEGER NOT NULL
+       )`
+    );
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS traffic (
+         day TEXT PRIMARY KEY,
+         reads INTEGER NOT NULL DEFAULT 0,
+         writes INTEGER NOT NULL DEFAULT 0,
+         conflicts INTEGER NOT NULL DEFAULT 0,
+         throttles INTEGER NOT NULL DEFAULT 0
        )`
     );
     this.sql.exec(
@@ -240,8 +250,33 @@ export class RowStore {
     return { rows: this.count(), bytes: this.bytes(), head: this.head() };
   }
 
+  /**
+   * One request counted for the operator page. The column is chosen from a fixed set; a caller
+   * cannot name another one. `day` is the UTC day the account object saw the request.
+   */
+  countTraffic(kind, day) {
+    if (!TRAFFIC.has(kind)) throw new RowError('invalid', `"${kind}" is not a traffic count`);
+    this.sql.exec(
+      `INSERT INTO traffic (day, ${kind}) VALUES (?, 1)
+       ON CONFLICT(day) DO UPDATE SET ${kind} = ${kind} + 1`,
+      day
+    );
+  }
+
+  traffic(day) {
+    const row = this.sql.exec('SELECT * FROM traffic WHERE day = ?', day).toArray()[0];
+    return {
+      day,
+      reads: Number(row?.reads ?? 0),
+      writes: Number(row?.writes ?? 0),
+      conflicts: Number(row?.conflicts ?? 0),
+      throttles: Number(row?.throttles ?? 0)
+    };
+  }
+
   clear() {
     this.sql.exec('DELETE FROM rows');
+    this.sql.exec('DELETE FROM traffic');
     this.setHead(0);
   }
 }
