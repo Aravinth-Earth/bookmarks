@@ -210,22 +210,28 @@ it.
 
 - **Header**: slots used, how many rows answered, when the page was generated, and that all
   times are IST (`YYYY-MM-DD HH:MM`). The zone is stated once and never changes.
-- **Cards**: accounts against the cap, live codes, disabled accounts, live places and total
-  characters.
+- **Counters**: slots used, disabled accounts, accounts on v2, live places, rows, requests today
+  and allocated against total cap.
+- **Request strip**: today's account-summed requests against the 100,000 free daily allowance,
+  with reads, writes and 409/429 beside it, and the 70%/90% alert threshold named. The number is
+  a lower bound; the line under it says so.
 - **Banners**: whether invites are required; whether operator actions are configured; and, if
   any object refused, how many rows are missing from the totals.
 - **Filters**: by state (all / active / disabled) and by fingerprint prefix. "showing N of M"
   says what the filter did. **Reset** clears both.
-- **Table**: one row per account, headed by its fingerprint. A disabled row shows the time and
-  reason under the fingerprint, and offers **Enable** and **End**. An active row offers
-  **Disable…** and **End…**, each behind a disclosure so a stray click cannot act. An
-  unreachable object keeps its row, marked unavailable with the HTTP status, so a gap is visible
-  instead of silently missing.
+- **Table**: one row per account, headed by its fingerprint. It states the protocol (v1/v2),
+  places active now and signed in, their protocol split, row count and bytes, the cap meter and
+  what is allocated, today's reads/writes and 409/429, the cloud copy's state and whether the
+  blob is kept or retired, and the last sign-in. A disabled row shows the time and reason under the
+  fingerprint, and offers **Enable** and **End**. An active row offers **Disable…** and **End…**,
+  each behind a disclosure so a stray click cannot act. An unreachable object keeps its row,
+  marked unavailable with the HTTP status, so a gap is visible instead of silently missing.
 - **Notices**: after an action the page returns with a notice at the top, marked as a status and
   focused, saying what happened. Nothing is hidden behind a success page you can navigate away
   from by accident.
-- **Width**: the tables scroll inside their own region (keyboard-reachable), so the page itself
-  never scrolls sideways. It is readable at 390 CSS px and at 1280.
+- **Width**: at 1280 the account table fits its panel with no sideways scroll; below 48rem the
+  rows become labelled cards, and any other table scrolls inside its own keyboard-reachable
+  region, so the page itself never scrolls sideways.
 - **No script**: the page is server-rendered HTML with `default-src 'none'`. There is nothing to
   block, and nothing on the page runs code.
 
