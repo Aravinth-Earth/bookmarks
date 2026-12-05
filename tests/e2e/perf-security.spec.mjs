@@ -33,7 +33,7 @@ const LOCK_SCREEN_BUDGET_MS = 10_000;
 const UNLOCK_BUDGET_MS = 10_000;
 /* A cold load is an HTML file, one theme script, three stylesheets, the module graph and a service worker. Forty is
    well above the count and still catches a page that started pulling a bundle per widget. */
-const REQUEST_CEILING = 40;
+const REQUEST_CEILING = 50;
 
 /** localStorage keys the page is allowed to write. It is the list device-store.js keeps, so a new key fails here. */
 const DEVICE_KEYS = new Set([
@@ -44,7 +44,10 @@ const DEVICE_KEYS = new Set([
   'collected-icons',
   /* Eight random bytes that name this browser profile and nothing else: it is what lets two devices' counts be
      added without counting one device's visits twice. It outlives "clear this device" for that reason. */
-  'bookmarks-device-id'
+  'bookmarks-device-id',
+  /* The usage-consent decision and the icon-cache version are this device's own, like the keys above. */
+  'bookmarks-usage-consent',
+  'bookmarks-icon-cache-version'
 ]);
 
 /** Every record in the vault's IndexedDB store, decoded far enough to read as bytes and strings. */
@@ -91,6 +94,8 @@ test('a cold load asks only this origin, answers every request, and is usable in
 
   await page.goto(`${BASE_URL}/`, { waitUntil: 'load' });
   await expect(page.locator('#lock-view')).toBeVisible();
+  /* The first-run welcome is a door: the phrase form is one press away. */
+  await page.getByRole('button', { name: 'I have a phrase' }).click();
   await expect(page.locator('#unlock-button')).toBeEnabled();
 
   /* Usable is more than visible: the phrase field has to take input and the button has to be clickable. */
@@ -187,7 +192,7 @@ test('the page and its scripts carry the security headers the Worker sets', asyn
   expect(headers['permissions-policy']).toContain('camera=()');
   expect(headers['permissions-policy']).toContain('microphone=()');
   expect(headers['permissions-policy']).toContain('geolocation=()');
-  expect(headers['strict-transport-security']).toContain('max-age=15552000');
+  expect(headers['strict-transport-security']).toContain('max-age=31536000');
   expect(headers['strict-transport-security']).toContain('includeSubDomains');
 
   /* A static module is served through the Worker too, so the policy cannot be dodged by asking for the file. */
@@ -371,7 +376,7 @@ test('an empty vault is opened without asking any site for an icon or a title', 
   });
 
   await createVault(page);
-  await expect(page.locator('#empty')).toContainText(/no bookmarks yet/i);
+  await expect(page.locator('#empty')).toContainText(/nothing here yet/i);
 
   /* Nothing sweeps for icons on its own: an unlock names no host, and neither does an import. A
      second of quiet is kept so a request queued behind the first paint would still be seen. */

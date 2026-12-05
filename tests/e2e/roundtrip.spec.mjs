@@ -7,6 +7,8 @@
  */
 
 import {
+  answerUsageQuestion,
+  revealPhraseForm,
   addBookmark,
   closeSettings,
   collectedRows,
@@ -62,6 +64,7 @@ test('a vault, a collected page, a backup, a wiped device, and the same vault ba
   await page.locator('#restore-pending-go').click();
 
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await answerUsageQuestion(page);
   const after = await vaultRows(page);
   expect(after.map((row) => row.name).sort()).toEqual(['Hand added', 'journey']);
   /* The visits are the extension's, restored from its own buffer: the count arrives as the section re-reads. */

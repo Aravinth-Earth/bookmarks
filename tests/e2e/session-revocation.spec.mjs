@@ -11,12 +11,15 @@
 
 import {
   addBookmark,
+  answerUsageQuestion,
   createVault,
   expect,
   expectSynced,
   launch,
   openSettings,
   openVault,
+  enterPhrase,
+  revealPhraseForm,
   settingsItem,
   syncNow,
   test,
@@ -27,8 +30,7 @@ import {
 async function loadOnSecondDevice(phrase) {
   const device = await launch();
   const page = await openVault(await device.context.newPage());
-  await page.locator('#phrase').fill(phrase);
-  await page.locator('#unlock-button').click();
+  await enterPhrase(page, phrase);
 
   const prompt = page.getByRole('dialog', { name: 'This vault is on the server' });
   const offered = await prompt
@@ -38,6 +40,7 @@ async function loadOnSecondDevice(phrase) {
 
   if (offered) {
     await prompt.getByRole('button', { name: 'Load from server' }).click();
+    await answerUsageQuestion(page);
     await expectSynced(page, { attempts: 1 });
   } else {
     /* The existence question can meet the shared sign-in limiter. The same account is reached

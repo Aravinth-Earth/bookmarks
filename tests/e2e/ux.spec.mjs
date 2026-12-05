@@ -9,6 +9,8 @@
 
 import {
   addBookmark,
+  answerUsageQuestion,
+  BASE_URL,
   chooseSetting,
   closeSettings,
   collectedRows,
@@ -89,27 +91,32 @@ async function expectCollected(page, count) {
 
 /* ------------------------------------------------------------ 1. the first run */
 
-test('a device that holds nothing explains itself, and a new vault lands on an empty list with the add form open', async ({
+test('a device that holds nothing explains itself, and a new vault lands on an empty list', async ({
   page
 }) => {
-  /* What the lock screen says before anything has happened on this device. */
+  /* A device with nothing on it gets the welcome door, not a phrase box it cannot use. */
   await expect(page.locator('#lock-view')).toBeVisible();
-  await expect(page.locator('.lede')).toContainText(/sealed in this browser/i);
+  await expect(page.locator('#lock-welcome')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Create a vault' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'I have a phrase' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Restore a sealed backup' })).toBeVisible();
+
+  /* "I have a phrase" is the same form a locked device shows. */
+  await page.getByRole('button', { name: 'I have a phrase' }).click();
   await expect(page.locator('.field-label').first()).toHaveText('Your phrase');
-  await expect(page.locator('#phrase-hint')).toHaveText(
+  await expect(page.locator('#phrase-hint')).toContainText(
     'Words separated by spaces. The phrase is never sent anywhere.'
   );
   await expect(page.locator('#remember')).not.toBeChecked();
-  await expect(page.locator('#remember-hint')).toContainText(/stores this vault's key and a sign-in secret/i);
-  await expect(page.locator('#lock-device-note')).toHaveText(
-    'No vault on this device yet. Enter your 13 words to load a synced one, or create a new vault.'
-  );
+  await expect(page.locator('#remember-hint')).toContainText(/this vault's key and a sign-in secret/i);
+  await expect(page.locator('#lock-device-note')).toBeHidden();
   await expect(page.locator('#phrase')).toBeFocused();
   await expect(page.locator('#unlock-button')).toBeVisible();
   await expect(page.locator('#restore-button')).toBeVisible();
 
-  /* Creating one: the phrase is shown, typed back, then acknowledged. */
-  await page.locator('#new-vault-button').click();
+  /* Back to the welcome, then create one: the phrase is shown, typed back, then acknowledged. */
+  await page.goto(BASE_URL);
+  await page.locator('#welcome-create').click();
   const modal = page.locator('#modal-root');
   await expect(modal.getByRole('dialog', { name: 'Your new vault' })).toBeVisible();
 
@@ -135,15 +142,20 @@ test('a device that holds nothing explains itself, and a new vault lands on an e
   await create.click();
 
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  /* This flow creates the vault by hand, so the first-run usage question is answered here too. */
+  await answerUsageQuestion(page);
   await expect(page.locator('#status')).toContainText(
     'Vault created. Add a bookmark, or import a file from Settings.'
   );
   await expect(rows(page)).toHaveCount(0);
   await expect(page.locator('#empty')).toBeVisible();
-  await expect(page.locator('#empty')).toHaveText(
-    'No bookmarks yet. Add one above, or import a file from Settings.'
-  );
-  await expect(page.locator('#vault-status')).toContainText(/0 bookmarks/);
+  await expect(page.locator('#empty')).toContainText('Nothing here yet.');
+  await expect(page.locator('#empty')).toContainText('import it from Settings');
+  /* An empty vault says nothing on the status line; the sentence arrives with the first bookmark. */
+  await expect(page.locator('#vault-status')).toBeEmpty();
+  /* The add form is an action now: closed until the toolbar asks for it. */
+  await expect(page.locator('#add-form')).toBeHidden();
+  await page.locator('#add-toggle').click();
   await expect(page.locator('#add-form')).toBeVisible();
   await expect(page.locator('#add-url')).toBeFocused();
 });
@@ -186,6 +198,8 @@ test('a repeated address is named as already bookmarked, and a bad one is refuse
 test('pressing Add with nothing typed says what is missing', async ({ page }) => {
   await createVault(page);
 
+  await page.locator('#add-toggle').click();
+  await expect(page.locator('#add-form')).toBeVisible();
   await page.locator('#add-form').getByRole('button', { name: /^add$/i }).click();
 
   /* It used to say nothing at all, which reads as a broken button. */
@@ -376,37 +390,37 @@ test('locking says this device holds a vault, and the phrase opens it again', as
 
 /* -------------------------------------------------------------- 6. settings */
 
-/* Known defect: one Escape closes the dialog and the add form behind it, and focus lands on Add. */
 test('settings opens with the keyboard inside it, closes with Escape, and names the collection switch', async ({
   page
 }) => {
   await createVault(page);
 
-  const modal = await openSettings(page);
-  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
-  /* The keyboard starts on a control in the sheet, not on the chip row above it. */
-  await expect(page.locator('#modal-root select:focus')).toHaveCount(1);
+  const settings = await openSettings(page);
+  await expect(settings).toBeVisible();
+  /* The keyboard starts inside Settings, not on the toolbar that opened it. */
+  await expect(settings.locator(':focus')).toHaveCount(1);
 
-  /* The switch says what it does while it is off, and says its state once it is on. */
-  await expect(await settingsItem(modal, /collect links on this device/i)).toContainText(/off by default/i);
-  await expect(modal.getByRole('heading', { name: 'Collected links' })).toBeVisible();
+  /* The switch says what it does while it is off, and says its state once it is on. The helper
+     opens the Collected pane the row lives in. */
+  const collector = await settingsItem(settings, /collect links on this device/i);
+  await expect(collector).toContainText(/off by default/i);
+  await expect(collector).toContainText(/nothing leaves this browser/i);
 
+  /* Escape leaves Settings and puts the keyboard back in the vault's search, ready to type. */
   await page.keyboard.press('Escape');
-  await expect(modal.locator('.settings-list')).toHaveCount(0);
-  /* One Escape closes Settings. The add form behind it was open before and is not part of that press. */
-  await expect(page.locator('#add-form')).toBeVisible();
-  await expect(page.locator('#settings-button')).toBeFocused();
+  await expect(settings).toBeHidden();
+  await expect(page.locator('#app-view')).toBeVisible();
+  await expect(page.locator('#search')).toBeFocused();
 
   await page.locator('#settings-button').click();
-  /* The row is behind the Collected door; the helper opens it. After the press it is found by what it is, not by the
-     words it is about to change. */
-  await (await settingsItem(modal, /collect links on this device/i)).click();
-  const collectionRow = modal.locator('[data-setting="collector-enabled"]');
+  await expect(settings).toBeVisible();
+  const row = page.locator('[data-setting="collector-enabled"]');
+  await (await settingsItem(settings, /collect links on this device/i)).click();
 
-  /* The sheet stays where it is and the row says the change landed, which is the whole point of the redesign. */
-  await expect(collectionRow.locator('strong')).toHaveText('Collection: on');
-  await expect(collectionRow).toContainText(/saved/i);
-  await expect(collectionRow).toBeVisible();
+  /* The page stays where it is and the row says the change landed. */
+  await expect(row.locator('strong')).toHaveText('Collection: on');
+  await expect(row).toContainText(/saved/i);
+  await expect(row).toBeVisible();
 
   await closeSettings(page);
 });
@@ -416,6 +430,8 @@ test('settings opens with the keyboard inside it, closes with Escape, and names 
 test('a collection setting regroups the section without a reload', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
+  /* Two pages on one host: the pages fold nests them under the site and the host. */
+  await showCollectedAs(page, 'pages');
 
   /* Two pages on one host. The default view groups them under the site, the host and each page. */
   await visit(context, '/one');
@@ -428,7 +444,7 @@ test('a collection setting regroups the section without a reload', async ({ page
   });
   await chooseSetting(page, /show collected links as/i, 'hosts');
 
-  await expectCollected(page, 1);
+  await expectCollected(page, 2);
   const [row] = await collectedRows(page);
   expect(row.host).toBe('e2e.local');
   expect(row.visits).toBe(2);
@@ -453,15 +469,12 @@ test('a collected row is approved with a message, and the bar counts what is sel
   await expect(rows(page)).toHaveCount(1);
   expect((await vaultRows(page))[0].name).toBe('approve-me');
 
-  /* What is left: one row, nothing selected, and nothing to press yet. */
+  /* What is left: one row and nothing selected, so the action bar is not on screen at all. */
   await expectCollected(page, 1);
-  await expect(page.locator('#collected-bar')).toBeVisible();
-  await expect(page.locator('#collected-bar-count')).toHaveText('1 collected');
-  for (const id of ['#collected-add', '#collected-dismiss']) {
-    await expect(page.locator(id)).toBeDisabled();
-  }
+  await expect(page.locator('#collected-bar')).toBeHidden();
 
   await page.locator('#collected-list [data-pick]').first().check();
+  await expect(page.locator('#collected-bar')).toBeVisible();
   await expect(page.locator('#collected-bar-count')).toHaveText('1 of 1 selected');
   await expect(page.locator('#collected-add')).toBeEnabled();
 
@@ -483,8 +496,10 @@ test('switching views keeps the collected selection and the bar consistent', asy
   await expectCollected(page, 2);
   await showListView(page);
 
-  await expect(page.locator('#collected-bar-count')).toHaveText('2 collected');
+  /* Nothing is selected yet, so there is no bar. */
+  await expect(page.locator('#collected-bar')).toBeHidden();
   await page.locator('#collected-list [data-pick]').nth(1).check();
+  await expect(page.locator('#collected-bar')).toBeVisible();
   await expect(page.locator('#collected-bar-count')).toHaveText('1 of 2 selected');
   await expect(page.locator('#collected-add')).toBeEnabled();
 
@@ -553,6 +568,8 @@ test('import and export are reachable from Settings', async ({ page }) => {
   await addBookmark(page, { url: 'https://e2e.local/exported', name: 'Exported' });
 
   const modal = await openSettings(page);
+  /* Export and import live behind one labelled disclosure in the Vault pane. */
+  await modal.getByText('Advanced — export, import, icons').click();
   await expect(modal.getByRole('heading', { name: 'Export' })).toBeVisible();
   await expect(modal.getByRole('heading', { name: 'Import' })).toBeVisible();
 
@@ -566,10 +583,11 @@ test('import and export are reachable from Settings', async ({ page }) => {
   ]);
   expect(download.suggestedFilename()).toMatch(/^bookmarks-\d{4}-\d{2}-\d{2}\.json$/);
   await expect(page.locator('#status')).toContainText(/plain export downloaded. it is not encrypted\./i);
-  await expect(modal.locator('.settings-list')).toHaveCount(0);
+  /* A download no longer closes Settings: the file is already on its way, and the page stays where it is. */
+  await expect(modal).toBeVisible();
+  await expect(modal.locator('.settings-list').first()).toBeVisible();
 
   /* The import entry point opens a file picker; naming a file is not needed to prove it is there. */
-  await page.locator('#settings-button').click();
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
     modal.getByRole('button', { name: /^a json or html file/i }).click()

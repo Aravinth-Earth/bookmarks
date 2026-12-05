@@ -35,6 +35,8 @@ test('nothing is collected until the vault turns it on', async ({ page, context 
 test('a page opened in the browser is grouped into its site, host and page by default', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
+  /* The default fold nests site, host and the page that was opened. */
+  await showCollectedAs(page, 'pages');
 
   await visit(context, '/first');
   await expect(page.locator('#collected-count')).toContainText(/1 address . 1 visit/, { timeout: 30_000 });
@@ -139,6 +141,11 @@ test('dismissing a row removes it and leaves the vault alone', async ({ page, co
   await page.locator('#collected-list .row[data-kind="address"] [data-pick]').first().check();
   await page.locator('#collected-dismiss').click();
   await page.locator('#modal-root').getByRole('button', { name: /^Dismiss$/ }).click();
+
+  /* Dismissing is irreversible, so it asks once. */
+  const confirm = page.getByRole('dialog', { name: /Dismiss this collected link/ });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: 'Dismiss' }).click();
 
   await expect(page.locator('#collected')).toBeHidden({ timeout: 20_000 });
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(0);

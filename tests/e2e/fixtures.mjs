@@ -40,7 +40,7 @@ async function localInvite(page) {
   return (await response.json()).code;
 }
 
-export async function turnOnSync(page, phrase) {
+export async function turnOnSync(page, phrase, { invite: fillInvite = true } = {}) {
   const modal = await openSettings(page);
   await (await settingsItem(modal, /^Sync: off/)).click();
 
@@ -56,7 +56,9 @@ export async function turnOnSync(page, phrase) {
   }
 
   /* Creation is invite-only. The local harness mints one through its E2E-only route; a remote
-     target can supply E2E_INVITE or it must already have an account. */
+     target can supply E2E_INVITE or it must already have an account. A test that examines the
+     question itself passes `invite: false` and leaves the field as the app drew it. */
+  if (!fillInvite) return;
   const invite = page.locator('#invite-code');
   const askedInvite = await invite
     .waitFor({ state: 'visible', timeout: 5000 })
@@ -115,8 +117,8 @@ async function settledStatus(page, timeout = 25_000) {
  * Only the throttle is waited out. A full server, a wrong phrase and a server that wants a code
  * are answers rather than delays, and retrying them would be the suite arguing with the page.
  */
-export async function turnOnSyncPatiently(page, phrase) {
-  await turnOnSync(page, phrase);
+export async function turnOnSyncPatiently(page, phrase, options = {}) {
+  await turnOnSync(page, phrase, options);
   await settleSync(page);
 }
 
@@ -291,6 +293,22 @@ export async function openVault(page) {
   return page;
 }
 
+/**
+ * The first-run usage question opens a beat after a vault does, over the whole page.
+ *
+ * The suite has no opinion on it, and a test that presses anything while it is up waits on a click
+ * the backdrop never lets through — the test then fails on a timeout that names no defect. Answer it
+ * once per profile; the decision is stored, so a later unlock does not ask again.
+ */
+export async function answerUsageQuestion(page) {
+  const keep = page.locator('#modal-root').getByRole('button', { name: 'Keep private' });
+  const shown = await keep
+    .waitFor({ state: 'visible', timeout: 3_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (shown) await keep.click();
+}
+
 /** Make a vault and return the phrase it was sealed with, which the screen shows once. */
 
 /** A new vault or a fresh unlock asks the first-run usage question a moment later; tests that do not test it answer it. */
@@ -338,6 +356,38 @@ export async function createVault(page) {
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
   await dismissUsage(page);
   return phrase;
+}
+
+/**
+ * Reveal the phrase form on a device that holds nothing, then leave it on screen.
+ *
+ * A reloaded client settles after paint: its first lock-screen decision can arrive after a press
+ * and put the welcome back. Press again until the form has stayed up for a moment.
+ */
+export async function revealPhraseForm(page) {
+  const welcome = page.locator('#lock-welcome');
+  const phrase = page.locator('#phrase');
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if (await welcome.isVisible()) await page.getByRole('button', { name: 'I have a phrase' }).click();
+    await page.waitForTimeout(350);
+    if (await phrase.isVisible()) {
+      await expect(welcome).toBeHidden();
+      return;
+    }
+  }
+  await expect(phrase).toBeVisible();
+}
+
+/**
+ * Type the phrase on a device that holds nothing and press Unlock. The app may answer with the
+ * server-copy question rather than the vault, so this stops after the press; the first-run usage
+ * question is answered here so it cannot sit over the prompt that comes next.
+ */
+export async function enterPhrase(page, phrase) {
+  await revealPhraseForm(page);
+  await page.locator('#phrase').fill(phrase);
+  await page.locator('#unlock-button').click();
+  await dismissUsage(page);
 }
 
 export async function unlockVault(page, phrase) {
@@ -416,10 +466,15 @@ export async function settingsItem(body, label) {
 
 /** Settings is a page now: Back leaves it, and the bookmarks return. */
 export async function closeSettings(page) {
-  if (await page.locator('#settings-view').isVisible()) {
-    await page.locator('#settings-back').click();
-    await expect(page.locator('#settings-view')).toBeHidden();
+  const view = page.locator('#settings-view');
+  for (let press = 0; press < 2 && (await view.isVisible()); press += 1) {
+    const back = page.locator('#settings-back');
+    if (await back.isVisible()) await back.click();
+    else await page.keyboard.press('Escape');
+    if (!(await view.isVisible())) break;
+    if (press === 1) await page.keyboard.press('Escape');
   }
+  await expect(view).toBeHidden();
 }
 
 /** Collection is off until the vault says otherwise, and the vault says it here. */
