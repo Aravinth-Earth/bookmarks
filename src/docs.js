@@ -37,7 +37,8 @@ export const EXTENSION_RELEASE = {
 const callout = (html) => `<div class="callout"><p>${html}</p></div>`;
 
 /** A literal example, kept as preformatted text so a URL or a line of JSON cannot be mistaken for prose. */
-const example = (text) => `<pre><code>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</code></pre>`;
+const example = (text) => `<pre tabindex="0" role="region" aria-label="Example">` +
+  `<code>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</code></pre>`;
 
 /** A cross-link to another guide page, written as a sentence rather than a bare URL. */
 const read = (slug, label) => `<a href="/docs/${slug}">${label}</a>`;
