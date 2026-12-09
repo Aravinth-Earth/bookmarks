@@ -54,8 +54,8 @@
   --bg-inset: #0d1117;
   --bg-hover: rgba(22, 27, 34, 0.85);
   --text-primary: #c9d1d9;
-  --text-secondary: #8b949e;
-  --text-muted: #8b949e;
+  --text-secondary: #979fa8;
+  --text-muted: #97a0a8;
   --accent: #58a6ff;
   --accent-hover: #79c0ff;
   --accent-contrast: #0a0c10;
@@ -77,8 +77,8 @@
   --bg-inset: #0d1117;
   --bg-hover: rgba(28, 33, 40, 0.85);
   --text-primary: #e6edf3;
-  --text-secondary: #8b949e;
-  --text-muted: #8b949e;
+  --text-secondary: #9aa2aa;
+  --text-muted: #97a0a8;
   --accent: #f0883e;
   --accent-hover: #f0a06e;
   --accent-contrast: #0d1117;
@@ -100,8 +100,8 @@
   --bg-inset: #0b1221;
   --bg-hover: rgba(17, 29, 46, 0.85);
   --text-primary: #d2e0e8;
-  --text-secondary: #7d8fa0;
-  --text-muted: #7e8e9d;
+  --text-secondary: #95a4b1;
+  --text-muted: #94a2ae;
   --accent: #2dd4bf;
   --accent-hover: #5eead4;
   --accent-contrast: #0b1221;
@@ -124,7 +124,7 @@
   --bg-hover: rgba(34, 38, 46, 0.85);
   --text-primary: #e2e4e9;
   --text-secondary: #9ca3af;
-  --text-muted: #8a909b;
+  --text-muted: #9ba1aa;
   --accent: #60a5fa;
   --accent-hover: #93c5fd;
   --accent-contrast: #111318;
@@ -146,8 +146,8 @@
   --bg-inset: #0b1a0f;
   --bg-hover: rgba(18, 33, 24, 0.85);
   --text-primary: #d4e8d8;
-  --text-secondary: #7a9a82;
-  --text-muted: #7a9781;
+  --text-secondary: #91ac98;
+  --text-muted: #90a996;
   --accent: #4ade80;
   --accent-hover: #86efac;
   --accent-contrast: #0b1a0f;
@@ -169,8 +169,8 @@
   --bg-inset: #0f0f1a;
   --bg-hover: rgba(26, 26, 46, 0.85);
   --text-primary: #eaeaFF;
-  --text-secondary: #9595b5;
-  --text-muted: #8d8dab;
+  --text-secondary: #9e9ebb;
+  --text-muted: #9c9cb6;
   --accent: #ff6b9d;
   --accent-hover: #ff9ec6;
   --accent-contrast: #0f0f1a;
@@ -192,8 +192,8 @@
   --bg-inset: #1a0f1e;
   --bg-hover: rgba(38, 20, 48, 0.85);
   --text-primary: #f0e0f5;
-  --text-secondary: #a080b0;
-  --text-muted: #9b85a9;
+  --text-secondary: #b39ac0;
+  --text-muted: #ac9ab7;
   --accent: #f472b6;
   --accent-hover: #f9a8d4;
   --accent-contrast: #1a0f1e;
@@ -216,8 +216,8 @@
   --bg-hover: rgba(59, 66, 82, 0.85);
   --text-primary: #eceff4;
   --text-secondary: #d8dee9;
-  --text-muted: #b7bfcb;
-  --accent: #88c0d0;
+  --text-muted: #bdc4cf;
+  --accent: #9fccd9;
   --accent-hover: #8fbcbb;
   --accent-contrast: #2e3440;
   --accent-alt: #c8adc3;
@@ -238,8 +238,8 @@
   --bg-inset: #0a0a0f;
   --bg-hover: rgba(18, 18, 31, 0.85);
   --text-primary: #f0f0ff;
-  --text-secondary: #8888aa;
-  --text-muted: #84849f;
+  --text-secondary: #9b9bb7;
+  --text-muted: #9a9ab0;
   --accent: #00ffcc;
   --accent-hover: #66ffd9;
   --accent-contrast: #0a0a0f;
@@ -268,10 +268,10 @@
 
    Contrast (WCAG 2.x, measured against this palette):
        --text-primary  on --bg-primary   15.8:1   (body text)
-       --text-secondary on --bg-primary   6.1:1   (secondary text)
-       --text-muted    on --bg-inset      4.5:1   (placeholders)
-       --accent        on --bg-primary    6.3:1   (links, focus ring)
-       --accent-contrast on --accent       6.3:1  (.btn-primary label)
+       --text-secondary on --bg-primary   7.1:1   (secondary text)
+       --text-muted    on --bg-inset      7.1:1   (placeholders)
+       --accent        on --bg-primary    7.1:1   (links, focus ring)
+       --accent-contrast on --accent       7.1:1  (.btn-primary label)
        --accent-alt    on --accent-alt-soft 5.2:1 (.card-tag-repo)
        --success-text  on --success-soft  6.0:1   (.card-tag-live)
        --border-strong on --bg-inset      3.1:1   (control boundary)
@@ -283,9 +283,9 @@
   --bg-inset: #f6f8fa;
   --bg-hover: rgba(31, 35, 40, 0.06);
   --text-primary: #1f2328;
-  --text-secondary: #59636e;
-  --text-muted: #6a737d;
-  --accent: #0a5cc4;
+  --text-secondary: #4f5964;
+  --text-muted: #4e555c;
+  --accent: #0a54b5;
   --accent-hover: #0550ae;
   --accent-contrast: #ffffff;
   --accent-alt: #6f42c1;
