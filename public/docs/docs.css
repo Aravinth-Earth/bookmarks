@@ -32,11 +32,12 @@ a:hover { text-decoration-thickness: 2px; }
   border-bottom: 1px solid var(--line);
 }
 
-.brand { color: var(--text); font-weight: 700; text-decoration: none; letter-spacing: -0.01em; font-size: 1.02rem; }
+.brand { color: var(--text); font-weight: 700; text-decoration: none; letter-spacing: -0.01em; font-size: 1.02rem; display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
 .app-link {
   display: inline-flex;
   align-items: center;
-  min-height: 24px;
+  min-height: 44px;
+  min-width: 44px;
   padding: 0.15rem 0.1rem;
   color: var(--muted);
   font-size: 0.86rem;
@@ -81,9 +82,10 @@ a:hover { text-decoration-thickness: 2px; }
 
 .side details > summary { display: none; }
 
-.side .search { display: block; margin: 0 0 1rem; }
+.side .search { display: flex; align-items: center; min-height: 44px; margin: 0 0 1rem; }
 .side .search input {
   inline-size: 100%;
+  min-height: 44px;
   padding: 0.5rem 0.65rem;
   border: 1px solid var(--line-strong);
   border-radius: 0.5rem;
@@ -95,7 +97,7 @@ a:hover { text-decoration-thickness: 2px; }
 .side .search input::placeholder { color: #6b7480; }
 
 .side nav { display: grid; gap: 1.15rem; }
-.group .page { display: block; color: var(--text); font-weight: 600; font-size: 0.95rem; text-decoration: none; }
+.group .page { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; width: 100%; color: var(--text); font-weight: 600; font-size: 0.95rem; text-decoration: none; }
 .group.is-current .page { color: var(--accent); }
 .group ul {
   list-style: none;
@@ -106,7 +108,11 @@ a:hover { text-decoration-thickness: 2px; }
   gap: 0.1rem;
 }
 .group li a {
-  display: block;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  width: 100%;
   padding: 0.26rem 0.65rem;
   color: var(--muted);
   text-decoration: none;
@@ -148,6 +154,10 @@ a:hover { text-decoration-thickness: 2px; }
   stroke-linejoin: round;
 }
 .none-clear {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  min-width: 44px;
   margin-top: 0.15rem;
   padding: 0.35rem 0.65rem;
   border: 1px solid var(--line-strong);
@@ -171,13 +181,13 @@ a:hover { text-decoration-thickness: 2px; }
 
 /* ---- reading furniture ----------------------------------------------------------------------- */
 .crumbs { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.7rem; color: var(--muted); font-size: 0.82rem; }
-.crumbs a { color: var(--muted); text-decoration: none; }
+.crumbs a { color: var(--muted); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
 .crumbs a:hover { color: var(--accent); }
 
 .toc { position: sticky; top: 1rem; align-self: start; font-size: 0.84rem; }
 .toc-title { margin: 0 0 0.7rem; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
 .toc ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.55rem; }
-.toc a { color: var(--muted); text-decoration: none; line-height: 1.4; }
+.toc a { color: var(--muted); text-decoration: none; line-height: 1.4; display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
 .toc a:hover { color: var(--accent); }
 
 /* Legal pages use the same shell without a contents filter or a page index. The prose is given a reading measure
@@ -185,14 +195,22 @@ a:hover { text-decoration-thickness: 2px; }
 .legal .shell { grid-template-columns: 13rem minmax(0, 42rem); max-width: 61rem; }
 .legal-side nav { display: grid; gap: 0.4rem; }
 .side-label { margin: 0 0 0.5rem; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
-.legal-link { color: var(--muted); text-decoration: none; font-size: 0.9rem; }
+.legal-link { color: var(--muted); text-decoration: none; font-size: 0.9rem; display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
 .legal-link:hover, .legal-link.is-current { color: var(--text); }
 .legal-link.is-current { font-weight: 600; }
 .legal-article section { margin-bottom: 2rem; }
 .legal-article h2 { margin: 0 0 0.6rem; }
-.legal-article p, .legal-article li { max-width: 68ch; line-height: 1.7; text-wrap: pretty; }
+.legal-article p, .legal-article li { max-width: 32rem; line-height: 1.7; text-wrap: pretty; }
+
+/* 1.4.8 reading measure. The guide column is 44rem (52rem without a table of
+   contents), which renders ~100 characters per line with this face. 36rem
+   measured 74-78 characters, under the 80 limit, without touching the type. */
+.shell main > p,
+.shell main section p,
+.shell main section li { max-width: 33rem; }
+
 .legal-cards { list-style: none; padding: 0; display: grid; gap: 0.8rem; }
-.legal-cards a { display: block; padding: 1rem 1.1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); text-decoration: none; }
+.legal-cards a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; padding: 1rem 1.1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); text-decoration: none; }
 .legal-cards strong { display: block; color: var(--text); }
 .legal-cards span { display: block; margin-top: 0.3rem; color: var(--muted); font-size: 0.9rem; line-height: 1.55; }
 
@@ -200,7 +218,7 @@ a:hover { text-decoration-thickness: 2px; }
 main { min-width: 0; }
 .kicker { margin: 0; color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.1em; }
 h1 { margin: 0.2rem 0 0.4rem; font-size: 2rem; letter-spacing: -0.02em; line-height: 1.2; }
-.lede { margin: 0 0 1.9rem; color: #c3ccd6; font-size: 1.06rem; }
+.lede { margin: 0 0 1.9rem; color: #c3ccd6; font-size: 1.06rem; max-width: 34rem; }
 section { margin: 0 0 2.1rem; scroll-margin-top: 1rem; }
 h2 { margin: 0 0 0.55rem; font-size: 1.2rem; letter-spacing: -0.01em; }
 p { margin: 0 0 0.8rem; }
@@ -239,7 +257,10 @@ pre code { background: none; padding: 0; font-size: 0.86rem; }
 
 /* The download is the one action on the releases page, so it looks like a button rather than a word in a sentence. */
 a.button {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  min-width: 44px;
   margin: 0.2rem 0 0.9rem;
   padding: 0.55rem 0.95rem;
   border: 1px solid var(--accent);
@@ -266,17 +287,17 @@ th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var
 th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; }
 
 .cards { display: grid; gap: 0.7rem; padding: 0; margin: 0; list-style: none; }
-.cards a { display: grid; gap: 0.2rem; padding: 0.9rem 1rem; border: 1px solid var(--line); border-radius: 0.65rem; background: var(--panel); text-decoration: none; color: var(--text); }
+.cards a { display: grid; align-items: center; min-height: 44px; gap: 0.2rem; padding: 0.9rem 1rem; border: 1px solid var(--line); border-radius: 0.65rem; background: var(--panel); text-decoration: none; color: var(--text); }
 .cards a:hover { border-color: var(--line-strong); }
 .cards strong { font-size: 1rem; }
 .cards span { color: var(--muted); font-size: 0.86rem; }
 .cards em { color: var(--muted); font-size: 0.75rem; font-style: normal; }
 
 .pager { display: flex; justify-content: space-between; gap: 1rem; margin: 2.5rem 0 0; padding-top: 1rem; border-top: 1px solid var(--line); font-size: 0.9rem; }
-.pager a { text-decoration: none; }
+.pager a { text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
 
 footer { max-width: 72rem; margin: 0 auto; padding: 1rem 1.5rem 2.5rem; color: var(--muted); font-size: 0.82rem; border-top: 1px solid var(--line); }
-footer a { display: inline-block; padding-block: 0.2rem; }
+footer a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; padding-block: 0.2rem; }
 
 @media (max-width: 60rem) {
   .shell { display: block; padding-top: 1rem; }
@@ -286,6 +307,7 @@ footer a { display: inline-block; padding-block: 0.2rem; }
     display: flex;
     align-items: center;
     gap: 0.4rem;
+    min-height: 44px;
     cursor: pointer;
     padding: 0.5rem 0.7rem;
     border: 1px solid var(--line-strong);
@@ -410,7 +432,7 @@ footer a { display: inline-block; padding-block: 0.2rem; }
 }
 .about-lede { font-size: 1.13rem; line-height: 1.7; color: var(--text) !important; }
 .about-actions { display: flex; gap: 0.9rem; flex-wrap: wrap; margin-top: 1.8rem !important; }
-.about-button { display: inline-flex; align-items: center; min-height: 2.7rem; padding: 0.5rem 1.3rem; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--text); text-decoration: none; }
+.about-button { display: inline-flex; align-items: center; min-height: 44px; padding: 0.5rem 1.3rem; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--text); text-decoration: none; }
 .about-button:hover { border-color: var(--about-blue); text-decoration: none; }
 .about-button-primary { background: linear-gradient(120deg, var(--about-blue), var(--about-violet)); border-color: transparent; color: #06121f; font-weight: 700; }
 .about-button-primary:hover { filter: brightness(1.12); }
