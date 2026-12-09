@@ -297,8 +297,8 @@ function notFound() {
          font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   main { max-width: 42rem; margin: 0 auto; padding: 3rem 1.25rem; }
   h1 { margin: 0 0 0.5rem; font-size: 2rem; }
-  p { color: #9198a1; }
-  a { color: #4c8dff; }
+  p { color: #989ea7; }
+  a { color: #649dff; }
 </style>
 </head>
 <body>

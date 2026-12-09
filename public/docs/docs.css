@@ -3,7 +3,7 @@
 :root {
   color-scheme: dark;
   --bg: #0b0f14; --panel: #11161d; --line: #222a33; --line-strong: #30363d;
-  --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
+  --text: #e6edf3; --muted: #9aa2aa; --accent: #58a6ff;
 }
 
 * { box-sizing: border-box; }
@@ -94,7 +94,7 @@ a:hover { text-decoration-thickness: 2px; }
   font: inherit;
   font-size: 0.88rem;
 }
-.side .search input::placeholder { color: #6b7480; }
+.side .search input::placeholder { color: var(--muted); }
 
 .side nav { display: grid; gap: 1.15rem; }
 .group .page { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; width: 100%; color: var(--text); font-weight: 600; font-size: 0.95rem; text-decoration: none; }
