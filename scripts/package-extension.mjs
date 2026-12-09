@@ -110,22 +110,54 @@ function centralHeader(nameBuffer, data, crc, offset) {
   return header;
 }
 
+/* Firefox reads MV3 as an event page (`background.scripts`), not a service worker, and signs
+   against a Gecko id. The host the content script bridges is also a host permission there: MV3
+   treats it as something the person grants, so the manifest names it instead of relying on the
+   Chrome behaviour where a content-script match is the grant. */
+const FIREFOX_ID = 'bookmarks-collected-links@332321.xyz';
+const FIREFOX_MIN_VERSION = '115.0';
+
+function firefoxManifest(manifest) {
+  const next = structuredClone(manifest);
+  next.background = { scripts: ['background.js'], type: 'module' };
+  delete next.minimum_chrome_version;
+  next.browser_specific_settings = {
+    gecko: { id: FIREFOX_ID, strict_min_version: FIREFOX_MIN_VERSION }
+  };
+  const hosts = [
+    ...new Set((next.content_scripts ?? []).flatMap((script) => script.matches ?? []))
+  ];
+  if (hosts.length > 0) next.host_permissions = hosts;
+  return next;
+}
+
 /**
  * Build the zip and return where it went, what went into it, and the bytes themselves.
  *
  * `extensionDir` and `outDir` exist so a test can build from a fixture or a copy; the command
  * line always uses the repository's own folder.
  */
-export function buildExtensionZip({ extensionDir = DEFAULT_EXTENSION_DIR, outDir = DEFAULT_OUT_DIR } = {}) {
+export function buildExtensionZip({
+  extensionDir = DEFAULT_EXTENSION_DIR,
+  outDir = DEFAULT_OUT_DIR,
+  browser = 'chromium'
+} = {}) {
   const manifestPath = join(extensionDir, 'manifest.json');
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  const manifestFile = readFileSync(manifestPath);
+  const manifest = JSON.parse(manifestFile.toString('utf8'));
   const version = String(manifest.version ?? '');
   if (!/^\d+(\.\d+){0,3}$/.test(version)) {
     throw new Error(`extension parcel: manifest version ${JSON.stringify(manifest.version)} is not a version`);
   }
 
   const entries = collectFiles(extensionDir).map(({ path, name }) => {
-    const data = readFileSync(path);
+    /* Firefox runs MV3 as a non-persistent event page and wants a Gecko id to sign against.
+       The source manifest is the Chromium one; only the copy inside this zip is rewritten, so
+       the two parcels come from the same files and the Chromium bytes do not move. */
+    const data =
+      browser === 'firefox' && name === 'manifest.json'
+        ? Buffer.from(`${JSON.stringify(firefoxManifest(manifest), null, 2)}\n`)
+        : readFileSync(path);
     return { name, data, crc: crc32(data) };
   });
   if (entries.length === 0) throw new Error('extension parcel: nothing to package');
@@ -162,7 +194,12 @@ export function buildExtensionZip({ extensionDir = DEFAULT_EXTENSION_DIR, outDir
 
   const bytes = Buffer.concat(chunks);
   mkdirSync(outDir, { recursive: true });
-  const file = join(outDir, `bookmarks-extension-${version}.zip`);
+  const file = join(
+    outDir,
+    browser === 'firefox'
+      ? `bookmarks-extension-firefox-${version}.zip`
+      : `bookmarks-extension-${version}.zip`
+  );
   writeFileSync(file, bytes);
 
   return {
@@ -174,11 +211,21 @@ export function buildExtensionZip({ extensionDir = DEFAULT_EXTENSION_DIR, outDir
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const built = buildExtensionZip();
+  const at = process.argv.indexOf('--browser');
+  const browser = at === -1 ? 'chromium' : String(process.argv[at + 1] ?? '');
+  if (browser !== 'chromium' && browser !== 'firefox') {
+    throw new Error(`--browser must be chromium or firefox, not ${JSON.stringify(browser)}`);
+  }
+
+  const built = buildExtensionZip({ browser });
   const digest = createHash('sha256').update(built.bytes).digest('hex');
 
   console.log(`${built.file}`);
   console.log(`${built.entries.length} files, ${built.bytes.length} bytes, sha256 ${digest}`);
-  console.log(`attach this file to the GitHub release, then copy the values into EXTENSION_RELEASE in src/docs.js`);
-  console.log(`docs: version '${built.version}', bytes ${built.bytes.length}, sha256 '${digest}'`);
+  if (browser === 'firefox') {
+    console.log('this parcel installs in Firefox; docs/firefox-extension.md has the build and the install');
+  } else {
+    console.log(`attach this file to the GitHub release, then copy the values into EXTENSION_RELEASE in src/docs.js`);
+    console.log(`docs: version '${built.version}', bytes ${built.bytes.length}, sha256 '${digest}'`);
+  }
 }
