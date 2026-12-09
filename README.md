@@ -129,6 +129,14 @@ Workers Builds connects both Workers to the same repository: `bookmarks` with ro
 `bookmarks-admin` with root `admin`. Each runs `npx wrangler deploy`, and the app's `[build]`
 command runs the guard and the suite before anything is uploaded.
 
+### Run it on this machine
+
+One computer and all its browser profiles can share one vault, with the app and its server both
+local: `npm run local` serves `http://127.0.0.1:8787` from `.wrangler/local-state`, sync on, no
+invite code. That mode is a loopback request plus `LOCAL=true` — never a deploy value — and the
+guide at <https://bookmarks.332321.xyz/docs/local> covers the first vault, the second profile, a
+sealed backup from the hosted service, and the local extension build.
+
 ## Development
 
 ```sh

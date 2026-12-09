@@ -274,10 +274,11 @@ export function formatTimestamp(value) {
   return `${shifted.slice(0, 10)} ${shifted.slice(11, 16)}`;
 }
 
-/** How the account was admitted: an invite code today, or a paid plan later. */
+/** How the account was admitted: an invite code, a paid plan, or a server started for one machine. */
 export function enrolled(via) {
   if (via === 'invite') return 'invite code';
   if (via === 'paid') return 'paid';
+  if (via === 'local') return 'local server';
   return '—';
 }
 
