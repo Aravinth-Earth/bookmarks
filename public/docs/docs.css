@@ -270,7 +270,7 @@ th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: 
 .cards a:hover { border-color: var(--line-strong); }
 .cards strong { font-size: 1rem; }
 .cards span { color: var(--muted); font-size: 0.86rem; }
-.cards em { color: #6b7480; font-size: 0.75rem; font-style: normal; }
+.cards em { color: var(--muted); font-size: 0.75rem; font-style: normal; }
 
 .pager { display: flex; justify-content: space-between; gap: 1rem; margin: 2.5rem 0 0; padding-top: 1rem; border-top: 1px solid var(--line); font-size: 0.9rem; }
 .pager a { text-decoration: none; }

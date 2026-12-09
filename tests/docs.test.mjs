@@ -108,7 +108,10 @@ test('the wide legal table keeps its columns and scrolls instead of squeezing th
   );
 
   const page = legalPage('/legal/privacy/');
-  assert.match(page.html, /<div class="table-wrap"><table>/, 'the table sits in its own scroller');
+  assert.match(page.html, /<div class="table-wrap"[^>]*><table>/, 'the table sits in its own scroller');
+  // A scroller with no focusable child cannot be scrolled from the keyboard,
+  // so the wrapper is a named region and a tab stop (WCAG 2.1.1).
+  assert.match(page.html, /<div class="table-wrap" tabindex="0" role="region"/, 'the scroller is keyboard reachable');
 });
 
 test('the about index says that it continues sideways on a phone', async () => {

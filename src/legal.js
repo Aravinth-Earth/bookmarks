@@ -24,7 +24,7 @@ export const LEGAL_PAGES = [
       {
         heading: 'One product, three boundaries',
         body: [
-          '<div class="table-wrap"><table><thead><tr><th>layer</th><th>what it keeps</th><th>where</th><th>who can read it</th></tr></thead><tbody>' +
+          '<div class="table-wrap" tabindex="0" role="region" aria-label="Product boundaries"><table><thead><tr><th>layer</th><th>what it keeps</th><th>where</th><th>who can read it</th></tr></thead><tbody>' +
             '<tr><td>Local vault</td><td>Bookmarks, names, counts, preferences</td><td>IndexedDB in this browser, sealed</td><td>Only someone with the phrase</td></tr>' +
             '<tr><td>Hosted sync (optional)</td><td>One sealed blob; account dates, plan, size, signed-in places</td><td>This service</td><td>The blob: only someone with the phrase. The record: the operator</td></tr>' +
             '<tr><td>Extension (optional)</td><td>Addresses this browser opened, with visit counts</td><td>Extension storage on this device</td><td>Whoever uses this browser profile</td></tr>' +
