@@ -18,8 +18,8 @@
     "package:extension:firefox": "node scripts/package-extension.mjs --browser firefox"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.1",
-    "wrangler": "^4.169.1"
+    "@playwright/test": "^1.65.2",
+    "wrangler": "^4.171.1"
   },
   "overrides": {
     "ws": "8.23.1"
