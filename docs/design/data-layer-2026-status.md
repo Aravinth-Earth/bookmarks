@@ -6,6 +6,10 @@ Status: **research complete; design draft; nothing implemented.**
 This is the handoff for the data-layer redesign. The proposal is
 [`data-layer-2026.md`](./data-layer-2026.md). It is a draft, not an approved specification.
 
+This file is the resumable work stack. It records the branch, the commit, the worktree, what is
+done, what is open and where to start. Base commit for the research: `39d4d0af` on
+`sync-v2/e2e-drift`.
+
 ## What exists
 
 - `docs/design/data-layer-2026.md` — 708 lines, 6,672 words.
@@ -18,7 +22,7 @@ This is the handoff for the data-layer redesign. The proposal is
 
 | path | branch / commit | state |
 |---|---|---|
-| `src/gh/bookmarks` | `sync-v2/e2e-drift` @ `2143cd07` | active; untracked design doc |
+| `src/gh/bookmarks` | `sync-v2/e2e-drift` @ `39d4d0af` | active; design docs committed |
 | `src/gh/bookmarks-main` | detached `1e1a9ad9` (`origin/main`) | pre-sync-v2, no `src/rows.js` |
 | `/tmp/opencode/wt/bookmarks` | `a11y/wcag22` @ `4bfe7428` | prunable |
 | `/tmp/opencode/wt3/bookmarks` | `a11y/aaa-targets` @ `c47433e7` | prunable |
@@ -27,12 +31,10 @@ This is the handoff for the data-layer redesign. The proposal is
 
 Working tree at the time of writing:
 
-- `.commandcode/` — pre-existing, untracked.
-- `docs/design/data-layer-2026.md` — this research.
-- `docs/design/data-layer-2026-status.md` — this file.
+- `.commandcode/` — pre-existing, untracked; not part of this work.
+- Both design documents are tracked and committed.
 
-Nothing was committed during the research. The two design documents are now committed as
-documentation only. No code, test, config or deploy file was changed.
+No code, test, config or deploy file was changed.
 
 ## What is done
 
@@ -76,13 +78,29 @@ documentation only. No code, test, config or deploy file was changed.
 - Tauri 2 mobile store-review maturity.
 - Real 1M-row browser benchmarks for JS search engines.
 
-## If this is resumed
+## Resume here
 
-1. Refresh the model pool (`refresh-pool.sh`); the cache is from 2026-12-08.
-2. Answer the four open decisions.
-3. Write the phase-0 promise and consent copy before any code.
-4. Spike the v3 envelope + local SQLite behind a flag; dual-read v2.
-5. Re-check DO/D1/R2 prices and limits, then build the visit path.
+This file is the work stack. A resumer needs these two files plus the branch; nothing else is
+required to understand where the work stopped.
+
+Read in this order:
+
+1. This file.
+2. `data-layer-2026.md` — “The constraint that decides everything”, “Decision summary”,
+   “Architecture”, “Open decisions”.
+3. The option table for whichever decision is being reopened.
+
+Then:
+
+1. `git log -1` and confirm `sync-v2/e2e-drift` is at or after `39d4d0af`.
+2. Refresh the model pool (`refresh-pool.sh`); the cache used for the research is from 2026-12-08.
+3. Answer the four open decisions.
+4. Write the phase-0 promise and consent copy before any code.
+5. Spike the v3 envelope + local SQLite behind a flag; dual-read v2.
+6. Re-check DO/D1/R2 prices and limits, then build the visit path.
+
+Do not redo the research. The option tables and scores are the record; reopen only the decision
+that changed.
 
 ## Session record
 
