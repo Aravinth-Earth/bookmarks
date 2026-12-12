@@ -18,8 +18,8 @@ all; sync only ever moves the sealed blob.
   phrase derives, not an address, and there is nothing to sign up to.
 - **No recovery.** Lose the phrase and the vault is unopenable, by construction. The only backup
   is an export you keep yourself.
-- **No third-party code.** No CDN, no web font, no analytics, no tracker, no vendor icon
-  service. The page loads only files this Worker serves.
+- **No third-party code.** No CDN, no web font, no third-party analytics, no third-party tracker, no vendor icon
+  service. The page loads only files this Worker serves. One first-party counter records a page view and a click name, with no identifier of any kind — see `/usage/`.
 
 ## Collected links (an optional extension)
 
