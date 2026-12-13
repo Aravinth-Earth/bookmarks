@@ -310,6 +310,8 @@ if (extensionNames.includes('manifest.json')) {
    stylesheet, or an address assembled from parts fails the guard until someone adds the value
    here on purpose. Each entry says why it is allowed to load. */
 const pageReferences = new Map([
+  ['/e.js', 'the first-party usage counter, same origin'],
+  ['/usage/', 'the page that explains what the counter records'],
   ['/theme.js', 'applies the stored theme before the first paint'],
   ['/app.js', 'the page module the shell boots'],
   ['/bookmarks.css', 'the app\'s own stylesheet'],
