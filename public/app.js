@@ -98,6 +98,9 @@ import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp
 import { createBridge, isSnapshot } from './collector.js';
 import { DEFAULT_ORDER, ORDERS, addressLabel, barState, exclusionValue, fold, openCounts, siteOf, summarise } from './collected.js';
 
+/* Domain events: what a click cannot describe. Silent when the tracker is blocked. */
+function track(n, v) { try { if (window.insights) window.insights(n, v); } catch (e) {} }
+
 const store = createVault(indexedDbAdapter());
 
 /* A pause is this browser's: the extension that counts is this one, and pausing here must not stop the tablet in the
@@ -723,6 +726,8 @@ function setVaultStatus(text) {
  * Three states and no more: off, on, and a problem. The label carries the same words the title does, so a screen
  * reader hears the state rather than a decorative cloud.
  */
+let lastSyncState = '';
+
 function updateSyncIndicator() {
   if (!syncIndicator) return;
   const on = syncEnabled();
@@ -734,6 +739,12 @@ function updateSyncIndicator() {
   const action = on ? 'Turn sync off' : 'Turn sync on';
 
   syncIndicator.dataset.state = state;
+  /* Only a change of state is an event; this function re-renders often. */
+  if (state !== lastSyncState) {
+    lastSyncState = state;
+    if (state === 'on') track('sync', 'ok');
+    else if (state === 'error') track('sync', 'fail');
+  }
   syncIndicator.setAttribute('aria-label', `${words}. ${action}`);
   syncIndicator.title = `${words} — ${action.toLowerCase()}`;
 }
@@ -5784,6 +5795,7 @@ async function handleImport({ onFilePicked } = {}) {
     const looksLikeHtml = /netscape-bookmark-file|<a\s[^>]*href\s*=/i.test(text);
     parsed = looksLikeHtml ? importBrowserBookmarks(text) : importPlain(text);
   } catch (error) {
+    track('import', 'schema');
     announce(clean(error.message), { duration: 6000 });
     return;
   }
@@ -5933,6 +5945,7 @@ async function handleImport({ onFilePicked } = {}) {
 
   render();
   await saveNow();
+  track('import', 'ok');
   announce(
     `Imported ${parsedDocument.bookmarks.length} bookmarks.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}`
   );
