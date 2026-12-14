@@ -593,6 +593,7 @@ function pageHtml(page, index) {
   </main>
   ${tocHtml(page)}
 </div>
+<script src="/e.js" defer></script>
 <script src="/docs/docs.js" type="module"></script>
 <footer>
   <p>This guide describes the vault at <a href="https://bookmarks.332321.xyz/">bookmarks.332321.xyz</a>. The phrase is the only key; there is no recovery.</p>
@@ -633,6 +634,7 @@ function indexHtml() {
     </ul>
   </main>
 </div>
+<script src="/e.js" defer></script>
 <script src="/docs/docs.js" type="module"></script>
 <footer>
   <p>This guide describes the vault at <a href="https://bookmarks.332321.xyz/">bookmarks.332321.xyz</a>. The phrase is the only key; there is no recovery.</p>
