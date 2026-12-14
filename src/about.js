@@ -142,7 +142,7 @@ export function aboutPage(pathname) {
   <section id="quiet">
     <p class="about-kicker">By design</p>
     <h2>Built to stay quiet</h2>
-    <p>No third-party code, no analytics on the application, no advertising identifiers, no reading of your pages. The one outbound request is for a site's favicon when you add its address, and that site sees only that this service asked.</p>
+    <p>No third-party code, no advertising identifiers, no reading of your pages. There is one first-party counter: a small script served from this site's own origin (/e.js) that reports only back here (/e). It records a page view and which control you used, or an outcome such as an unlock, restore, import, export or sync succeeding or failing, in coarse categories. It sets no cookie, keeps no identifier, reaches no third-party host and holds only aggregate counts. It never sends a bookmark title, address, domain, tag or folder name, a search term, your passphrase or any key material — that is the promise this app is built on. The one request that leaves this site is for a site's favicon when you add its address, and that site sees only that this service asked.</p>
     <p>The count on a row changes when you open it — a left click or a right click, here or in the browser if the extension is installed. The bookmark's own sheet explains how much was counted here and how much elsewhere. It is a count, not a profile.</p>
   </section>
 
