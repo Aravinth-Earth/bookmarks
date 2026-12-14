@@ -98,8 +98,15 @@ import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp
 import { createBridge, isSnapshot } from './collector.js';
 import { DEFAULT_ORDER, ORDERS, addressLabel, barState, exclusionValue, fold, openCounts, siteOf, summarise } from './collected.js';
 
-/* Domain events: what a click cannot describe. Silent when the tracker is blocked. */
-function track(n, v) { try { if (window.insights) window.insights(n, v); } catch (e) {} }
+/* Domain events: what a click cannot describe. One funnel per page module; the guard stays here so
+   no call site has to repeat it and no call site can name a bookmark, a phrase or a file. */
+function track(n, v) {
+  try {
+    if (typeof window.insights === 'function') window.insights(n, v);
+  } catch (e) {
+    /* A blocked counter must never break the vault. */
+  }
+}
 
 const store = createVault(indexedDbAdapter());
 
@@ -291,6 +298,18 @@ let dirty = false;
 let saveStamp = '';
 /* The pending clear of an opened search, so typing again can cancel it. */
 let searchClearTimer = 0;
+
+/* Completion flags for flows that can be left half-finished. They hold no vault content: a flow is
+   either open or closed, and only an open one is reported on pagehide. */
+let searchSessionOpen = false;
+let restoreFlowOpen = false;
+let importFlowOpen = false;
+let abandonReported = false;
+/* One event per distinct sync/save failure episode, so a ten-second poll never spends the budget. */
+let lastSyncFailKind = '';
+let lastSyncEventAt = 0;
+let syncOutcomePending = false;
+let lastSaveErrorKind = '';
 
 /* ------------------------------------------------------------------ elements */
 
@@ -742,8 +761,7 @@ function updateSyncIndicator() {
   /* Only a change of state is an event; this function re-renders often. */
   if (state !== lastSyncState) {
     lastSyncState = state;
-    if (state === 'on') track('sync', 'ok');
-    else if (state === 'error') track('sync', 'fail');
+    track('bm:sync_state', state);
   }
   syncIndicator.setAttribute('aria-label', `${words}. ${action}`);
   syncIndicator.title = `${words} — ${action.toLowerCase()}`;
@@ -938,12 +956,20 @@ async function saveNow({ push = true } = {}) {
     saveStamp = formatClock(Date.now());
     staleWrite = false;
     saveFailed = false;
+    lastSaveErrorKind = '';
     clearTimeout(saveRetryTimer);
     saveRetryTimer = 0;
     updateStatusLine();
     savedOk = true;
   } catch (error) {
     state.version = versionBefore;
+    /* A bounded cause only: a quota, a closed database and a transient refusal share the local
+       branch because the message names neither a bookmark nor a file. Once per episode. */
+    const kind = error?.code === 'STALE_WRITE' ? 'save_stale' : 'save_local';
+    if (kind !== lastSaveErrorKind) {
+      lastSaveErrorKind = kind;
+      track('bm:error', kind);
+    }
     if (error?.code === 'STALE_WRITE') {
       handleStaleWrite();
     } else {
@@ -1059,6 +1085,13 @@ function applyPrefs() {
  */
 async function toggleSyncEnabled() {
   const enable = !syncEnabled();
+  if (enable) {
+    syncOutcomePending = true;
+    track('bm:sync_attempt');
+  } else {
+    syncOutcomePending = false;
+    track('bm:sync', 'off');
+  }
   /* The creation is described by the committed name and the public half of the signing key, so the phrase is asked
      for when this page does not hold them: a vault created a moment ago does, and one reopened from a remembered
      record does not. */
@@ -1705,6 +1738,14 @@ function markSynced() {
   clearSyncing();
   const at = formatClock(lastSyncedAt);
   setSyncStatus(`Synced ${at}`);
+  /* Background polls settle every ten seconds; only the first success after an attempt or a
+     failure is worth counting. */
+  if (syncOutcomePending || lastSyncFailKind) {
+    syncOutcomePending = false;
+    lastSyncFailKind = '';
+    lastSyncEventAt = lastSyncedAt;
+    track('bm:sync', 'ok');
+  }
 }
 
 function handleSyncError(error) {
@@ -1713,6 +1754,16 @@ function handleSyncError(error) {
   if (!syncEnabled()) return;
 
   const failure = describeSyncFailure(error);
+
+  /* The kind is bounded by describeSyncFailure, never the server's message, and it is emitted at
+     most once a minute so an offline poll cannot spend the page's event budget. */
+  const now = Date.now();
+  if (failure.kind !== lastSyncFailKind && now - lastSyncEventAt > 60_000) {
+    lastSyncFailKind = failure.kind;
+    lastSyncEventAt = now;
+    syncOutcomePending = false;
+    track('bm:sync', `fail:${failure.kind}`);
+  }
 
   /* A throttle names its wait; a conflict is transient. Hold the next attempt for that long, with
      a little jitter so several open profiles do not retry in lockstep. */
@@ -2343,6 +2394,7 @@ function takeCollectorSetupLink() {
   const url = new URL(location.href);
   if (!url.searchParams.has('collector')) return;
 
+  track('bm:handoff', 'opened');
   collectorSetupPending = true;
   url.searchParams.delete('collector');
   history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
@@ -2377,13 +2429,17 @@ function askAboutCollection() {
         class: 'button button-quiet',
         type: 'button',
         text: 'Keep it off',
-        onclick: () => modal.close()
+        onclick: () => {
+          track('bm:handoff', 'declined');
+          modal.close();
+        }
       }),
       el('button', {
         class: 'button button-primary',
         type: 'button',
         text: 'Collect on this device',
         onclick: () => {
+          track('bm:handoff', 'enabled');
           modal.close();
           askAboutDefaults();
         }
@@ -2495,8 +2551,10 @@ async function tryRemembered() {
       document: vaultDocument
     });
     if (dropped > 0) announce(droppedSentence(dropped));
+    track('bm:unlock', 'remembered');
     maybeAskUsage();
   } catch {
+    track('bm:unlock', 'stale');
     await store.forget().catch(() => {});
     showLock('This device could not reopen its vault. Enter your phrase.', { hasVault: true });
   }
@@ -2522,6 +2580,7 @@ async function handleUnlock(event) {
   clearPhraseField(phraseInput);
   const problem = phraseProblem(phrase);
   if (problem) {
+    track('bm:unlock', 'validation');
     showLockError(problem);
     phraseInput.focus();
     return;
@@ -2656,8 +2715,10 @@ async function handleUnlock(event) {
       void noticeIfDisabled();
     }
     if (dropped > 0) announce(droppedSentence(dropped));
+    track('bm:unlock', repaired ? 'repaired' : adopted ? 'damaged' : 'ok');
     maybeAskUsage();
   } catch (error) {
+    track('bm:unlock', 'bad_phrase');
     showLockError(messageFor(error));
     phraseInput.focus();
   } finally {
@@ -3463,6 +3524,7 @@ function setRestorePrimary(on) {
 
 function forgetPendingRestore() {
   pendingRestore = null;
+  restoreFlowOpen = false;
   if (restorePending) restorePending.hidden = true;
   if (restoreButton) restoreButton.hidden = false;
   setRestorePrimary(false);
@@ -3475,14 +3537,18 @@ async function handleRestore() {
   if (!sealed) {
     const file = await pickFile('.json,application/json');
     if (!file) return;
+    track('bm:restore_attempt');
 
     try {
       sealed = parseSealed(await file.text());
     } catch (error) {
+      restoreFlowOpen = false;
+      track('bm:restore_failed', 'bad_file');
       showLockError(restoreProblem(error));
       return;
     }
     pendingRestore = { sealed, name: file.name };
+    restoreFlowOpen = true;
   }
 
   /* The chosen file is kept across the second press, so say which one is waiting and why the form
@@ -3592,6 +3658,7 @@ async function handleRestore() {
       sealed: resealed,
       document: vaultDocument
     });
+    track('bm:restore_ok', mergedWithCurrent ? 'merged' : 'fresh');
     forgetPendingRestore();
     announce(
       `${mergedWithCurrent ? 'Backup restored and merged with this device’s vault.' : 'Backup restored.'}${
@@ -3603,6 +3670,8 @@ async function handleRestore() {
     /* The reader is restoring a backup, so the sentence names the backup: on this screen "this vault" is the copy they
        are trying to get back to, and blaming it sends them looking for a fault that is not there. */
     const said = messageFor(error);
+    restoreFlowOpen = false;
+    track('bm:restore_failed', said === 'That phrase does not open this vault.' ? 'bad_phrase' : 'other');
     showLockError(
       said === 'That phrase does not open this vault.' ? 'That phrase does not open this backup.' : said
     );
@@ -4540,6 +4609,8 @@ function approveMany(rows) {
     state.document = next;
     render();
     saveNow();
+    /* One event for the handoff, never the number of rows or a name from them. */
+    track('bm:item_added', 'collected');
   } else {
     renderCollected();
   }
@@ -4960,6 +5031,7 @@ function approveCollected(url, visits, label = '') {
     render();
     saveNow();
     announce(`Added ${labelOf(bookmark)}`);
+    track('bm:item_added', 'collected');
     fetchAndStoreIcon(bookmark.id, bookmark.hostname);
     /* The row is not deleted: the extension keeps counting this address, and the count keeps arriving here, which
        is what makes a bookmark opened from the browser's own list count too. The section hides it because the vault
@@ -5178,6 +5250,7 @@ async function handleAdd(event) {
   const name = addName.value.trim();
   if (url === '') {
     /* Silence reads as a broken button. */
+    track('bm:item_add_failed', 'invalid');
     refuseAdd('Type the address you want to keep, then Add.');
     return;
   }
@@ -5190,6 +5263,7 @@ async function handleAdd(event) {
   const startRaw = addStart.value.trim();
   const start = startRaw === '' ? 0 : Number(startRaw);
   if (!Number.isInteger(start) || start < 0 || start > 1_000_000_000) {
+    track('bm:item_add_failed', 'invalid');
     refuseAdd('The starting count has to be a whole number, zero or more.');
     return;
   }
@@ -5210,6 +5284,7 @@ async function handleAdd(event) {
     setAddForm(false);
     saveNow();
     announce(`Added ${labelOf(bookmark)}`);
+    track('bm:item_added', 'manual');
     fetchAndStoreIcon(bookmark.id, bookmark.hostname);
 
     /* Submitting before the suggestion arrived leaves the host as the label; if the site does
@@ -5228,6 +5303,7 @@ async function handleAdd(event) {
     }
   } catch (error) {
     if (error.code === 'DUPLICATE') {
+      track('bm:item_add_failed', 'duplicate');
       cancelSearchClear();
       searchInput.value = '';
       render();
@@ -5243,6 +5319,7 @@ async function handleAdd(event) {
       row?.querySelector('.row-link')?.focus();
       return;
     }
+    track('bm:item_add_failed', error?.code === 'LIMIT' ? 'cap' : 'invalid');
     refuseAdd(refusalFor(url, error));
   }
 }
@@ -5752,11 +5829,13 @@ function today() {
 async function exportSealedBackup() {
   await saveNow();
   if (!state.sealed) {
+    track('bm:export_failed', 'not_saved');
     announce('The vault has not been saved yet.');
     return;
   }
   const envelope = exportSealed(state.sealed);
   download(`bookmarks-backup-${today()}.json`, JSON.stringify(envelope, null, 2), 'application/json');
+  track('bm:export', 'sealed');
   announce('Sealed backup downloaded.');
 }
 
@@ -5765,11 +5844,13 @@ function exportPlainFile() {
      them would be several times larger for data a browser has no use for. */
   const envelope = exportPlain(documentForSeal(state.document));
   download(`bookmarks-${today()}.json`, JSON.stringify(envelope, null, 2), 'application/json');
+  track('bm:export', 'plain');
   announce('Plain export downloaded. It is not encrypted.');
 }
 
 function exportBrowserFile() {
   download(`bookmarks-${today()}.html`, exportBrowserBookmarks(state.document), 'text/html');
+  track('bm:export', 'html');
   announce('Browser bookmark file downloaded.');
 }
 
@@ -5778,12 +5859,16 @@ async function handleImport({ onFilePicked } = {}) {
   if (!file) return;
   /* Settings stays open until a file is actually chosen: canceling the picker used to close the
      pane the import button lives in, which is a door that swings shut before anyone walks out. */
+  importFlowOpen = true;
+  track('bm:import_start');
   onFilePicked?.();
 
   /* The size is known before the file is read, so a hostile or mistaken file is refused without
      ever being held in the tab as text. The module refuses the same length again once it has a
      string, because this check is the one a caller can forget. */
   if (file.size > MAX_IMPORT_BYTES) {
+    importFlowOpen = false;
+    track('bm:import_failed', 'too_large');
     announce('That file is too large to import; nothing was read.', { duration: 6000 });
     return;
   }
@@ -5793,9 +5878,11 @@ async function handleImport({ onFilePicked } = {}) {
 
   try {
     const looksLikeHtml = /netscape-bookmark-file|<a\s[^>]*href\s*=/i.test(text);
+    track('bm:import', looksLikeHtml ? 'html' : 'plain');
     parsed = looksLikeHtml ? importBrowserBookmarks(text) : importPlain(text);
   } catch (error) {
-    track('import', 'schema');
+    importFlowOpen = false;
+    track('bm:import_failed', 'schema');
     announce(clean(error.message), { duration: 6000 });
     return;
   }
@@ -5806,6 +5893,8 @@ async function handleImport({ onFilePicked } = {}) {
   const { document: parsedDocument, dropped } = sanitizeDocument(parsed.document);
 
   if (parsedDocument.bookmarks.length === 0) {
+    importFlowOpen = false;
+    track('bm:import_failed', 'empty');
     announce(
       `Nothing in that file could be imported.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}`,
       { duration: 5000 }
@@ -5825,6 +5914,7 @@ async function handleImport({ onFilePicked } = {}) {
   /* Nothing was wrong with these entries: the vault has no room. Said apart from `unreadable`, because "could not be
      read" about a perfectly good address sends the reader looking for a fault in their file. */
   const overCap = parsed.statistics.overCap ?? 0;
+  if (overCap > 0) track('bm:import_failed', 'cap');
   /* What the file held, not what survived it: a 1,000-line file reported as holding 500 was the sentence that made
      this dialog contradict itself. */
   const held = Math.max(parsed.statistics.seen ?? 0, incoming.length + unreadable + overCap);
@@ -5919,7 +6009,10 @@ async function handleImport({ onFilePicked } = {}) {
     });
   });
 
-  if (!choice) return;
+  if (!choice) {
+    importFlowOpen = false;
+    return;
+  }
 
   if (choice === 'replace') {
     if (state.document.bookmarks.length > 0) {
@@ -5934,7 +6027,10 @@ async function handleImport({ onFilePicked } = {}) {
         confirmLabel: 'Replace everything',
         danger: true
       });
-      if (!sure) return;
+      if (!sure) {
+        importFlowOpen = false;
+        return;
+      }
     }
     state.document = parsedDocument;
   } else {
@@ -5945,7 +6041,9 @@ async function handleImport({ onFilePicked } = {}) {
 
   render();
   await saveNow();
-  track('import', 'ok');
+  importFlowOpen = false;
+  track('bm:import_ok', choice);
+  track('bm:item_added', 'import');
   announce(
     `Imported ${parsedDocument.bookmarks.length} bookmarks.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}`
   );
@@ -7283,7 +7381,10 @@ async function requestLock() {
     confirmLabel: 'Lock',
     danger: true
   });
-  if (sure) await lockVault();
+  if (sure) {
+    track('bm:lock', 'manual');
+    await lockVault();
+  }
 }
 
 /**
@@ -7453,6 +7554,13 @@ function bindEvents() {
   });
 
   searchInput.addEventListener('input', () => {
+    /* One event when a search session starts. The term and the number of hits are never read here. */
+    if (!searchSessionOpen && searchInput.value.trim() !== '') {
+      searchSessionOpen = true;
+      track('bm:search');
+    } else if (searchInput.value.trim() === '') {
+      searchSessionOpen = false;
+    }
     cancelSearchClear();
     render();
   });
@@ -7573,6 +7681,7 @@ function bindEvents() {
           return;
         }
       }
+      if (state.key) track('bm:lock', 'remote');
       await lockVault({ broadcast: false });
     })();
   });
@@ -7587,9 +7696,18 @@ function bindEvents() {
       phraseInput.value = phraseInput.value.replace(/\s+/g, ' ').trim();
     }, 0);
   });
+
+  /* Abandonment: a flow that started and never settled is the pain signal. Once per page load. */
+  window.addEventListener('pagehide', () => {
+    if (abandonReported) return;
+    abandonReported = true;
+    if (restoreFlowOpen) track('bm:flow_abandon', 'restore');
+    if (importFlowOpen) track('bm:flow_abandon', 'import');
+  });
 }
 
 function boot() {
+  track('bm:app_open');
   bindEvents();
   applyAppearance();
   registerServiceWorker();
