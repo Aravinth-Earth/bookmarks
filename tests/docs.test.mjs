@@ -2,7 +2,8 @@
  * The guide is served by the app, from one template.
  *
  * It is the one part of this origin that search engines may index, and the one part a person can read without a vault.
- * These are the pure pieces: which paths exist, and that every page comes out with its title, its nav and no script.
+ * These are the pure pieces: which paths exist, and that every page comes out with its title, its nav and only its
+ * two named scripts.
  */
 
 import test from 'node:test';
@@ -33,18 +34,28 @@ test('the index lists every page', () => {
   assert.equal(page.canonical, '/docs');
 });
 
-test('each page is one article with the nav and no script', () => {
+test('each page is one article with the nav and only its two named scripts', () => {
+  /* Allowlist, not a count: the first-party collector is the one named exception to the old one-script rule. */
+  const assertScripts = (html, label) => {
+    const scripts = [...html.matchAll(/<script\b([^>]*)>/gi)].map((tag) => tag[1]);
+    assert.equal(scripts.length, 2, `${label} carries the filter and the collector only`);
+    assert.deepEqual(
+      scripts.map((attrs) => attrs.match(/\bsrc="([^"]+)"/)?.[1] ?? null).sort(),
+      ['/docs/docs.js', '/e.js'],
+      `${label} loads no third-party, stray or inline script`
+    );
+  };
+
   for (const entry of DOCS_PAGES) {
     const page = docsPage(`/docs/${entry.slug}`);
     assert.ok(page, entry.slug);
     assert.match(page.html, /<h1>/);
     assert.match(page.html, new RegExp(`<title>${entry.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} ·`));
     assert.match(page.html, /href="\/docs\/docs\.css"/);
-    /* One script, the contents filter; a second one is how a reading page starts becoming an app. */
-    assert.equal((page.html.match(/<script/gi) ?? []).length, 1, 'the guide carries one script');
-    assert.match(page.html, /src="\/docs\/docs\.js"/);
+    assertScripts(page.html, entry.slug);
     assert.equal(page.canonical, `/docs/${entry.slug}`);
   }
+  assertScripts(docsPage('/docs').html, 'guide index');
 });
 
 test('a page carries its place in the guide and an index of its own sections', () => {
