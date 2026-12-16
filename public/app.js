@@ -608,13 +608,21 @@ function openModal({ title, body = [], actions = [], onClose = null }) {
     }
   }
 
+  /* Closing is per dialog and once: a handler that held this modal past an await can call close() after another
+     modal has taken its place. Clearing the shared activeModal on that stale call left the newer dialog on screen
+     with nothing pointing at it, so its own close did nothing and the card could not be dismissed. */
+  let closed = false;
   function close() {
-    if (!activeModal) return;
-    activeModal = null;
+    if (closed) return;
+    closed = true;
+    const wasActive = activeModal?.dialog === dialog;
+    if (wasActive) activeModal = null;
     backdrop.remove();
-    document.body.classList.remove('modal-open');
     document.removeEventListener('keydown', onKeydown, true);
-    previousFocus?.focus?.();
+    if (wasActive) {
+      document.body.classList.remove('modal-open');
+      previousFocus?.focus?.();
+    }
     onClose?.();
   }
 
