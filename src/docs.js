@@ -156,7 +156,7 @@ export const DOCS_PAGES = [
   {
     slug: 'collected',
     title: 'The extension',
-    lede: 'A separate install, downloadable from this server, that keeps a local list of the addresses you open and counts visits to the bookmarks you already have. Nothing leaves the device, and nothing enters the vault by itself.',
+    lede: 'A separate install, available from the Releases page (attached to a GitHub release), that keeps a local list of the addresses you open and counts visits to the bookmarks you already have. Nothing leaves the device, and nothing enters the vault by itself.',
     sections: [
       {
         heading: 'What it does, part by part',

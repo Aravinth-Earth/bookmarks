@@ -18,7 +18,7 @@ export const LEGAL_PAGES = [
           'The vault is sealed in this browser with Argon2id and AES-256-GCM under a key derived from your 20-word phrase. Adding, editing, searching and importing do not contact this server at all.',
           'Hosted sync is in private testing with invited people and is off until you turn it on. When it is on, the server holds one encrypted blob and a small account record. It cannot read a bookmark, a name or a count.',
           'Usage data is optional and off until you choose. The hosting layer still processes request metadata to deliver and protect the service, as any web host does.',
-          'The extension is a separate install. It keeps visited addresses in its own local storage, never in the vault, and makes no network request.'
+          'The extension is a separate install. It keeps visited addresses in its own local storage; a row enters the vault only when you add it there, and the extension makes no network request.'
         ]
       },
       {
