@@ -121,8 +121,15 @@ function firefoxManifest(manifest) {
   const next = structuredClone(manifest);
   next.background = { scripts: ['background.js'], type: 'module' };
   delete next.minimum_chrome_version;
+  /* AMO requires every new extension to declare what it collects or transmits (Firefox's built-in data
+     collection consent). The collector makes no network request (`connect-src 'none'`) and its list stays in
+     this browser, so nothing is handled outside the add-on or the local browser: `none`. */
   next.browser_specific_settings = {
-    gecko: { id: FIREFOX_ID, strict_min_version: FIREFOX_MIN_VERSION }
+    gecko: {
+      id: FIREFOX_ID,
+      strict_min_version: FIREFOX_MIN_VERSION,
+      data_collection_permissions: { required: ['none'] }
+    }
   };
   const hosts = [
     ...new Set((next.content_scripts ?? []).flatMap((script) => script.matches ?? []))

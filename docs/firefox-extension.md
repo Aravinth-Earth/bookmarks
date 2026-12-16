@@ -22,12 +22,18 @@ source file.
 | `background` | `service_worker: background.js` | `scripts: [background.js]`, `type: module` |
 | `minimum_chrome_version` | present | removed |
 | `host_permissions` | — (a content-script match is the grant) | the one host the bridge runs on |
-| `browser_specific_settings.gecko` | — | `id` and `strict_min_version: 115.0` |
+| `browser_specific_settings.gecko` | — | `id`, `strict_min_version: 115.0`, and `data_collection_permissions: { required: ["none"] }` |
 
 Firefox runs Manifest V3 as a non-persistent **event page**, not a service worker. The
 `chrome.*` namespace returns promises there from Firefox 106, and module background scripts
 are supported from Firefox 112, so the code that `await`s `chrome.storage.local.get(...)`
 runs unchanged on 115 ESR and newer.
+
+Since November 2025 AMO requires every new extension to declare what it collects or transmits
+through `browser_specific_settings.gecko.data_collection_permissions`. This one makes no network
+request (`connect-src 'none'`) and its list stays in the browser, so it declares `none`. Firefox
+140 and newer show that declaration in the install prompt; on older versions the vault's own
+collection question is the consent the person answers.
 
 ## Install it (temporary, for testing)
 

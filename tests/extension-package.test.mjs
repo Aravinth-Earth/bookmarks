@@ -232,6 +232,11 @@ test('a Firefox parcel keeps the files and declares the event page it needs', ()
   );
   assert.ok(manifest.browser_specific_settings.gecko.strict_min_version, 'a floor is named');
   assert.deepEqual(
+    manifest.browser_specific_settings.gecko.data_collection_permissions,
+    { required: ['none'] },
+    'AMO requires every new extension to declare its data collection'
+  );
+  assert.deepEqual(
     manifest.host_permissions,
     ['https://bookmarks.332321.xyz/*'],
     'the host the bridge runs on is a permission there'
