@@ -21,6 +21,7 @@ const EXTENSION_REPO = 'Aravinth-Earth/bookmarks';
 const EXTENSION_VERSION = '0.2.15';
 const EXTENSION_TAG = `extension-v${EXTENSION_VERSION}`;
 const EXTENSION_FILE = `bookmarks-extension-${EXTENSION_VERSION}.zip`;
+const FIREFOX_FILE = `bookmarks-extension-firefox-${EXTENSION_VERSION}.zip`;
 
 export const EXTENSION_RELEASE = {
   version: EXTENSION_VERSION,
@@ -31,6 +32,13 @@ export const EXTENSION_RELEASE = {
   tag: EXTENSION_TAG,
   page: `https://github.com/${EXTENSION_REPO}/releases/tag/${EXTENSION_TAG}`,
   download: `https://github.com/${EXTENSION_REPO}/releases/download/${EXTENSION_TAG}/${EXTENSION_FILE}`
+};
+
+/* The same source files with the Firefox manifest; it shares the release tag and the version. */
+export const FIREFOX_RELEASE = {
+  version: EXTENSION_VERSION,
+  file: FIREFOX_FILE,
+  download: `https://github.com/${EXTENSION_REPO}/releases/download/${EXTENSION_TAG}/${FIREFOX_FILE}`
 };
 
 /** A short, visible aside inside an article: the thing a reader should not miss before the detail. */
@@ -61,7 +69,7 @@ export const DOCS_PAGES = [
       {
         heading: 'The extension: what you visited, before you decide',
         body: [
-          'The extension is a second, separate install. It keeps a <strong>collected</strong> list on this device of the addresses you open, with how often. It never writes to your vault by itself; you add a collected row to the vault, or you ignore it. The current build and the four steps that install it are on the <a href="/docs/releases">releases page</a>.',
+          'The extension is a second, separate install. It keeps a <strong>collected</strong> list on this device of the addresses you open, with how often. It never writes to your vault by itself; you add a collected row to the vault, or you ignore it. The current build and the install steps for Chromium-based browsers and Firefox are on the <a href="/docs/releases">Releases page</a>.',
           'It also does the counting for addresses you open anywhere in the browser — a bookmark opened from the address bar, a page you reload — so the vault’s counts reflect real use, not only clicks inside this app.',
           '<em>Optional. Without it the app still works; you simply type every address yourself and only clicks inside the app count.</em>'
         ]
@@ -285,7 +293,7 @@ export const DOCS_PAGES = [
   {
     slug: 'releases',
     title: 'Releases',
-    lede: 'The extension is a folder of files, not an app-store listing: this is the current build, its checksum, and the four steps that put it in a desktop browser.',
+    lede: 'Where the extension comes from and how to put it in a desktop browser: one install path for Chromium-based browsers (Chrome, Brave, Edge) and one for Firefox 115 or newer. The current build and its checksums are below.',
     sections: [
       {
         heading: 'The current build',
@@ -297,14 +305,16 @@ export const DOCS_PAGES = [
             `<tr><td>SHA-256</td><td><code class="digest">${EXTENSION_RELEASE.sha256}</code></td></tr>` +
             '</tbody></table>',
           `<a class="button" href="${EXTENSION_RELEASE.download}" rel="noopener">Download ${EXTENSION_RELEASE.file}</a>`,
-          'The file is attached to the GitHub release, and GitHub serves the bytes. This page names the version, the size and the digest above so the download can be checked. Opening it does not install anything: it is the folder, zipped. Chrome, Brave and Edge on a desktop take it; a phone browser does not, and the vault works without it.'
+          'The file is attached to the GitHub release, and GitHub serves the bytes. This page names the version, the size and the digest above so the download can be checked. Opening it does not install anything: it is the folder, zipped.',
+          `The same release carries <a href="${FIREFOX_RELEASE.download}" rel="noopener">${FIREFOX_RELEASE.file}</a>, the same files with the Firefox manifest, with a <code>.sha256</code> file beside it. A phone browser takes neither parcel, and the vault works without the extension.`
         ]
       },
       {
-        heading: 'Installing it',
+        heading: 'Install in Chromium-based desktop browsers',
         body: [
+          'Works in Chrome, Brave and Edge on desktop (Chromium 116 or newer).',
           '<ol>' +
-            '<li>Unzip it into a folder you will keep. The folder <em>is</em> the install: move or delete it and the extension stops working.</li>' +
+            '<li>Download the zip above and unzip it into a folder you will keep. The folder <em>is</em> the install: move or delete it and the extension stops working.</li>' +
             '<li>Open <code>brave://extensions</code> (or <code>chrome://extensions</code>, or <code>edge://extensions</code>).</li>' +
             '<li>Turn on <strong>Developer mode</strong>, top right.</li>' +
             '<li>Press <strong>Load unpacked</strong> and pick the unzipped folder.</li>' +
@@ -313,10 +323,23 @@ export const DOCS_PAGES = [
         ]
       },
       {
+        heading: 'Install in Firefox desktop',
+        body: [
+          'Works in Firefox desktop 115 or newer, including the extended support release. The signed add-on is not yet published on addons.mozilla.org; until it is, the Firefox parcel above loads as a temporary add-on.',
+          '<ol>' +
+            '<li>Download the Firefox parcel above and unzip it into a folder you will keep.</li>' +
+            '<li>Open <code>about:debugging#/runtime/this-firefox</code> and press <strong>Load Temporary Add-on…</strong>.</li>' +
+            '<li>Pick <code>manifest.json</code> inside the unzipped folder.</li>' +
+            '<li>Open <code>about:addons</code>, select <strong>Bookmarks — collected links</strong> → <strong>Permissions</strong>, and allow access to <code>https://bookmarks.332321.xyz</code>. The bridge does not run until this is allowed, and the vault cannot see the collected list without it.</li>' +
+            '</ol>',
+          'Firefox removes temporary add-ons when it restarts; repeat steps 2 to 4 to try it again. Once the signed add-on is published on addons.mozilla.org, install it from there and allow the same permission; it updates through Firefox.'
+        ]
+      },
+      {
         heading: 'Checking the file',
         body: [
-          'A download is a file from the internet, and this page is where it is named. Compare what arrived with the digest above:',
-          `<pre><code>sha256sum bookmarks-extension-${EXTENSION_RELEASE.version}.zip</code></pre>`,
+          'A download is a file from the internet, and this page is where it is named. Compare what arrived with the digest above; each zip in the release has a <code>.sha256</code> file beside it:',
+          `<pre><code>sha256sum bookmarks-extension-${EXTENSION_RELEASE.version}.zip bookmarks-extension-firefox-${EXTENSION_RELEASE.version}.zip</code></pre>`,
           'The same value, forty-eight hex pairs, means the bytes are the ones shipped. A different one means the file is not this build, whatever it is called.'
         ]
       },

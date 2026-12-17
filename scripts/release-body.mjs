@@ -30,6 +30,7 @@ export function buildReleaseBody({ outDir } = {}) {
     '{{TAG}}': `extension-v${version}`,
     '{{VERSION}}': version,
     '{{FILE}}': file,
+    '{{FIREFOX_FILE}}': `bookmarks-extension-firefox-${version}.zip`,
     '{{SIZE}}': size.toLocaleString('en-US'),
     '{{FILES}}': String(files),
     '{{SHA256}}': sha256

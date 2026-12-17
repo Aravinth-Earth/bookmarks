@@ -35,21 +35,17 @@ request (`connect-src 'none'`) and its list stays in the browser, so it declares
 140 and newer show that declaration in the install prompt; on older versions the vault's own
 collection question is the consent the person answers.
 
-## Install it (temporary, for testing)
+## Install it
 
-1. Unzip the parcel into a folder you will keep.
-2. Open `about:debugging#/runtime/this-firefox`.
-3. **Load Temporary Add-on…** → pick `manifest.json` inside that folder.
-4. Open `about:addons` → **Bookmarks — collected links** → **Permissions**, and allow
-   access to `https://bookmarks.332321.xyz`.
+The install steps for Firefox are maintained beside the Chromium ones at
+<https://bookmarks.332321.xyz/docs/releases>: the temporary developer load through
+`about:debugging#/runtime/this-firefox`, the `about:addons` permission grant the bridge needs, and the
+note that Firefox removes temporary add-ons when it restarts. When the signed add-on is published on
+addons.mozilla.org, that page carries the install link and the same permission step.
 
-The fourth step is not cosmetic. Firefox treats MV3 host permissions as a choice the person
-makes, so the bridge does not run until that access is allowed — and without the bridge the
-vault cannot see the collected list.
-
-Temporary installs are removed when Firefox restarts. For a permanent install the parcel
-must be signed: upload it to addons.mozilla.org as an unlisted add-on, then install the
-signed file. A signed build is the same bytes; nothing in the repository changes.
+Temporary installs are removed when Firefox restarts. For a permanent install the parcel must be
+signed by Mozilla: the add-on is submitted to addons.mozilla.org for that, and a signed build is the
+same source with the signature added; nothing in the repository changes.
 
 ## What to check
 
@@ -72,7 +68,7 @@ it is released.
 
 ## Not in this build
 
-- No listing on addons.mozilla.org.
+- No published listing on addons.mozilla.org yet.
 - No Firefox for Android testing.
 - No local-server toolbar target. The dev builder that points the toolbar at
   `127.0.0.1` is a Chromium development copy; a Firefox local build would need the same

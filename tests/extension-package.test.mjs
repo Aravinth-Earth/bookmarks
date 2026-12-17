@@ -170,6 +170,18 @@ test('the release body states the parcel this checkout builds', () => {
   assert.ok(release.body.includes(String(release.files)), 'the body states the entry count');
   assert.ok(release.body.includes(release.sha256), 'the body states the SHA-256');
   assert.ok(!release.body.includes('{{'), 'no placeholder survives');
+
+  /* Both browser families are named, and the install steps point at the one guide rather than at a copy. */
+  assert.ok(release.body.includes(`bookmarks-extension-firefox-${release.version}.zip`), 'the body names the Firefox parcel');
+  assert.ok(release.body.includes('https://bookmarks.332321.xyz/docs/releases'), 'the body points at the install guide');
+  assert.ok(!release.body.includes('INSTALL.md'), 'the body does not duplicate the zip guide');
+});
+
+test('the release workflow builds and publishes both parcels', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /npm run package:extension\b/);
+  assert.match(workflow, /npm run package:extension:firefox/);
+  assert.match(workflow, /for file in bookmarks-extension-\*\.zip/);
 });
 
 /*

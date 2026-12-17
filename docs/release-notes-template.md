@@ -1,4 +1,4 @@
-# Collected links {{VERSION}} — the parcel
+# Collected links {{VERSION}} — the parcels
 
 The optional companion for the bookmark vault at <https://bookmarks.332321.xyz/>, built from this repository and
 nothing else. This is the copy to attach to the `{{TAG}}` release; the release body is this file with the
@@ -7,24 +7,18 @@ heading removed.
 | | |
 |---|---|
 | Version | `{{VERSION}}` (from `extension/manifest.json`) |
-| File | `{{FILE}}` |
-| Size | {{SIZE}} bytes, {{FILES}} files, stored (uncompressed, fixed timestamps) |
-| SHA-256 | `{{SHA256}}` |
+| Chromium parcel | `{{FILE}}` — {{SIZE}} bytes, {{FILES}} files, stored (uncompressed, fixed timestamps) |
+| Chromium SHA-256 | `{{SHA256}}` |
+| Firefox parcel | `{{FIREFOX_FILE}}` — the same files with the Firefox manifest; its `.sha256` and size are beside it |
 | Built from | `extension/` at the commit tagged `{{TAG}}` on `main` |
-| Browsers | Chromium 116 or newer, unpacked — tested on Brave and Chrome |
+| Browsers | Chromium 116 or newer (Chrome, Brave, Edge), unpacked — tested on Brave and Chrome. Firefox desktop 115 or newer, temporary developer load — tested on Firefox 162 |
 
 ## Install
 
-1. Download `{{FILE}}` and unzip it **into a folder you will keep**. The browser reads the
-   extension from that path at every start; moving or deleting it later breaks the install.
-2. `brave://extensions` (or `chrome://extensions`) → turn on **Developer mode** → **Load unpacked** → pick the
-   unzipped folder, the one holding `manifest.json`.
-3. The card reads **Bookmarks — collected links**, version `{{VERSION}}`. On a first install the vault opens and asks
-   one question: keep the addresses this browser opens, or keep the extension off. Nothing is counted until it
-   is answered.
-
-`INSTALL.md` inside the zip is the same guide with the consent sheet, the four permissions and the update
-procedure written out — it is the copy to hand to someone who has never seen this repository.
+Install steps for both browser families are maintained in one place:
+<https://bookmarks.332321.xyz/docs/releases>. It covers the Chromium-based desktop unpacked load from this
+release and the temporary Firefox desktop load, including the host permission Firefox asks for and the note
+that Firefox removes temporary add-ons when it restarts.
 
 ## What is in it
 
@@ -56,31 +50,32 @@ The permission is handed back when the read finishes. Declining leaves the colle
 Nothing from before the install is here otherwise, and the vault's own file import (Settings → Import) is the
 other way an older address arrives.
 
-## Updating an unpacked copy
+## Updating the Chromium unpacked copy
 
-There is no store listing and no updater. Unzip a newer parcel over the folder's contents (keep the folder),
-then press the reload arrow on the card at `brave://extensions`. The version line changing is the confirmation.
-The collected list is in the browser profile, not the folder, so replacing files keeps it.
+There is no store listing and no updater. Unzip a newer Chromium parcel over the folder's contents (keep the
+folder), then press the reload arrow on the card at `brave://extensions`. The version line changing is the
+confirmation. The collected list is in the browser profile, not the folder, so replacing files keeps it.
 
 ## Checking the download
 
 ```sh
-shasum -a 256 bookmarks-extension-{{VERSION}}.zip      # macOS
-sha256sum bookmarks-extension-{{VERSION}}.zip          # Linux
+shasum -a 256 bookmarks-extension-{{VERSION}}.zip bookmarks-extension-firefox-{{VERSION}}.zip      # macOS
+sha256sum bookmarks-extension-{{VERSION}}.zip bookmarks-extension-firefox-{{VERSION}}.zip          # Linux
 ```
 
 A rebuild from the same tree is byte-identical, so a mismatch means the file did not arrive as it was built.
-The release also carries `{{FILE}}.sha256`, the same digest in a file, for a script that checks the
-download without reading this page. To rebuild:
+The release also carries a `.sha256` file beside each zip, the same digest in a file, for a script that checks
+the download without reading this page. To rebuild:
 
 ```sh
 git worktree add /tmp/parcel extension-v{{VERSION}}
-cd /tmp/parcel && npm run package:extension && sha256sum dist/bookmarks-extension-{{VERSION}}.zip
+cd /tmp/parcel && npm run package:extension && npm run package:extension:firefox && sha256sum dist/*.zip
 ```
 
 ## Limits worth knowing
 
-- Unpacked only. There is no Chrome Web Store listing yet; that comes after the first group of testers.
+- Chromium installs are unpacked; there is no Chrome Web Store listing yet. The Firefox parcel loads as a
+  temporary developer add-on until its signed addons.mozilla.org listing is published.
 - The extension is opt-in twice: the browser asks at install, and the vault asks before a single address is
   counted.
 - Hosted sync is separate from this parcel and still invite-only during the test; the local vault and this
