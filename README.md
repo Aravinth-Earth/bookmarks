@@ -46,15 +46,11 @@ The tabs already open when the extension is installed, or when collection is swi
 local list. The vault holds nothing until a row is added; adding a row the vault already holds merges this device's
 count into the existing bookmark, and the local row stays, so later visits keep arriving.
 
-A release carries `bookmarks-extension-<version>.zip`, built from `extension/` by `npm run package:extension`. Unzip it
-somewhere permanent and load that folder unpacked; `extension/README.md` has the steps, the permissions in full, and
-the uninstall path. `extension/INSTALL.md` is the same thing written for the person receiving the zip. The
-invitation itself — one message, one code, and the first day's list — is operator material and lives outside
-this repository, in `local/`.
-
-Firefox uses the same folder: `npm run package:extension:firefox` writes a parcel whose manifest declares an
-event page, a Gecko id and the host permission Firefox asks for. `docs/firefox-extension.md` covers the build,
-the temporary install and that permission step.
+Install steps for both browser families — Chromium-based desktop browsers and Firefox desktop — are maintained at
+<https://bookmarks.332321.xyz/docs/releases>. A release carries both parcels, built from `extension/` by
+`npm run package:extension` and `npm run package:extension:firefox`; `docs/firefox-extension.md` covers the Firefox
+manifest difference. The invitation itself — one message, one code, and the first day's list — is operator material
+and lives outside this repository, in `local/`.
 
 ## Layout
 

@@ -52,14 +52,19 @@ jobs:
           }
           NODE
 
-      - run: npm run package:extension
+      # Both browser families come from the same folder; the Firefox parcel only rewrites the manifest.
+      - name: build both parcels
+        run: |
+          npm run package:extension
+          npm run package:extension:firefox
 
-      # The same digest the body prints, in a file a script can check without reading the page.
-      - name: write the checksum beside the parcel
+      # The same digests the body prints, in a file a script can check without reading the page.
+      - name: write the checksums beside the parcels
         run: |
           cd dist
-          file=$(ls bookmarks-extension-*.zip)
-          sha256sum "$file" > "$file.sha256"
+          for file in bookmarks-extension-*.zip; do
+            sha256sum "$file" > "$file.sha256"
+          done
 
       - run: node scripts/release-body.mjs > "$RUNNER_TEMP/body.md"
 
@@ -67,7 +72,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          title="Collected links ${TAG#extension-v} — the parcel"
+          title="Collected links ${TAG#extension-v} — the parcels"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.zip dist/*.sha256 --clobber
             gh release edit "$TAG" --title "$title" --notes-file "$RUNNER_TEMP/body.md" --draft=false

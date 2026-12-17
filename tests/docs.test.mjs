@@ -199,3 +199,25 @@ test('the releases page names the build and points at its GitHub release', async
   assert.match(page.html, /Load unpacked/);
   assert.equal(page.canonical, '/docs/releases');
 });
+
+test('the releases page gives one install path per browser family', async () => {
+  const { FIREFOX_RELEASE } = await import('../src/docs.js');
+  const manifest = JSON.parse(
+    (await import('node:fs')).readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8')
+  );
+  const page = docsPage('/docs/releases');
+
+  assert.ok(page);
+  assert.equal(FIREFOX_RELEASE.version, manifest.version);
+  assert.equal(FIREFOX_RELEASE.file, `bookmarks-extension-firefox-${manifest.version}.zip`);
+  assert.ok(page.html.includes(`href="${FIREFOX_RELEASE.download}"`), 'the page links the Firefox parcel on the same release');
+
+  assert.match(page.html, /Chromium-based desktop browsers/);
+  assert.match(page.html, /Chrome, Brave and Edge/);
+  assert.match(page.html, /Firefox desktop 115 or newer/);
+  assert.match(page.html, /about:debugging#\/runtime\/this-firefox/);
+  assert.match(page.html, /Load Temporary Add-on/);
+  assert.match(page.html, /about:addons/);
+  assert.match(page.html, /Permissions/);
+  assert.match(page.html, /https:\/\/bookmarks\.332321\.xyz/);
+});
