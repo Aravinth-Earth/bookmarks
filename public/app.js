@@ -23,6 +23,7 @@ import {
   MAX_URL_LENGTH,
   mergeDocuments,
   normaliseActivity,
+  normalizeManualOrder,
   recordClick,
   recordOpenHere,
   searchNarrowsList,
@@ -63,6 +64,8 @@ import {
   DETACHED_KEY,
   ICON_CACHE_VERSION,
   ICON_CACHE_VERSION_KEY,
+  MANUAL_ORDER_KEY,
+  MANUAL_SORT_KEY,
   PAUSE_KEY,
   SIZE_KEY,
   VIEW_KEY,
@@ -357,6 +360,8 @@ const addStart = $('add-start');
 const list = $('list');
 const empty = $('empty');
 const viewHint = $('view-hint');
+const viewHintPills = $('view-hint-pills');
+const viewHintManual = $('view-hint-manual');
 const collected = $('collected');
 const collectedList = $('collected-list');
 const collectedCount = $('collected-count');
@@ -399,6 +404,33 @@ function writePref(key, value) {
 let currentView = readPref(VIEW_KEY, VIEWS, DEFAULT_VIEW);
 let currentSize = readPref(SIZE_KEY, SIZES, 'medium');
 
+/* The manual order and the fact that this device chose Manual are this device's own, like the view:
+   no vault write, no merge and no other device reads them. */
+const MANUAL_ACTIVE_VALUES = new Set(['1']);
+let manualActive = readPref(MANUAL_SORT_KEY, MANUAL_ACTIVE_VALUES, '0') === '1';
+let manualOrder = readManualOrder();
+
+function readManualOrder() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(MANUAL_ORDER_KEY) ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeManualOrder(ids) {
+  writePref(MANUAL_ORDER_KEY, JSON.stringify(ids));
+}
+
+/** Show the hint that matches the view and the sort: drag advice in Manual, edit advice in pills. */
+function updateViewHint(count) {
+  const manual = sortInput.value === 'manual';
+  viewHint.hidden = count === 0 || (!manual && currentView !== 'pills');
+  viewHintPills.hidden = manual;
+  viewHintManual.hidden = !manual;
+}
+
 function applyAppearance() {
   list.dataset.view = currentView;
   /* The collected section is the same rows in the same two views, so it moves with the toggle instead of waiting
@@ -408,8 +440,7 @@ function applyAppearance() {
   document.documentElement.dataset.size = currentSize;
   renderViewToggle();
   /* Pills are for opening pages; editing and deleting live in the list, so say where they are. */
-  viewHint.hidden =
-    currentView !== 'pills' || (state.document?.bookmarks.length ?? 0) === 0;
+  updateViewHint(state.document?.bookmarks.length ?? 0);
 
   /* The collected section is the same rows in the same two views, and the bar belongs to the list: toggling has to
      repaint it now rather than waiting for the next render. */
@@ -1072,7 +1103,7 @@ function setPrefs(patch) {
  */
 function applyPrefs() {
   const prefs = state.document?.prefs ?? {};
-  sortInput.value = SORT_MODES.has(prefs.sort) ? prefs.sort : 'clicks';
+  sortInput.value = manualActive ? 'manual' : SORT_MODES.has(prefs.sort) ? prefs.sort : 'clicks';
   /* `prefs.view` was a synced setting for a while. It is read for nothing now: the device keeps its own view. */
   writePref(VIEW_KEY, currentView);
   applyAppearance();
@@ -3953,7 +3984,20 @@ function render() {
   const query = searchInput.value;
   const matched = filterBookmarks(state.document, query);
   const view = { ...state.document, bookmarks: matched };
-  const sorted = sortBookmarks(view, sortInput.value);
+
+  const manual = sortInput.value === 'manual';
+  if (manual) {
+    const normalized = normalizeManualOrder(state.document.bookmarks, manualOrder);
+    if (
+      normalized.length !== manualOrder.length ||
+      normalized.some((id, at) => id !== manualOrder[at])
+    ) {
+      manualOrder = normalized;
+      writeManualOrder(normalized);
+    }
+  }
+  list.dataset.manual = manual ? 'true' : 'false';
+  const sorted = sortBookmarks(view, sortInput.value, manualOrder);
 
   /* The list view is a table, so it gets a header. Pills view hides it with CSS. */
   const head = el('li', { class: 'row row-head' }, [
@@ -4003,7 +4047,7 @@ function render() {
   renderRules();
   applyListRoles();
   updateStatusLine();
-  viewHint.hidden = currentView !== 'pills' || sorted.length === 0;
+  updateViewHint(sorted.length);
 }
 
 /* --------------------------------------------------------- collected (the extension) */
@@ -5725,6 +5769,188 @@ function cancelSearchClear() {
   if (!searchClearTimer) return;
   clearTimeout(searchClearTimer);
   searchClearTimer = 0;
+}
+
+/* -------------------------------------------------------------- manual order (drag / keyboard) */
+
+/** The rows the main list currently draws, in the order they are drawn. */
+function manualRows() {
+  return [...list.querySelectorAll(':scope > .row:not(.row-head)')].filter((row) => row.dataset.id);
+}
+
+/**
+ * Store the order the rows now show. Only the visible rows are renumbered: with a search open, the
+ * ids that were filtered out keep their places and the visible slots take the new visible order.
+ */
+function commitManualOrderFromList() {
+  if (!state.document) return;
+  const visible = manualRows().map((row) => row.dataset.id);
+  if (visible.length === 0) return;
+  const visibleSet = new Set(visible);
+  const normalized = normalizeManualOrder(state.document.bookmarks, manualOrder);
+  let next = 0;
+  const merged = normalized.map((id) => (visibleSet.has(id) ? visible[next++] : id));
+  while (next < visible.length) merged.push(visible[next++]);
+  if (merged.length === manualOrder.length && merged.every((id, at) => id === manualOrder[at])) return;
+  manualOrder = merged;
+  writeManualOrder(merged);
+}
+
+/** Move one row by `direction` (-1 or 1) among the rows on screen. Returns the new index, or null. */
+function manualMove(row, direction) {
+  const rows = manualRows();
+  const at = rows.indexOf(row);
+  const to = at === -1 ? -1 : at + direction;
+  if (to < 0 || to >= rows.length) return null;
+  list.insertBefore(row, direction < 0 ? rows[to] : rows[to].nextSibling);
+  commitManualOrderFromList();
+  return to;
+}
+
+function announceManualPosition(row) {
+  const rows = manualRows();
+  const at = rows.indexOf(row);
+  if (at === -1) return;
+  const name = row.querySelector('.row-name')?.textContent || 'Bookmark';
+  announce(`${name} moved to position ${at + 1} of ${rows.length}`);
+}
+
+let manualDrag = null;
+
+function manualPointerBeforeRow(row, x, y) {
+  const rect = row.getBoundingClientRect();
+  if (currentView === 'list') return y < rect.top + rect.height / 2;
+  if (y < rect.top) return true;
+  if (y > rect.bottom) return false;
+  return x < rect.left + rect.width / 2;
+}
+
+function manualMoveUnderPointer(row, x, y) {
+  const others = manualRows().filter((candidate) => candidate !== row);
+  if (others.length === 0) return;
+  const target = others.find((candidate) => manualPointerBeforeRow(candidate, x, y));
+  if (target) {
+    if (row.nextElementSibling !== target) {
+      list.insertBefore(row, target);
+      if (manualDrag) manualDrag.moved = true;
+    }
+    return;
+  }
+  const last = others[others.length - 1];
+  if (last.nextElementSibling !== row) {
+    list.insertBefore(row, last.nextElementSibling);
+    if (manualDrag) manualDrag.moved = true;
+  }
+}
+
+function beginManualDrag() {
+  if (!manualDrag || manualDrag.dragging) return;
+  manualDrag.dragging = true;
+  clearTimeout(manualDrag.longPress);
+  manualDrag.longPress = 0;
+  manualDrag.row.classList.add('is-dragging');
+  list.classList.add('is-reordering');
+  window.getSelection?.()?.removeAllRanges?.();
+  try {
+    manualDrag.row.setPointerCapture(manualDrag.pointerId);
+  } catch {
+    /* A pointer the browser will not capture still reaches the window listeners below. */
+  }
+}
+
+function endManualDrag(commit) {
+  const drag = manualDrag;
+  if (!drag) return;
+  clearTimeout(drag.longPress);
+  window.removeEventListener('pointermove', onManualPointerMove);
+  window.removeEventListener('pointerup', onManualPointerUp);
+  window.removeEventListener('pointercancel', onManualPointerCancel);
+  manualDrag = null;
+
+  if (!drag.dragging) return;
+  drag.row.classList.remove('is-dragging');
+  list.classList.remove('is-reordering');
+  try {
+    drag.row.releasePointerCapture(drag.pointerId);
+  } catch {
+    /* Already released. */
+  }
+
+  if (commit) {
+    if (drag.moved) {
+      commitManualOrderFromList();
+      announceManualPosition(drag.row);
+    }
+  } else {
+    render();
+  }
+
+  /* A drag that ends over the same link must not also open it. The click, when it comes, is the
+     gesture the browser still reports after the pointer is released; only a click inside a row
+     is swallowed, so a control outside the list keeps its own click. */
+  const swallow = (event) => {
+    if (!event.target.closest?.('.row')) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  window.addEventListener('click', swallow, { capture: true });
+  setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 50);
+}
+
+function onManualPointerDown(event) {
+  if (sortInput.value !== 'manual' || !state.document || manualDrag) return;
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
+  const row = event.target.closest?.('.row');
+  if (!row || row.classList.contains('row-head') || !row.dataset.id) return;
+  if (event.target.closest('button, input, select, textarea')) return;
+
+  manualDrag = {
+    pointerId: event.pointerId,
+    row,
+    startX: event.clientX,
+    startY: event.clientY,
+    dragging: false,
+    moved: false,
+    touch: event.pointerType === 'touch',
+    longPress: 0
+  };
+
+  /* Touch scrolls the page when a finger moves, so a touch drag begins with a short hold instead
+     of a movement threshold: a scroll never reaches pointermove with the drag still waiting. */
+  if (manualDrag.touch) {
+    manualDrag.longPress = setTimeout(() => {
+      if (manualDrag && !manualDrag.dragging) beginManualDrag();
+    }, 350);
+  }
+  window.addEventListener('pointermove', onManualPointerMove);
+  window.addEventListener('pointerup', onManualPointerUp);
+  window.addEventListener('pointercancel', onManualPointerCancel);
+}
+
+function onManualPointerMove(event) {
+  const drag = manualDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  const moved = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
+  if (!drag.dragging) {
+    if (drag.touch) {
+      if (moved > 8) endManualDrag(false);
+      return;
+    }
+    if (moved < 6) return;
+    beginManualDrag();
+  }
+  if (event.cancelable) event.preventDefault();
+  manualMoveUnderPointer(drag.row, event.clientX, event.clientY);
+}
+
+function onManualPointerUp(event) {
+  if (!manualDrag || event.pointerId !== manualDrag.pointerId) return;
+  endManualDrag(true);
+}
+
+function onManualPointerCancel(event) {
+  if (!manualDrag || event.pointerId !== manualDrag.pointerId) return;
+  endManualDrag(false);
 }
 
 function handleListClick(event) {
@@ -7553,12 +7779,45 @@ function bindEvents() {
     delete addName.dataset.suggesting;
   });
   list.addEventListener('click', handleListClick);
-  /* A right-click is an open too. It never reaches the `click` listener above. */
-  list.addEventListener('contextmenu', handleSecondaryClick);
+  /* A right-click is an open too. It never reaches the `click` listener above. A long press that
+     has already become a drag is not an open, and the browser's own menu must not interrupt it. */
+  list.addEventListener('contextmenu', (event) => {
+    if (manualDrag?.dragging) {
+      if (event.cancelable) event.preventDefault();
+      return;
+    }
+    handleSecondaryClick(event);
+  });
   list.addEventListener('auxclick', handleSecondaryClick);
   /* A new press ends the last gesture, so two right-clicks count as two opens. */
   list.addEventListener('pointerdown', () => {
     countedSecondaryLink = null;
+  });
+
+  /* Manual order: drag a row, or hold a row on touch, to move it; Alt+↑/↓ moves the focused row. */
+  list.addEventListener('pointerdown', onManualPointerDown);
+  list.addEventListener(
+    'touchmove',
+    (event) => {
+      if (manualDrag?.dragging && event.cancelable) event.preventDefault();
+    },
+    { passive: false }
+  );
+  /* A link is natively draggable as a URL; in Manual the gesture belongs to the row. */
+  list.addEventListener('dragstart', (event) => {
+    if (sortInput.value === 'manual') event.preventDefault();
+  });
+  list.addEventListener('keydown', (event) => {
+    if (sortInput.value !== 'manual') return;
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    const row = event.target.closest?.('.row');
+    if (!row || row.classList.contains('row-head')) return;
+    event.preventDefault();
+    const moved = manualMove(row, event.key === 'ArrowUp' ? -1 : 1);
+    if (moved === null) return;
+    event.target.focus?.({ preventScroll: true });
+    announceManualPosition(row);
   });
 
   searchInput.addEventListener('input', () => {
@@ -7574,6 +7833,16 @@ function bindEvents() {
   });
 
   sortInput.addEventListener('change', () => {
+    if (sortInput.value === 'manual') {
+      manualActive = true;
+      writePref(MANUAL_SORT_KEY, '1');
+      render();
+      return;
+    }
+    if (manualActive) {
+      manualActive = false;
+      writePref(MANUAL_SORT_KEY, '0');
+    }
     setPrefs({ sort: sortInput.value });
     render();
     saveNow();

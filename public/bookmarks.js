@@ -70,7 +70,7 @@ const ACTIVITY_CAUSE_SET = new Set(ACTIVITY_CAUSES);
 const UNSETTLED_DEVICE = 'unsettled';
 
 const TOMBSTONE_MS = TOMBSTONE_DAYS * 24 * 60 * 60 * 1000;
-const SORTS = new Set(['clicks', 'recent', 'name', 'lastClicked']);
+const SORTS = new Set(['clicks', 'recent', 'name', 'lastClicked', 'manual']);
 const PATCHABLE = new Set(['name', 'url', 'clickCount', 'pinned', 'hideLabel', 'icon', 'color']);
 
 function fail(code, message) {
@@ -990,12 +990,53 @@ export function searchNarrowsList(document, query) {
 }
 
 /**
- * A sorted copy. Pinned bookmarks come first in every mode except `name`, where an alphabet the
- * user is reading should not jump around.
+ * The manual order as a list of ids: every id the stored list still names, in the stored order,
+ * followed by any bookmark the list has never seen, oldest first. A remembered order that keeps
+ * an id the vault no longer holds is pruned, and a bookmark added since the last drag lands at
+ * the bottom.
  */
-export function sortBookmarks(document, mode = 'clicks') {
+export function normalizeManualOrder(bookmarks, stored = []) {
+  if (!Array.isArray(bookmarks)) throw fail('INVALID_DOCUMENT', 'manual order needs the bookmarks');
+  const known = new Set(bookmarks.map((bookmark) => bookmark.id));
+  const seen = new Set();
+  const order = [];
+  const kept = Array.isArray(stored) ? stored : [];
+  for (const id of kept) {
+    if (typeof id === 'string' && known.has(id) && !seen.has(id)) {
+      seen.add(id);
+      order.push(id);
+    }
+  }
+  const rest = bookmarks
+    .filter((bookmark) => !seen.has(bookmark.id))
+    .sort(compareAdded);
+  for (const bookmark of rest) order.push(bookmark.id);
+  return order;
+}
+
+/** The order bookmarks were added, oldest first. The id breaks a tie inside one millisecond. */
+function compareAdded(left, right) {
+  return String(left.createdAt ?? '').localeCompare(String(right.createdAt ?? '')) ||
+    String(left.id).localeCompare(String(right.id));
+}
+
+/**
+ * A sorted copy. Pinned bookmarks come first in every mode except `name`, where an alphabet the
+ * user is reading should not jump around, and `manual`, where a dragged position is the only
+ * order the person asked for.
+ */
+export function sortBookmarks(document, mode = 'clicks', manualOrder = []) {
   assertDocument(document, 'the document');
   if (!SORTS.has(mode)) throw fail('INVALID_SORT', `"${mode}" is not a sort mode`);
+
+  if (mode === 'manual') {
+    const stored = Array.isArray(manualOrder) ? manualOrder : [];
+    const index = new Map(stored.map((id, at) => [id, at]));
+    const rank = (bookmark) => (index.has(bookmark.id) ? index.get(bookmark.id) : stored.length);
+    return [...document.bookmarks].sort(
+      (left, right) => rank(left) - rank(right) || compareAdded(left, right)
+    );
+  }
 
   const order = {
     clicks: (left, right) =>

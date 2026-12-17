@@ -24,6 +24,17 @@ import {
   visit
 } from './fixtures.mjs';
 
+/* A new vault asks the first-run usage question a moment after it opens. These cases answer it so
+   they never race it, without changing what the next page load does. */
+async function keepUsagePrivate(page) {
+  const dialog = page.getByRole('dialog', { name: 'Help improve Bookmarks?' });
+  const seen = await dialog
+    .waitFor({ state: 'visible', timeout: 4000 })
+    .then(() => true)
+    .catch(() => false);
+  if (seen) await dialog.getByRole('button', { name: 'Keep private' }).click();
+}
+
 /* The toolbar toggle names the view it moves to, so its own words say which view is on screen now. */
 async function showListView(page) {
   if (/switch to list view/i.test((await page.locator('#view-toggle').getAttribute('aria-label')) ?? '')) {
@@ -227,6 +238,112 @@ test('the sort control reorders the rows on screen', async ({ page }) => {
   await expect
     .poll(async () => (await vaultRows(page)).map((row) => row.name))
     .toEqual(['Alpha', 'Mike', 'Zeta']);
+});
+
+test('manual sort keeps the added order on this device and reorders by keyboard and drag', async ({ page, context }) => {
+  const phrase = await createVault(page);
+  await keepUsagePrivate(page);
+  await addBookmark(page, { url: 'https://e2e.local/alpha', name: 'Alpha' });
+  await addBookmark(page, { url: 'https://e2e.local/mike', name: 'Mike' });
+  await addBookmark(page, { url: 'https://e2e.local/zeta', name: 'Zeta' });
+
+  await page.locator('#sort').selectOption('manual');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Alpha', 'Mike', 'Zeta']);
+  await expect(page.locator('#view-hint')).toBeVisible();
+
+  /* Alt+↓ on the first row moves it below the next one, says where it went, and stays after a reload. */
+  await rows(page).first().locator('.row-link').focus();
+  await page.keyboard.press('Alt+ArrowDown');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Mike', 'Alpha', 'Zeta']);
+  await expect(page.locator('#status')).toContainText('Alpha moved to position 2 of 3');
+  await expect(page.locator('#vault-status')).toContainText(/saved \d/i);
+
+  await page.reload();
+  await unlockVault(page, phrase);
+  await expect(page.locator('#sort')).toHaveValue('manual');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Mike', 'Alpha', 'Zeta']);
+
+  /* A bookmark added later takes the bottom. */
+  await addBookmark(page, { url: 'https://e2e.local/beta', name: 'Beta' });
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Mike', 'Alpha', 'Zeta', 'Beta']);
+
+  /* Pills drag too: the last pill dropped on the first takes its place. */
+  await showPillsView(page);
+  const from = await rows(page).last().boundingBox();
+  const to = await rows(page).first().boundingBox();
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 2, to.y + to.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Beta', 'Mike', 'Alpha', 'Zeta']);
+
+  /* The table rows drag too: the last row dropped above the first takes its place. */
+  await showListView(page);
+  const listFrom = await rows(page).last().boundingBox();
+  const listTo = await rows(page).first().boundingBox();
+  await page.mouse.move(listFrom.x + listFrom.width / 2, listFrom.y + listFrom.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(listTo.x + listTo.width / 2, listTo.y + 2, { steps: 8 });
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Zeta', 'Beta', 'Mike', 'Alpha']);
+
+  /* Opening a row still counts the use, and in Manual the count never re-sorts the list. */
+  const [opened] = await Promise.all([
+    context.waitForEvent('page'),
+    rows(page).first().locator('.row-link').click()
+  ]);
+  await opened.close();
+  await page.waitForTimeout(1200);
+  const afterClick = await vaultRows(page);
+  expect(afterClick[0].uses).toBe(1);
+  expect(afterClick.map((row) => row.name)).toEqual(['Zeta', 'Beta', 'Mike', 'Alpha']);
+});
+
+test('manual ignores a pin and keeps filtered rows in their hidden slots', async ({ page }) => {
+  await createVault(page);
+  await keepUsagePrivate(page);
+  await addBookmark(page, { url: 'https://e2e.local/beta', name: 'Beta' });
+  await addBookmark(page, { url: 'https://e2e.local/mike', name: 'Mike' });
+  await addBookmark(page, { url: 'https://e2e.local/zeta', name: 'Zeta' });
+  await showListView(page);
+
+  /* Pinning still leads the derived order, and Manual ignores it. */
+  await page.getByRole('button', { name: 'Pin Zeta' }).click();
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Zeta', 'Beta', 'Mike']);
+  await page.locator('#sort').selectOption('manual');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Beta', 'Mike', 'Zeta']);
+
+  /* A search on "ta" shows Beta and Zeta; moving Zeta above Beta leaves Mike's hidden slot alone. */
+  await page.locator('#search').fill('ta');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Beta', 'Zeta']);
+  await rows(page).last().locator('.row-link').focus();
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Zeta', 'Beta']);
+
+  await page.locator('#search').fill('');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Zeta', 'Mike', 'Beta']);
 });
 
 /* --------------------------------------------------------- 5. lock and unlock */

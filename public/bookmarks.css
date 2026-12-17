@@ -1006,6 +1006,29 @@ a:focus-visible {
     background: var(--bg-hover, #1c2128);
 }
 
+/* Manual order: the whole row is the drag target, so the link carries the grab cursor and the
+   moving row fades; the action buttons keep their own cursor and their own press. */
+.list[data-manual='true'] .row {
+    cursor: grab;
+}
+
+.list[data-manual='true'] .row .row-actions button {
+    cursor: pointer;
+}
+
+.list.is-reordering,
+.list.is-reordering .row {
+    user-select: none;
+}
+
+.list.is-reordering .row {
+    cursor: grabbing;
+}
+
+.list .row.is-dragging {
+    opacity: 0.55;
+}
+
 .row.flash {
     animation: row-flash 1.4s ease;
 }
