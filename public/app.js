@@ -12,6 +12,7 @@ import {
   activityEvent,
   addBookmark,
   appendActivity,
+  categoryKey,
   changedSlot,
   collectedIconFor,
   createDocument,
@@ -19,10 +20,13 @@ import {
   filterBookmarks,
   fitActivity,
   fitIconTries,
+  listCategories,
   MAX_BOOKMARKS,
+  MAX_CATEGORY_LENGTH,
   MAX_URL_LENGTH,
   mergeDocuments,
   normaliseActivity,
+  normaliseCategory,
   normalizeManualOrder,
   recordClick,
   recordOpenHere,
@@ -336,6 +340,7 @@ const restorePendingGo = $('restore-pending-go');
 
 const searchInput = $('search');
 const sortInput = $('sort');
+const categoryInput = $('category');
 const settingsButton = $('settings-button');
 const lockButton = $('lock-button');
 const syncIndicator = $('sync-indicator');
@@ -356,6 +361,8 @@ const addToggle = $('add-toggle');
 const addCancel = $('add-cancel');
 const addUrl = $('add-url');
 const addName = $('add-name');
+const addCategory = $('add-category');
+const addCategoryList = $('add-category-list');
 const addStart = $('add-start');
 const list = $('list');
 const empty = $('empty');
@@ -404,6 +411,10 @@ function writePref(key, value) {
 let currentView = readPref(VIEW_KEY, VIEWS, DEFAULT_VIEW);
 let currentSize = readPref(SIZE_KEY, SIZES, 'medium');
 
+/* How the list is narrowed by category is this page's own state, not vault data: a way of reading the
+   list, like the view. `all`, `group`, `category:<key>` (empty key means uncategorised). */
+let categoryView = 'all';
+
 /* The manual order and the fact that this device chose Manual are this device's own, like the view:
    no vault write, no merge and no other device reads them. */
 const MANUAL_ACTIVE_VALUES = new Set(['1']);
@@ -423,12 +434,56 @@ function writeManualOrder(ids) {
   writePref(MANUAL_ORDER_KEY, JSON.stringify(ids));
 }
 
+const MANUAL_HINT_TEXT =
+  'Drag a row to reorder, or press Alt+↑/↓ on a focused row. This order stays on this device.';
+const GROUPED_MANUAL_HINT_TEXT =
+  'Drag a row to reorder inside its category, or press Alt+↑/↓ on a focused row. This order stays on this device.';
+
 /** Show the hint that matches the view and the sort: drag advice in Manual, edit advice in pills. */
 function updateViewHint(count) {
   const manual = sortInput.value === 'manual';
+  const grouped = list.dataset.grouped === 'true';
   viewHint.hidden = count === 0 || (!manual && currentView !== 'pills');
   viewHintPills.hidden = manual;
   viewHintManual.hidden = !manual;
+  viewHintManual.textContent = manual && grouped ? GROUPED_MANUAL_HINT_TEXT : MANUAL_HINT_TEXT;
+}
+
+/** The category key a `category:<key>` view filters on, or null when the list is not narrowed to one. */
+function categoryFilterKey() {
+  return categoryView.startsWith('category:') ? categoryView.slice('category:'.length) : null;
+}
+
+/** The bookmarks a category view would draw, before sorting. */
+function visibleBookmarks() {
+  if (!state.document) return [];
+  const matched = filterBookmarks(state.document, searchInput.value);
+  const key = categoryFilterKey();
+  return key === null ? matched : matched.filter((bookmark) => categoryKey(bookmark.category) === key);
+}
+
+/**
+ * Keep the toolbar's category select in step with the vault: All and Group by category first, then
+ * every category the vault holds in its stable order, then Uncategorized when one exists. A choice
+ * whose category is gone falls back to All rather than filtering the list down to nothing.
+ */
+function buildCategoryOptions() {
+  if (!categoryInput) return;
+  const bookmarks = state.document?.bookmarks ?? [];
+  const options = [
+    { value: 'all', label: 'All' },
+    { value: 'group', label: 'Group by category' },
+    ...listCategories(bookmarks).map(({ key, label }) => ({ value: `category:${key}`, label }))
+  ];
+  if (bookmarks.some((bookmark) => categoryKey(bookmark.category) === '')) {
+    options.push({ value: 'category:', label: 'Uncategorized' });
+  }
+  if (!options.some((option) => option.value === categoryView)) categoryView = 'all';
+  categoryInput.replaceChildren(...options.map(({ value, label }) => el('option', { value, text: label })));
+  categoryInput.value = categoryView;
+  addCategoryList?.replaceChildren(
+    ...listCategories(bookmarks).map(({ label }) => el('option', { value: label }))
+  );
 }
 
 function applyAppearance() {
@@ -440,7 +495,7 @@ function applyAppearance() {
   document.documentElement.dataset.size = currentSize;
   renderViewToggle();
   /* Pills are for opening pages; editing and deleting live in the list, so say where they are. */
-  updateViewHint(state.document?.bookmarks.length ?? 0);
+  updateViewHint(visibleBookmarks().length);
 
   /* The collected section is the same rows in the same two views, and the bar belongs to the list: toggling has to
      repaint it now rather than waiting for the next render. */
@@ -3745,13 +3800,15 @@ function actionButton(action, label, iconName, { pressed = null } = {}) {
  * screen reader then hears the row, the link, and the cells beside it, with the drawn header as the column names.
  */
 function applyListRoles() {
-  const asTable = currentView === 'list';
-
   for (const [container, label] of [
     [list, 'Bookmarks'],
     [collectedList, 'Collected links']
   ]) {
     if (!container) continue;
+
+    /* A grouped list is sections, not a table: headings break the columns, so the table roles are
+       dropped for the main list in grouped mode (the collected list is never grouped this way). */
+    const asTable = currentView === 'list' && !(container === list && list.dataset.grouped === 'true');
 
     if (asTable) {
       container.setAttribute('role', 'table');
@@ -3807,6 +3864,10 @@ function rowFor(bookmark) {
   }
 
   const name = el('span', { class: 'row-name', text: labelOf(bookmark) });
+  /* One category label, shown beside the name in the list and inside the pill. Grouped rows carry
+     the heading instead, so CSS hides it there; icon-only pills hide it with the name. */
+  const category = normaliseCategory(bookmark.category);
+  const categoryBadge = category === '' ? null : el('span', { class: 'row-category', text: category });
 
   /* The renderer's last line of defence. A document is supposed to be clean by the time it gets
      here, but a row must not become a live `javascript:` link just because that promise failed:
@@ -3820,7 +3881,7 @@ function rowFor(bookmark) {
         ? { 'aria-disabled': 'true' }
         : { href, target: '_blank', rel: 'noopener noreferrer' })
     },
-    [tile, name]
+    [tile, name, categoryBadge]
   );
 
   /* An icon-only pill hides its label, and a hidden label leaves the link with no accessible
@@ -3833,6 +3894,7 @@ function rowFor(bookmark) {
 
   const row = el('li', { class: `row${bookmark.hideLabel ? ' icon-only' : ''}` });
   row.dataset.id = bookmark.id;
+  row.dataset.categoryKey = categoryKey(bookmark.category);
   row.style.setProperty('--tile-seed', background);
   row.style.setProperty('--tile-fg', foreground);
 
@@ -3978,6 +4040,36 @@ function activityList(
   ]);
 }
 
+/** The visible rows as category sections: each group from the whole vault's stable order, then
+ * Uncategorized last, each section drawn only when it has rows to show. */
+function groupedRows(sorted) {
+  const bookmarks = state.document?.bookmarks ?? [];
+  const byKey = new Map();
+  for (const bookmark of sorted) {
+    const key = categoryKey(bookmark.category);
+    let bucket = byKey.get(key);
+    if (!bucket) byKey.set(key, (bucket = []));
+    bucket.push(bookmark);
+  }
+
+  const sections = [];
+  const addSection = (key, label) => {
+    const bucket = byKey.get(key);
+    if (!bucket || bucket.length === 0) return;
+    sections.push(
+      el('li', { class: 'category-heading' }, [
+        el('h3', { class: 'category-title', text: label }),
+        el('span', { class: 'category-count', text: String(bucket.length) })
+      ]),
+      ...bucket.map(rowFor)
+    );
+  };
+
+  for (const { key, label } of listCategories(bookmarks)) addSection(key, label);
+  addSection('', 'Uncategorized');
+  return sections;
+}
+
 function render() {
   if (!state.document) return;
 
@@ -3998,6 +4090,15 @@ function render() {
   }
   list.dataset.manual = manual ? 'true' : 'false';
   const sorted = sortBookmarks(view, sortInput.value, manualOrder);
+  buildCategoryOptions();
+
+  const grouped = categoryView === 'group';
+  const filterKey = categoryFilterKey();
+  const visible =
+    filterKey === null
+      ? sorted
+      : sorted.filter((bookmark) => categoryKey(bookmark.category) === filterKey);
+  list.dataset.grouped = grouped ? 'true' : 'false';
 
   /* The list view is a table, so it gets a header. Pills view hides it with CSS. */
   const head = el('li', { class: 'row row-head' }, [
@@ -4011,22 +4112,25 @@ function render() {
     el('span', { 'aria-hidden': 'true' })
   ]);
 
-  list.replaceChildren(head, ...sorted.map(rowFor));
+  list.replaceChildren(head, ...(grouped ? groupedRows(sorted) : visible.map(rowFor)));
 
-  empty.hidden = sorted.length !== 0;
+  empty.hidden = visible.length !== 0;
   /* A search that matches nothing is not an empty vault: saying "Nothing here yet" under a query suggested the list
      had been lost, and offered an import for a list that is there. */
   const searching = query.trim() !== '';
   const nothingYet = state.document.bookmarks.length === 0 && !searching;
+  const categoryEmpty = !searching && !nothingYet && visible.length === 0;
   /* A calm card, with a mark that says which kind of nothing this is: a vault with no bookmarks, or a
      search that found none. The sentence and the first-run action below are unchanged. */
   empty.replaceChildren(
-    el('span', { class: 'empty-mark' }, [icon(nothingYet ? 'bookmark' : 'search')]),
+    el('span', { class: 'empty-mark' }, [icon(nothingYet || categoryEmpty ? 'bookmark' : 'search')]),
     el('span', {
       class: 'empty-sentence',
       text: nothingYet
         ? 'Nothing here yet. If you have an export file, import it from Settings.'
-        : `No bookmark matches “${query.trim()}”.`
+        : searching
+          ? `No bookmark matches “${query.trim()}”.`
+          : 'No bookmark in this category.'
     })
   );
   /* The first screen people see carries the action itself, instead of naming a control somewhere above it. */
@@ -4047,7 +4151,7 @@ function render() {
   renderRules();
   applyListRoles();
   updateStatusLine();
-  updateViewHint(sorted.length);
+  updateViewHint(visible.length);
 }
 
 /* --------------------------------------------------------- collected (the extension) */
@@ -5300,6 +5404,7 @@ async function handleAdd(event) {
 
   const url = addUrl.value.trim();
   const name = addName.value.trim();
+  const category = addCategory.value.trim();
   if (url === '') {
     /* Silence reads as a broken button. */
     track('bm:item_add_failed', 'invalid');
@@ -5323,12 +5428,13 @@ async function handleAdd(event) {
   try {
     const { document: next, bookmark } = addBookmark(
       state.document,
-      { url, name, ...(start > 0 ? { clickCount: start } : {}) },
+      { url, name, category, ...(start > 0 ? { clickCount: start } : {}) },
       Date.now
     );
     state.document = next;
     addUrl.value = '';
     addName.value = '';
+    addCategory.value = '';
     addStart.value = '';
     cancelSearchClear();
     searchInput.value = '';
@@ -5430,6 +5536,7 @@ function removeBookmark(bookmark) {
           {
             url: deleted.url,
             name: deleted.name,
+            category: deleted.category,
             clickCount: deleted.clickCount,
             /* The per-device visits came with the record and go back with it: an undo that
                restored only the list-click number would lose every browser open. */
@@ -5648,6 +5755,21 @@ async function removeAllIcons() {
 function openEditModal(bookmark) {
   const url = el('input', { type: 'text', value: bookmark.url, autocomplete: 'off', spellcheck: 'false' });
   const name = el('input', { type: 'text', value: bookmark.name, maxlength: 120, autocomplete: 'off' });
+  const category = el('input', {
+    type: 'text',
+    value: bookmark.category ?? '',
+    maxlength: MAX_CATEGORY_LENGTH,
+    placeholder: 'No category',
+    autocomplete: 'off'
+  });
+  category.setAttribute('list', 'edit-category-list');
+  const categoryList = el(
+    'datalist',
+    { id: 'edit-category-list' },
+    listCategories(state.document?.bookmarks ?? []).map(({ label }) =>
+      el('option', { value: label })
+    )
+  );
   const clicks = el('input', { type: 'number', value: String(bookmark.clickCount), min: '0', step: '1' });
   const pinned = el('input', { type: 'checkbox', checked: bookmark.pinned });
   const iconOnly = el('input', { type: 'checkbox', checked: bookmark.hideLabel });
@@ -5673,6 +5795,11 @@ function openEditModal(bookmark) {
         el('span', { class: 'field-label', text: 'Name' }),
         name
       ]),
+      el('label', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Category' }),
+        category
+      ]),
+      categoryList,
       el('label', { class: 'field edit-count' }, [
         /* Only the clicks made from this list are editable; the browser's own opens are counted and mirrored, so
            they cannot be typed over. */
@@ -5717,6 +5844,7 @@ function openEditModal(bookmark) {
         {
           url: url.value,
           name: name.value,
+          category: category.value,
           clickCount: Number.parseInt(clicks.value, 10),
           pinned: pinned.checked,
           hideLabel: iconOnly.checked
@@ -5773,46 +5901,66 @@ function cancelSearchClear() {
 
 /* -------------------------------------------------------------- manual order (drag / keyboard) */
 
-/** The rows the main list currently draws, in the order they are drawn. */
-function manualRows() {
+/** Every row the main list draws, in the order it draws them. */
+function allManualRows() {
   return [...list.querySelectorAll(':scope > .row:not(.row-head)')].filter((row) => row.dataset.id);
 }
 
 /**
- * Store the order the rows now show. Only the visible rows are renumbered: with a search open, the
- * ids that were filtered out keep their places and the visible slots take the new visible order.
+ * The rows a move belongs to: every drawn row in a flat list, or the rows of the dragged
+ * bookmark's own category while the list is grouped by category.
  */
-function commitManualOrderFromList() {
-  if (!state.document) return;
-  const visible = manualRows().map((row) => row.dataset.id);
-  if (visible.length === 0) return;
-  const visibleSet = new Set(visible);
+function manualRowsFor(row) {
+  const rows = allManualRows();
+  if (list.dataset.grouped !== 'true' || !row) return rows;
+  const key = row.dataset.categoryKey ?? '';
+  return rows.filter((candidate) => (candidate.dataset.categoryKey ?? '') === key);
+}
+
+/**
+ * Store the relative order of one subset of rows. The slots that subset already held in the saved
+ * order are refilled in the new order; rows outside it — filtered out, or in another category
+ * section — keep their places.
+ */
+function commitManualOrder(ids) {
+  if (!state.document || ids.length === 0) return;
+  const chosen = new Set(ids);
   const normalized = normalizeManualOrder(state.document.bookmarks, manualOrder);
   let next = 0;
-  const merged = normalized.map((id) => (visibleSet.has(id) ? visible[next++] : id));
-  while (next < visible.length) merged.push(visible[next++]);
+  const merged = normalized.map((id) => (chosen.has(id) ? ids[next++] : id));
+  while (next < ids.length) merged.push(ids[next++]);
   if (merged.length === manualOrder.length && merged.every((id, at) => id === manualOrder[at])) return;
   manualOrder = merged;
   writeManualOrder(merged);
 }
 
-/** Move one row by `direction` (-1 or 1) among the rows on screen. Returns the new index, or null. */
+function commitManualOrderFromList(row) {
+  commitManualOrder(manualRowsFor(row).map((candidate) => candidate.dataset.id));
+}
+
+/** Move one row by `direction` (-1 or 1) inside its group. Returns the new index, or null. */
 function manualMove(row, direction) {
-  const rows = manualRows();
+  const rows = manualRowsFor(row);
   const at = rows.indexOf(row);
   const to = at === -1 ? -1 : at + direction;
   if (to < 0 || to >= rows.length) return null;
   list.insertBefore(row, direction < 0 ? rows[to] : rows[to].nextSibling);
-  commitManualOrderFromList();
+  commitManualOrderFromList(row);
   return to;
 }
 
 function announceManualPosition(row) {
-  const rows = manualRows();
+  const rows = manualRowsFor(row);
   const at = rows.indexOf(row);
   if (at === -1) return;
   const name = row.querySelector('.row-name')?.textContent || 'Bookmark';
-  announce(`${name} moved to position ${at + 1} of ${rows.length}`);
+  const grouped = list.dataset.grouped === 'true';
+  const category = grouped
+    ? normaliseCategory(findBookmark(row.dataset.id)?.category) || 'Uncategorized'
+    : '';
+  announce(
+    `${name} moved to position ${at + 1} of ${rows.length}${category === '' ? '' : ` in ${category}`}`
+  );
 }
 
 let manualDrag = null;
@@ -5826,7 +5974,7 @@ function manualPointerBeforeRow(row, x, y) {
 }
 
 function manualMoveUnderPointer(row, x, y) {
-  const others = manualRows().filter((candidate) => candidate !== row);
+  const others = manualRowsFor(row).filter((candidate) => candidate !== row);
   if (others.length === 0) return;
   const target = others.find((candidate) => manualPointerBeforeRow(candidate, x, y));
   if (target) {
@@ -5878,7 +6026,7 @@ function endManualDrag(commit) {
 
   if (commit) {
     if (drag.moved) {
-      commitManualOrderFromList();
+      commitManualOrderFromList(drag.row);
       announceManualPosition(drag.row);
     }
   } else {
@@ -5941,6 +6089,12 @@ function onManualPointerMove(event) {
   }
   if (event.cancelable) event.preventDefault();
   manualMoveUnderPointer(drag.row, event.clientX, event.clientY);
+  /* A long list has to come to the pointer: scroll while the drag rests near either edge. */
+  const edge = 72;
+  if (event.clientY < edge) window.scrollBy(0, -Math.max(8, (edge - event.clientY) / 2));
+  else if (event.clientY > window.innerHeight - edge) {
+    window.scrollBy(0, Math.max(8, (event.clientY - (window.innerHeight - edge)) / 2));
+  }
 }
 
 function onManualPointerUp(event) {
@@ -7759,7 +7913,11 @@ function bindEvents() {
   addToggle.addEventListener('click', () => {
     if (addForm.hidden) {
       setAddForm(true);
-    } else if (addUrl.value.trim() === '' && addName.value.trim() === '') {
+    } else if (
+      addUrl.value.trim() === '' &&
+      addName.value.trim() === '' &&
+      addCategory.value.trim() === ''
+    ) {
       setAddForm(false);
     } else {
       addUrl.focus();
@@ -7846,6 +8004,12 @@ function bindEvents() {
     setPrefs({ sort: sortInput.value });
     render();
     saveNow();
+  });
+
+  /* How the list is narrowed by category is this page's reading state, not vault data: no save. */
+  categoryInput?.addEventListener('change', () => {
+    categoryView = categoryInput.value;
+    render();
   });
 
   /* The toolbar's sync button is a control, not a lamp: the same press as the Settings row, so the state can be

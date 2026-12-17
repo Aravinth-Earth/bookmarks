@@ -14,6 +14,9 @@ export const SCHEMA = 1;
 export const MAX_BOOKMARKS = 500;
 export const MAX_URL_LENGTH = 2048;
 export const MAX_NAME_LENGTH = 120;
+/* A category is one short label, not prose: it caps the pill the list draws and the key the
+   categories view groups by. */
+export const MAX_CATEGORY_LENGTH = 32;
 /* How long the field and the filtered list stay as they are after a bookmark is opened from a
    search. A search exists to find one bookmark; once it is open, the filter is no longer what
    the person is reading. */
@@ -71,7 +74,7 @@ const UNSETTLED_DEVICE = 'unsettled';
 
 const TOMBSTONE_MS = TOMBSTONE_DAYS * 24 * 60 * 60 * 1000;
 const SORTS = new Set(['clicks', 'recent', 'name', 'lastClicked', 'manual']);
-const PATCHABLE = new Set(['name', 'url', 'clickCount', 'pinned', 'hideLabel', 'icon', 'color']);
+const PATCHABLE = new Set(['name', 'url', 'clickCount', 'pinned', 'hideLabel', 'icon', 'color', 'category']);
 
 function fail(code, message) {
   const error = new Error(`bookmarks: ${message}`);
@@ -145,6 +148,67 @@ export function normalizeUrl(input) {
   }
 
   return { url: parsed.href, hostname: parsed.hostname, origin: parsed.origin };
+}
+
+/**
+ * A category as the app stores it: a short label with its edges trimmed and its interior runs of
+ * whitespace folded to one space. Anything that is not a string — null and undefined included — is
+ * no category at all. Length is left to the caller, so add and edit refuse it the same way.
+ */
+export function normaliseCategory(value) {
+  if (typeof value !== 'string') return '';
+  return String(value).trim().replace(/\s+/g, ' ');
+}
+
+/** The key a category groups under: its lowercased, normalised form; empty means uncategorised. */
+export function categoryKey(value) {
+  return normaliseCategory(value).toLocaleLowerCase();
+}
+
+/** Code-point order, for where locale comparison has already said two strings are equal. */
+function compareCodePoints(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+/** Order the spellings of one category by use, then the locale's base order, then exact code points. */
+function compareCategoryVariants(left, right) {
+  return right[1] - left[1] ||
+    left[0].localeCompare(right[0], undefined, { sensitivity: 'base' }) ||
+    compareCodePoints(left[0], right[0]);
+}
+
+/**
+ * The distinct categories a set of bookmarks names, each with a display label, a grouping key and a
+ * count. Uncategorised bookmarks are left out. The label is the spelling used most often for that
+ * key; a tie goes to the spelling that sorts first, so the same vault always shows the same label.
+ * The records it reads are never changed.
+ */
+export function listCategories(bookmarks) {
+  const groups = new Map();
+  for (const bookmark of Array.isArray(bookmarks) ? bookmarks : []) {
+    const key = categoryKey(bookmark?.category);
+    if (key === '') continue;
+    const variant = normaliseCategory(bookmark?.category);
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, variants: new Map() };
+      groups.set(key, group);
+    }
+    group.variants.set(variant, (group.variants.get(variant) ?? 0) + 1);
+  }
+
+  return [...groups.values()]
+    .map(({ key, variants }) => {
+      const entries = [...variants.entries()];
+      let count = 0;
+      for (const [, used] of entries) count += used;
+      return { key, label: entries.sort(compareCategoryVariants)[0][0], count };
+    })
+    .sort(
+      (left, right) =>
+        left.label.localeCompare(right.label, undefined, { sensitivity: 'base' }) ||
+        compareCodePoints(left.key, right.key)
+    );
 }
 
 function isIso(value) {
@@ -404,6 +468,11 @@ export function addBookmark(document, input, now = Date.now) {
     throw fail('INVALID_NAME', `a name is at most ${MAX_NAME_LENGTH} characters`);
   }
 
+  const category = normaliseCategory(input?.category);
+  if (category.length > MAX_CATEGORY_LENGTH) {
+    throw fail('INVALID_CATEGORY', `a category is at most ${MAX_CATEGORY_LENGTH} characters`);
+  }
+
   const clickCount = input?.clickCount ?? 0;
   if (!Number.isInteger(clickCount) || clickCount < 0) {
     throw fail('INVALID_CLICKS', 'a click count is a whole number, zero or more');
@@ -431,6 +500,7 @@ export function addBookmark(document, input, now = Date.now) {
     hostname,
     origin,
     name,
+    category,
     /* A hidden search term from an imported library (the retired app's `actual_name`). It is
        never rendered: a pill that used to be icon-only stays icon-only, but searching for the
        site's real title still finds it. */
@@ -834,6 +904,15 @@ export function updateBookmark(document, id, patch, now = Date.now) {
       continue;
     }
 
+    if (key === 'category') {
+      const category = normaliseCategory(value);
+      if (category.length > MAX_CATEGORY_LENGTH) {
+        throw fail('INVALID_CATEGORY', `a category is at most ${MAX_CATEGORY_LENGTH} characters`);
+      }
+      changes.category = category;
+      continue;
+    }
+
     if (key === 'clickCount') {
       if (!Number.isInteger(value) || value < 0) {
         throw fail('INVALID_CLICKS', 'a click count is a whole number, zero or more');
@@ -970,7 +1049,7 @@ export function filterBookmarks(document, query) {
   if (needle === '') return [...document.bookmarks];
 
   return document.bookmarks.filter((bookmark) =>
-    `${bookmark.name}\n${bookmark.search ?? ''}\n${bookmark.hostname}\n${bookmark.url}`
+    `${bookmark.name}\n${bookmark.search ?? ''}\n${bookmark.category ?? ''}\n${bookmark.hostname}\n${bookmark.url}`
       .toLowerCase()
       .includes(needle)
   );
@@ -1219,8 +1298,15 @@ function prefStamp(prefs) {
  */
 export function mergeBookmark(left, right) {
   const newer = left.updatedAt >= right.updatedAt ? left : right;
+  /* A build written before categories carried no `category` key at all. If that record is the
+     newer one, plain LWW would drop the label the other side holds, so fall back to whichever side
+     does carry one. An explicit empty string is a real clear and, being a carried field, wins. */
+  const category = Object.prototype.hasOwnProperty.call(newer, 'category')
+    ? newer.category
+    : (left.category ?? right.category ?? '');
   return {
     ...newer,
+    category,
     createdAt: earlier(left.createdAt, right.createdAt),
     updatedAt: later(left.updatedAt, right.updatedAt),
     /* A sealed copy carries no pictures. If the record that won has no icon, keep the one this

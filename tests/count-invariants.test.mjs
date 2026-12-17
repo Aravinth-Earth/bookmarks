@@ -42,6 +42,7 @@ function record(overrides = {}) {
     origin: 'https://example.com',
     name: 'Example',
     search: '',
+    category: '',
     clickCount: 0,
     uses: {},
     pinned: false,

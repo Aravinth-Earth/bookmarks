@@ -10,18 +10,22 @@ import assert from 'node:assert/strict';
 
 import {
   MAX_BOOKMARKS,
+  MAX_CATEGORY_LENGTH,
   MAX_NAME_LENGTH,
   MAX_URL_LENGTH,
   SCHEMA,
   SEARCH_CLEAR_DELAY_MS,
   TOMBSTONE_DAYS,
   addBookmark,
+  categoryKey,
   createDocument,
   deleteBookmark,
   filterBookmarks,
+  listCategories,
   mergeDocuments,
   newerPrefs,
   normalizeManualOrder,
+  normaliseCategory,
   normalizeUrl,
   recordClick,
   searchNarrowsList,
@@ -614,4 +618,148 @@ test('two devices that counted the same bookmark add up, and merging again adds 
 
   const third = mergeDocuments(twice, device('tablet', 4, '2026-01-04T00:00:00.000Z')).document;
   assert.equal(useCount(third.bookmarks[0]), 9, 'a third device brings its own count');
+});
+
+/* ---- single-category support ----------------------------------------------------------------- */
+
+test('normaliseCategory trims, collapses whitespace and refuses non-strings', () => {
+  assert.equal(normaliseCategory('  Hello   world  '), 'Hello world');
+  assert.equal(normaliseCategory('a\tb\n  c'), 'a b c');
+  assert.equal(normaliseCategory(''), '');
+  assert.equal(normaliseCategory('   '), '');
+  for (const value of [null, undefined, 42, true, {}, []]) {
+    assert.equal(normaliseCategory(value), '', `${String(value)} is not a category`);
+  }
+  /* Cleaning does not enforce the cap; that is the caller's job. */
+  assert.equal(normaliseCategory('x'.repeat(100)).length, 100);
+});
+
+test('categoryKey is the lowercased normalised form, empty for uncategorised', () => {
+  assert.equal(categoryKey('  Reading   Room '), 'reading room');
+  assert.equal(categoryKey('READING'), 'reading');
+  assert.equal(categoryKey(''), '');
+  assert.equal(categoryKey('   '), '');
+  assert.equal(categoryKey(null), '');
+  assert.equal(categoryKey(undefined), '');
+});
+
+test('addBookmark stores a category, and updateBookmark sets, changes and clears it', () => {
+  const { document, bookmark } = addBookmark(
+    createDocument(),
+    { url: 'example.com', name: 'Example', category: '  Reading   Room ' },
+    at(T1)
+  );
+  assert.equal(bookmark.category, 'Reading Room');
+  assert.equal(document.bookmarks[0].category, 'Reading Room');
+
+  const changed = updateBookmark(document, bookmark.id, { category: 'Tech' }, at(T2));
+  assert.equal(changed.bookmarks[0].category, 'Tech');
+  assert.equal(changed.bookmarks[0].name, bookmark.name, 'the other fields are untouched');
+
+  const cleared = updateBookmark(changed, bookmark.id, { category: '' }, at(T3));
+  assert.equal(cleared.bookmarks[0].category, '', 'an empty string clears the category');
+});
+
+test('a category longer than 32 characters is refused on add and on update', () => {
+  assert.equal(MAX_CATEGORY_LENGTH, 32);
+  const tooLong = 'x'.repeat(MAX_CATEGORY_LENGTH + 1);
+
+  assert.throws(
+    () => addBookmark(createDocument(), { url: 'example.com', category: tooLong }, at(T1)),
+    (error) => error.code === 'INVALID_CATEGORY' && /32 characters/.test(error.message)
+  );
+  const { document, bookmark } = seed();
+  assert.throws(
+    () => updateBookmark(document, bookmark.id, { category: tooLong }, at(T2)),
+    (error) => error.code === 'INVALID_CATEGORY' && /32 characters/.test(error.message)
+  );
+  assert.equal(document.bookmarks[0].category, '', 'a refusal changes nothing');
+  assert.equal(bookmark.category, '');
+  assert.doesNotThrow(() =>
+    addBookmark(createDocument(), { url: 'example.com', category: 'x'.repeat(MAX_CATEGORY_LENGTH) }, at(T1))
+  );
+});
+
+test('filterBookmarks finds a bookmark by its category, case-insensitively', () => {
+  const { document } = addBookmark(
+    createDocument(),
+    { url: 'example.com', name: 'Example', category: 'Reading' },
+    at(T1)
+  );
+  assert.equal(filterBookmarks(document, 'reading').length, 1);
+  assert.equal(filterBookmarks(document, 'READING').length, 1);
+  assert.equal(filterBookmarks(document, 'nothing').length, 0);
+});
+
+test('listCategories groups by key, counts, picks a label and sorts, excluding the uncategorised', () => {
+  const bookmarks = [
+    record({ id: '1', category: 'Reading' }),
+    record({ id: '2', category: 'reading' }),
+    record({ id: '3', category: '  Reading  ' }),
+    record({ id: '4', category: 'Tech' }),
+    record({ id: '5', category: '' }),
+    record({ id: '6' }),
+    record({ id: '7', category: '   ' })
+  ];
+  const before = JSON.stringify(bookmarks);
+
+  assert.deepEqual(listCategories(bookmarks), [
+    { key: 'reading', label: 'Reading', count: 3 },
+    { key: 'tech', label: 'Tech', count: 1 }
+  ]);
+  assert.equal(JSON.stringify(bookmarks), before, 'the records are not mutated');
+});
+
+test('listCategories breaks a label tie by base order, then code point, and a list tie by key', () => {
+  /* Equal frequency and equal base order: the exact spelling 'Reading' sorts before 'reading'. */
+  assert.deepEqual(
+    listCategories([
+      record({ id: 'a', category: 'reading' }),
+      record({ id: 'b', category: 'Reading' })
+    ]),
+    [{ key: 'reading', label: 'Reading', count: 2 }]
+  );
+
+  /* 'cafe' and 'café' compare equal at base sensitivity, so the list falls to key order. */
+  assert.deepEqual(
+    listCategories([
+      record({ id: 'a', category: 'café' }),
+      record({ id: 'b', category: 'cafe' })
+    ]),
+    [
+      { key: 'cafe', label: 'cafe', count: 1 },
+      { key: 'café', label: 'café', count: 1 }
+    ]
+  );
+
+  assert.deepEqual(listCategories([]), []);
+  assert.deepEqual(listCategories([record({ id: 'a', category: '' })]), []);
+});
+
+test('a merge keeps the newer category, and an explicit clear wins', async () => {
+  const { mergeBookmark } = await import('../public/bookmarks.js');
+  const older = record({ id: 'a', category: 'Old', updatedAt: iso(T1) });
+  const newer = record({ id: 'a', category: 'New', updatedAt: iso(T2) });
+
+  assert.equal(mergeBookmark(older, newer).category, 'New');
+  assert.equal(mergeBookmark(newer, older).category, 'New', 'whichever side is newer');
+
+  const cleared = record({ id: 'a', category: '', updatedAt: iso(T2) });
+  assert.equal(mergeBookmark(older, cleared).category, '', 'an explicit empty string clears');
+});
+
+test('a merge preserves a category the newer old-shape record does not carry', async () => {
+  const { mergeBookmark } = await import('../public/bookmarks.js');
+  /* A build with no category key at all must not drop the label the other side holds, whichever
+     side of the call it is on. */
+  const oldShape = record({ id: 'a', updatedAt: iso(T2) });
+  const withCategory = record({ id: 'a', updatedAt: iso(T1), category: 'Kept' });
+
+  assert.equal(mergeBookmark(withCategory, oldShape).category, 'Kept');
+  assert.equal(mergeBookmark(oldShape, withCategory).category, 'Kept');
+  assert.equal(
+    mergeBookmark(record({ updatedAt: iso(T1) }), record({ updatedAt: iso(T2) })).category,
+    '',
+    'two old-shape records normalise to an empty category'
+  );
 });

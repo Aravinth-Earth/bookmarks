@@ -157,6 +157,11 @@
                     </select>
                 </label>
 
+                <label class="category">
+                    <span class="visually-hidden">Filter by category</span>
+                    <select id="category"></select>
+                </label>
+
                 <button id="add-toggle" class="button add-toggle" type="button" aria-expanded="false" aria-controls="add-form" aria-label="Add a bookmark">
                     <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
                     <span class="button-label">Add</span>
@@ -221,6 +226,16 @@
                         autocomplete="off"
                         maxlength="120">
                 </label>
+                <label class="field field-grow">
+                    <span class="field-label">Category <em>optional</em></span>
+                    <input
+                        id="add-category"
+                        type="text"
+                        placeholder="Reading"
+                        autocomplete="off"
+                        maxlength="32"
+                        list="add-category-list">
+                </label>
                 <label class="field field-start">
                     <span class="field-label">Starts at <em>optional</em></span>
                     <input
@@ -237,6 +252,7 @@
                     <button id="add-cancel" class="button button-quiet" type="button">Cancel</button>
                 </div>
             </form>
+            <datalist id="add-category-list"></datalist>
 
             <p id="vault-status" class="vault-status" role="status" aria-live="polite"></p>
             <button id="icon-suggestion" class="button button-quiet icon-suggestion" type="button" hidden></button>
