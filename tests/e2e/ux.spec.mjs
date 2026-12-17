@@ -287,13 +287,14 @@ test('manual sort keeps the added order on this device and reorders by keyboard 
     .poll(async () => (await vaultRows(page)).map((row) => row.name))
     .toEqual(['Beta', 'Mike', 'Alpha', 'Zeta']);
 
-  /* The table rows drag too: the last row dropped above the first takes its place. */
+  /* The table rows drag too: the last row's hover grip dropped above the first takes its place. */
   await showListView(page);
-  const listFrom = await rows(page).last().boundingBox();
+  await rows(page).last().hover();
+  const listGrip = await rows(page).last().locator('.row-grip').boundingBox();
   const listTo = await rows(page).first().boundingBox();
-  await page.mouse.move(listFrom.x + listFrom.width / 2, listFrom.y + listFrom.height / 2);
+  await page.mouse.move(listGrip.x + listGrip.width / 2, listGrip.y + listGrip.height / 2);
   await page.mouse.down();
-  await page.mouse.move(listTo.x + listTo.width / 2, listTo.y + 2, { steps: 8 });
+  await page.mouse.move(listTo.x + listTo.width / 3, listTo.y + 2, { steps: 8 });
   await page.mouse.up();
   await expect
     .poll(async () => (await vaultRows(page)).map((row) => row.name))
@@ -820,11 +821,12 @@ test('manual sort moves rows in a single category and inside a grouped category'
   await expect(page.locator('#status')).toContainText('Alpha moved to position 1 of 2 in Reading');
 
   /* Dragging inside the section does the same and leaves the other section alone. */
-  const from = await rows(page).first().boundingBox();
+  await rows(page).first().hover();
+  const from = await rows(page).first().locator('.row-grip').boundingBox();
   const to = await rows(page).nth(1).boundingBox();
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
   await page.mouse.down();
-  await page.mouse.move(from.x + from.width / 2, to.y + to.height / 2 + 6, { steps: 8 });
+  await page.mouse.move(to.x + to.width / 3, to.y + to.height / 2 + 6, { steps: 8 });
   await page.mouse.up();
   await expect
     .poll(async () => (await vaultRows(page)).map((row) => row.name))

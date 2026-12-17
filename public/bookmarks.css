@@ -1033,32 +1033,73 @@ a:focus-visible {
     background: var(--bg-hover, #1c2128);
 }
 
-/* Manual order: the whole row is the drag target, so the link carries the grab cursor, a small
-   grip marks where to pull from, and the moving row lifts out of the list. The action buttons keep
-   their own cursor and their own press. */
+/* Manual order: list rows lift from a small grip that fades in over their own inset on
+   hover/focus — no reserved column, no text shift. Pills keep their existing shape and are
+   their own handle. The dragged row stays as a quiet placeholder while a floating copy follows
+   the pointer, and rows that shift make room with a short transform. */
+.row-grip {
+    display: none;
+}
+
 .list[data-manual='true'] .row {
     position: relative;
-    padding-left: 1.05rem;
-    cursor: grab;
 }
 
-.list[data-manual='true'] .row .row-link {
+.list[data-manual='true'] .row-grip {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 0.85rem;
+    height: calc(100% - 0.4rem);
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted, #8b949e);
+    opacity: 0;
     cursor: grab;
+    transform: translateY(-50%);
+    transition:
+        opacity 120ms ease,
+        color 120ms ease,
+        background-color 120ms ease;
 }
 
-.list[data-manual='true'] .row:not(.row-head)::before {
+.list[data-manual='true'] .row-grip::after {
     content: '';
     position: absolute;
-    left: 0.22rem;
-    top: 50%;
-    width: 0.55rem;
-    height: 0.72rem;
-    transform: translateY(-50%);
-    background-image: radial-gradient(currentColor 1.1px, transparent 1.3px);
-    background-size: 0.26rem 0.24rem;
-    color: var(--text-muted, #8b949e);
-    opacity: 0.6;
-    pointer-events: none;
+    inset: 0 -4px;
+}
+
+.list[data-manual='true'] .row-grip svg {
+    width: 0.625rem;
+    height: 1rem;
+    fill: currentColor;
+}
+
+.list[data-manual='true'] .row:hover .row-grip,
+.list[data-manual='true'] .row:focus-within .row-grip {
+    opacity: 0.78;
+}
+
+.list[data-manual='true'] .row-grip:hover {
+    opacity: 1;
+    color: var(--accent, #58a6ff);
+    background: color-mix(in srgb, var(--accent, #58a6ff) 12%, transparent);
+}
+
+/* The pill's existing shape, name and count stay untouched — the pill itself is the drag handle. */
+.list[data-manual='true'][data-view='pills'] .row-grip {
+    display: none;
+}
+
+.list[data-view='pills'][data-manual='true'] .row,
+.list[data-view='pills'][data-manual='true'] .row .row-link {
+    cursor: grab;
 }
 
 .list[data-manual='true'] .row .row-actions button {
@@ -1071,28 +1112,65 @@ a:focus-visible {
     cursor: grabbing;
 }
 
-.list.is-reordering .row .row-link {
+.list.is-reordering .row-grip,
+.list.is-reordering[data-view='pills'] .row,
+.list.is-reordering[data-view='pills'] .row .row-link {
     cursor: grabbing;
 }
 
 .list .row.is-dragging {
-    position: relative;
-    z-index: 2;
-    opacity: 0.6;
-    outline: 2px dashed var(--focus-ring, var(--accent, #58a6ff));
-    outline-offset: -2px;
-    background: var(--bg-hover, #1c2128);
-    box-shadow: 0 6px 18px rgb(0 0 0 / 28%);
+    background: var(--bg-inset, #0d1117);
+    box-shadow: inset 0 0 0 1px var(--border, #21262d);
 }
 
-.list[data-view='pills'][data-manual='true'] .row {
-    padding-left: 1.25rem;
+.list:not([data-view='pills']) .row.is-dragging > *:not(.row-grip) {
+    opacity: 0.28;
 }
 
-.list[data-view='pills'][data-manual='true'] .row::before {
-    left: 0.38rem;
-    color: var(--tile-fg, #ffffff);
-    opacity: 0.65;
+.list .row.is-dragging .row-grip {
+    opacity: 0;
+}
+
+.list[data-view='pills'] .row.is-dragging {
+    opacity: 0.35;
+}
+
+.list .row.drag-ghost {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 1000;
+    margin: 0;
+    pointer-events: none;
+    cursor: grabbing;
+    transform-origin: top left;
+    background: var(--bg-elevated, #161b22);
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 8px);
+    box-shadow: 0 12px 28px rgb(0 0 0 / 35%);
+    opacity: 0.97;
+}
+
+.list .row.drag-ghost .row-grip {
+    display: none;
+}
+
+.list .row.drag-ghost .row-link,
+.list .row.drag-ghost .row-actions {
+    pointer-events: none;
+}
+
+@media (hover: none) {
+    .list[data-manual='true'] .row-grip {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .list .row,
+    .list[data-manual='true'] .row-grip {
+        transition: none !important;
+    }
 }
 
 .row.flash {
@@ -1400,10 +1478,10 @@ body.adding #empty button {
     max-width: 15rem;
 }
 
+/* Pills keep only what they need: the site, the name and the count. A category lives in the list
+   view (room for it) or in the section heading when grouped. */
 .list[data-view='pills'] .row-category {
-    border-color: color-mix(in srgb, var(--tile-fg, #ffffff) 30%, transparent);
-    color: color-mix(in srgb, var(--tile-fg, #ffffff) 78%, transparent);
-    font-size: 0.72em;
+    display: none;
 }
 
 /* A heading breaks the pill flow onto its own full-width line. */

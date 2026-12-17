@@ -626,6 +626,24 @@ function icon(name) {
   return svg;
 }
 
+/** The six-dot handle shown over a row on hover/focus in Manual sort. */
+function gripIcon() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 10 16');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  for (const cy of [3, 8, 13]) {
+    for (const cx of [3, 7]) {
+      const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      dot.setAttribute('cx', String(cx));
+      dot.setAttribute('cy', String(cy));
+      dot.setAttribute('r', '1.2');
+      svg.append(dot);
+    }
+  }
+  return svg;
+}
+
 /* ------------------------------------------------------------------- modals */
 
 let activeModal = null;
@@ -3919,7 +3937,12 @@ function rowFor(bookmark) {
     actionButton('remove', `Delete ${labelOf(bookmark)}`, 'remove')
   ]);
 
-  row.append(link, host, clicks, when, actions);
+  /* Manual sort's pointer handle. It is absolutely placed over the row's own inset, so it takes
+     no column and never shifts the cells; CSS shows it on hover/focus only. */
+  const grip = el('span', { class: 'row-grip', 'aria-hidden': 'true' });
+  grip.append(gripIcon());
+
+  row.append(grip, link, host, clicks, when, actions);
   return row;
 }
 
@@ -5944,7 +5967,8 @@ function manualMove(row, direction) {
   const at = rows.indexOf(row);
   const to = at === -1 ? -1 : at + direction;
   if (to < 0 || to >= rows.length) return null;
-  list.insertBefore(row, direction < 0 ? rows[to] : rows[to].nextSibling);
+  const anchor = direction < 0 ? rows[to] : rows[to].nextSibling;
+  moveManualRowsWithShift(() => list.insertBefore(row, anchor), row);
   commitManualOrderFromList(row);
   return to;
 }
@@ -5965,6 +5989,42 @@ function announceManualPosition(row) {
 
 let manualDrag = null;
 
+function manualReducedMotion() {
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+}
+
+/** A short FLIP for the rows that move out of the way; the dragged row itself stays the slot. */
+function moveManualRowsWithShift(mutate, moved) {
+  const rows = allManualRows();
+  const reduced = manualReducedMotion();
+  const before = new Map();
+  if (!reduced) {
+    for (const row of rows) before.set(row, row.getBoundingClientRect());
+  }
+  mutate();
+  if (reduced) return;
+  for (const row of rows) {
+    if (row === moved) continue;
+    const from = before.get(row);
+    if (!from) continue;
+    const to = row.getBoundingClientRect();
+    const dx = from.left - to.left;
+    const dy = from.top - to.top;
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+    row.style.transition = 'none';
+    row.style.transform = `translate(${dx}px, ${dy}px)`;
+    void row.offsetWidth;
+    row.style.transition = 'transform 170ms cubic-bezier(0.2, 0.7, 0.2, 1)';
+    row.style.transform = '';
+    clearTimeout(row.manualShiftTimer);
+    row.manualShiftTimer = setTimeout(() => {
+      row.style.transition = '';
+      row.style.transform = '';
+      row.manualShiftTimer = 0;
+    }, 240);
+  }
+}
+
 function manualPointerBeforeRow(row, x, y) {
   const rect = row.getBoundingClientRect();
   if (currentView === 'list') return y < rect.top + rect.height / 2;
@@ -5979,41 +6039,95 @@ function manualMoveUnderPointer(row, x, y) {
   const target = others.find((candidate) => manualPointerBeforeRow(candidate, x, y));
   if (target) {
     if (row.nextElementSibling !== target) {
-      list.insertBefore(row, target);
+      moveManualRowsWithShift(() => list.insertBefore(row, target), row);
       if (manualDrag) manualDrag.moved = true;
     }
     return;
   }
   const last = others[others.length - 1];
   if (last.nextElementSibling !== row) {
-    list.insertBefore(row, last.nextElementSibling);
+    moveManualRowsWithShift(() => list.insertBefore(row, last.nextElementSibling), row);
     if (manualDrag) manualDrag.moved = true;
   }
 }
 
+/** The floating copy that follows the pointer while the real row marks the slot it will take. */
+function createManualGhost(row) {
+  const rect = row.getBoundingClientRect();
+  const ghost = row.cloneNode(true);
+  ghost.classList.add('drag-ghost');
+  ghost.classList.remove('is-dragging');
+  ghost.removeAttribute('data-id');
+  ghost.removeAttribute('data-category-key');
+  ghost.setAttribute('aria-hidden', 'true');
+  ghost.inert = true;
+  ghost.querySelectorAll('a, button, input, select, textarea').forEach((node) => {
+    node.setAttribute('tabindex', '-1');
+    node.removeAttribute('href');
+  });
+  ghost.style.width = `${rect.width}px`;
+  ghost.style.height = `${rect.height}px`;
+  ghost.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0) scale(1)`;
+  list.append(ghost);
+  return ghost;
+}
+
 function beginManualDrag() {
   if (!manualDrag || manualDrag.dragging) return;
-  manualDrag.dragging = true;
-  clearTimeout(manualDrag.longPress);
-  manualDrag.longPress = 0;
-  manualDrag.row.classList.add('is-dragging');
+  const drag = manualDrag;
+  drag.dragging = true;
+  clearTimeout(drag.longPress);
+  drag.longPress = 0;
+  const rect = drag.row.getBoundingClientRect();
+  drag.offsetX = drag.lastX - rect.left;
+  drag.offsetY = drag.lastY - rect.top;
+  drag.ghost = createManualGhost(drag.row);
+  drag.row.classList.add('is-dragging');
   list.classList.add('is-reordering');
   window.getSelection?.()?.removeAllRanges?.();
   try {
-    manualDrag.row.setPointerCapture(manualDrag.pointerId);
+    drag.row.setPointerCapture(drag.pointerId);
   } catch {
     /* A pointer the browser will not capture still reaches the window listeners below. */
   }
+  window.addEventListener('keydown', onManualDragKey);
+  drag.raf = requestAnimationFrame(manualDragTick);
+}
+
+function manualDragTick() {
+  const drag = manualDrag;
+  if (!drag || !drag.dragging) return;
+  const x = drag.lastX - drag.offsetX;
+  const y = drag.lastY - drag.offsetY;
+  if (drag.ghost) drag.ghost.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1.015)`;
+  /* A long list has to come to the pointer: scroll while the drag rests near either edge. */
+  const edge = 72;
+  let dy = 0;
+  if (drag.lastY < edge) dy = -Math.ceil(Math.min(22, (edge - drag.lastY) / 3));
+  else if (drag.lastY > window.innerHeight - edge) {
+    dy = Math.ceil(Math.min(22, (drag.lastY - (window.innerHeight - edge)) / 3));
+  }
+  if (dy !== 0) window.scrollBy(0, dy);
+  manualMoveUnderPointer(drag.row, drag.lastX, drag.lastY);
+  drag.raf = requestAnimationFrame(manualDragTick);
+}
+
+function onManualDragKey(event) {
+  if (event.key !== 'Escape' || !manualDrag?.dragging) return;
+  event.preventDefault();
+  endManualDrag(false);
 }
 
 function endManualDrag(commit) {
   const drag = manualDrag;
   if (!drag) return;
+  manualDrag = null;
   clearTimeout(drag.longPress);
+  cancelAnimationFrame(drag.raf);
   window.removeEventListener('pointermove', onManualPointerMove);
   window.removeEventListener('pointerup', onManualPointerUp);
   window.removeEventListener('pointercancel', onManualPointerCancel);
-  manualDrag = null;
+  window.removeEventListener('keydown', onManualDragKey);
 
   if (!drag.dragging) return;
   drag.row.classList.remove('is-dragging');
@@ -6033,6 +6147,20 @@ function endManualDrag(commit) {
     render();
   }
 
+  const ghost = drag.ghost;
+  if (ghost) {
+    if (commit && !manualReducedMotion()) {
+      const rect = drag.row.getBoundingClientRect();
+      ghost.style.transition =
+        'transform 150ms cubic-bezier(0.2, 0.7, 0.2, 1), opacity 150ms ease';
+      ghost.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0) scale(1)`;
+      ghost.style.opacity = '0';
+      setTimeout(() => ghost.remove(), 160);
+    } else {
+      ghost.remove();
+    }
+  }
+
   /* A drag that ends over the same link must not also open it. The click, when it comes, is the
      gesture the browser still reports after the pointer is released; only a click inside a row
      is swallowed, so a control outside the list keeps its own click. */
@@ -6042,7 +6170,7 @@ function endManualDrag(commit) {
     event.stopPropagation();
   };
   window.addEventListener('click', swallow, { capture: true });
-  setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 50);
+  setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 100);
 }
 
 function onManualPointerDown(event) {
@@ -6052,15 +6180,27 @@ function onManualPointerDown(event) {
   if (!row || row.classList.contains('row-head') || !row.dataset.id) return;
   if (event.target.closest('button, input, select, textarea')) return;
 
+  /* In the list a pointer lifts the row from its hover grip; pills are their own handle. A touch
+     has no hover, so a short hold anywhere on the row starts the same lift. */
+  const pills = currentView === 'pills';
+  if (event.pointerType !== 'touch' && !pills && !event.target.closest('.row-grip')) return;
+
+  const rect = row.getBoundingClientRect();
   manualDrag = {
     pointerId: event.pointerId,
     row,
     startX: event.clientX,
     startY: event.clientY,
+    lastX: event.clientX,
+    lastY: event.clientY,
+    offsetX: event.clientX - rect.left,
+    offsetY: event.clientY - rect.top,
     dragging: false,
     moved: false,
     touch: event.pointerType === 'touch',
-    longPress: 0
+    longPress: 0,
+    ghost: null,
+    raf: 0
   };
 
   /* Touch scrolls the page when a finger moves, so a touch drag begins with a short hold instead
@@ -6068,7 +6208,7 @@ function onManualPointerDown(event) {
   if (manualDrag.touch) {
     manualDrag.longPress = setTimeout(() => {
       if (manualDrag && !manualDrag.dragging) beginManualDrag();
-    }, 350);
+    }, 320);
   }
   window.addEventListener('pointermove', onManualPointerMove);
   window.addEventListener('pointerup', onManualPointerUp);
@@ -6078,6 +6218,8 @@ function onManualPointerDown(event) {
 function onManualPointerMove(event) {
   const drag = manualDrag;
   if (!drag || event.pointerId !== drag.pointerId) return;
+  drag.lastX = event.clientX;
+  drag.lastY = event.clientY;
   const moved = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
   if (!drag.dragging) {
     if (drag.touch) {
@@ -6088,17 +6230,19 @@ function onManualPointerMove(event) {
     beginManualDrag();
   }
   if (event.cancelable) event.preventDefault();
-  manualMoveUnderPointer(drag.row, event.clientX, event.clientY);
-  /* A long list has to come to the pointer: scroll while the drag rests near either edge. */
-  const edge = 72;
-  if (event.clientY < edge) window.scrollBy(0, -Math.max(8, (edge - event.clientY) / 2));
-  else if (event.clientY > window.innerHeight - edge) {
-    window.scrollBy(0, Math.max(8, (event.clientY - (window.innerHeight - edge)) / 2));
-  }
 }
 
 function onManualPointerUp(event) {
   if (!manualDrag || event.pointerId !== manualDrag.pointerId) return;
+  const drag = manualDrag;
+  if (drag.dragging) {
+    if (drag.ghost) {
+      const x = drag.lastX - drag.offsetX;
+      const y = drag.lastY - drag.offsetY;
+      drag.ghost.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1.015)`;
+    }
+    manualMoveUnderPointer(drag.row, drag.lastX, drag.lastY);
+  }
   endManualDrag(true);
 }
 
