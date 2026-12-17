@@ -153,6 +153,7 @@
                         <option value="lastClicked">Recently used</option>
                         <option value="recent">Recently added</option>
                         <option value="name">Name</option>
+                        <option value="manual">Manual</option>
                     </select>
                 </label>
 
@@ -241,7 +242,8 @@
             <button id="icon-suggestion" class="button button-quiet icon-suggestion" type="button" hidden></button>
 
             <p id="view-hint" class="view-hint" hidden>
-                This view opens pages. To edit or delete, switch the view to <strong>List</strong>.
+                <span id="view-hint-pills">This view opens pages. To edit or delete, switch the view to <strong>List</strong>.</span>
+                <span id="view-hint-manual" hidden>Drag a row to reorder, or press Alt+↑/↓ on a focused row. This order stays on this device.</span>
             </p>
 
             <ul id="list" class="list" aria-label="Bookmarks"></ul>

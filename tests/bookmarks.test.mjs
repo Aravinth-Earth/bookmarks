@@ -21,6 +21,7 @@ import {
   filterBookmarks,
   mergeDocuments,
   newerPrefs,
+  normalizeManualOrder,
   normalizeUrl,
   recordClick,
   searchNarrowsList,
@@ -288,6 +289,53 @@ test('sortBookmarks orders by each mode, with pinned first where names do not ma
   assert.equal(sortBookmarks(pinned, 'name')[0].name, 'Alpha', 'the name order is unaffected');
 
   assert.throws(() => sortBookmarks(document, 'random'), /sort mode/);
+});
+
+test('sortBookmarks in manual keeps the stored order, appends the rest oldest first and ignores pins', () => {
+  let document = createDocument();
+  document = addBookmark(document, { url: 'b.com', name: 'Beta' }, at(T1)).document;
+  document = addBookmark(document, { url: 'a.com', name: 'Alpha' }, at(T2)).document;
+  document = addBookmark(document, { url: 'c.com', name: 'Gamma' }, at(T3)).document;
+  const [beta, alpha, gamma] = document.bookmarks;
+
+  assert.deepEqual(
+    sortBookmarks(document, 'manual').map((bookmark) => bookmark.name),
+    ['Beta', 'Alpha', 'Gamma'],
+    'no stored order is the order they were added, oldest first'
+  );
+
+  const order = [gamma.id, beta.id, alpha.id];
+  assert.deepEqual(
+    sortBookmarks(document, 'manual', order).map((bookmark) => bookmark.name),
+    ['Gamma', 'Beta', 'Alpha']
+  );
+
+  /* A bookmark the list has never seen lands after the ordered ones, in age order. */
+  const pinned = togglePin(document, alpha.id, at(T3));
+  assert.deepEqual(
+    sortBookmarks(pinned, 'manual', order).map((bookmark) => bookmark.name),
+    ['Gamma', 'Beta', 'Alpha'],
+    'a pin does not lift a row out of the order the person dragged'
+  );
+  assert.deepEqual(
+    sortBookmarks(pinned, 'manual', [gamma.id]).map((bookmark) => bookmark.name),
+    ['Gamma', 'Beta', 'Alpha']
+  );
+});
+
+test('normalizeManualOrder drops ids the vault no longer holds and appends new ones', () => {
+  let document = createDocument();
+  document = addBookmark(document, { url: 'b.com', name: 'Beta' }, at(T1)).document;
+  document = addBookmark(document, { url: 'a.com', name: 'Alpha' }, at(T2)).document;
+  document = addBookmark(document, { url: 'c.com', name: 'Gamma' }, at(T3)).document;
+  const [beta, alpha, gamma] = document.bookmarks;
+
+  assert.deepEqual(
+    normalizeManualOrder(document.bookmarks, [gamma.id, 'gone', gamma.id]),
+    [gamma.id, beta.id, alpha.id],
+    'unknown ids are dropped, duplicates collapse and the unknown remainder keeps its age order'
+  );
+  assert.deepEqual(normalizeManualOrder(document.bookmarks, []), [beta.id, alpha.id, gamma.id]);
 });
 
 test('mergeDocuments unions two devices with no shared bookmark', () => {

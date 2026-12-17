@@ -16,6 +16,11 @@
 export const ICON_TRIES_KEY = 'bookmarks-icon-tries';
 export const VIEW_KEY = 'bookmarks-view';
 export const SIZE_KEY = 'bookmarks-font-size';
+/* The manual order is this device's own reading of its list, like the view: the array names ids and
+   never travels with the vault. `MANUAL_SORT_KEY` remembers that this device chose that mode, so a
+   synced preference from another device does not put it back. */
+export const MANUAL_ORDER_KEY = 'bookmarks-manual-order';
+export const MANUAL_SORT_KEY = 'bookmarks-manual-sort';
 export const THEME_KEY = 'site-theme';
 /* A pause ends by itself, but clearing the device is not "later": the sentence beside the button promises the page's
    local settings, and a pause left behind made the next vault start paused without anyone asking. */
@@ -37,7 +42,7 @@ export const ICON_CACHE_VERSION = 2;
  * profile copied before this version ran. They stay on the list so a leftover is removed with the
  * rest, and `forgetLegacyIconMaps` deletes both when a vault is opened.
  */
-export const DEVICE_KEYS = [ICON_TRIES_KEY, VIEW_KEY, SIZE_KEY, THEME_KEY, PAUSE_KEY, COLLECTED_ICON_KEY, DETACHED_KEY, ICON_CACHE_VERSION_KEY];
+export const DEVICE_KEYS = [ICON_TRIES_KEY, VIEW_KEY, SIZE_KEY, MANUAL_ORDER_KEY, MANUAL_SORT_KEY, THEME_KEY, PAUSE_KEY, COLLECTED_ICON_KEY, DETACHED_KEY, ICON_CACHE_VERSION_KEY];
 
 /**
  * This browser profile's own name, made once and kept.
