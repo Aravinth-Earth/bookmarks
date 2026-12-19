@@ -933,6 +933,70 @@ a:focus-visible {
     font-variant-numeric: tabular-nums;
 }
 
+/* A section's own Add action, the same quiet size as its heading. */
+.category-add {
+    margin-left: auto;
+    min-height: 1.75rem;
+    padding: 0 0.55rem;
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-md, 6px);
+    background: transparent;
+    color: var(--text-secondary, #8b949e);
+    font: inherit;
+    font-size: var(--font-size-xs, 0.72rem);
+    cursor: pointer;
+}
+
+.category-add:hover {
+    color: var(--text-primary, #e6edf3);
+    background: var(--bg-hover, #1c2128);
+}
+
+/* One category field, used in the Add form and the edit sheet: existing categories filter as
+   the person types, and a clear Create choice appears only when the text matches none. */
+.category-combo {
+    position: relative;
+    min-width: 0;
+}
+
+.category-combo-list {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(100% + 2px);
+    z-index: 30;
+    max-height: 11rem;
+    overflow: auto;
+    padding: 0.2rem;
+    background: var(--bg-elevated, #161b22);
+    border: 1px solid var(--border-strong, #30363d);
+    border-radius: var(--radius-md, 6px);
+    box-shadow: 0 8px 20px rgb(0 0 0 / 35%);
+}
+
+.category-option {
+    display: block;
+    width: 100%;
+    padding: 0.35rem 0.45rem;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-primary, #c9d1d9);
+    font: inherit;
+    font-size: 0.8rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.category-option:hover,
+.category-option[aria-selected='true'] {
+    background: var(--bg-hover, #1c2128);
+}
+
+.category-option.combo-new {
+    color: var(--accent, #58a6ff);
+}
+
 .row-head .clicks,
 .clicks {
     text-align: right;

@@ -362,7 +362,6 @@ const addCancel = $('add-cancel');
 const addUrl = $('add-url');
 const addName = $('add-name');
 const addCategory = $('add-category');
-const addCategoryList = $('add-category-list');
 const addStart = $('add-start');
 const list = $('list');
 const empty = $('empty');
@@ -414,6 +413,7 @@ let currentSize = readPref(SIZE_KEY, SIZES, 'medium');
 /* How the list is narrowed by category is this page's own state, not vault data: a way of reading the
    list, like the view. `all`, `group`, `category:<key>` (empty key means uncategorised). */
 let categoryView = 'all';
+let lastAddedCategory = '';
 
 /* The manual order and the fact that this device chose Manual are this device's own, like the view:
    no vault write, no merge and no other device reads them. */
@@ -454,6 +454,133 @@ function categoryFilterKey() {
   return categoryView.startsWith('category:') ? categoryView.slice('category:'.length) : null;
 }
 
+/**
+ * One category field: type to filter the vault's categories, pick one, or choose Create “X” when
+ * nothing matches. The list is computed from the vault when opened, so a category created in one
+ * form is offered in the next without a registry to keep in step.
+ */
+function createCategoryCombo(input, menu) {
+  let options = [];
+  let active = -1;
+  const scope = input.parentElement;
+
+  function onOutsidePointerDown(event) {
+    if (!scope.contains(event.target)) close();
+  }
+
+  function categoryLabels() {
+    return listCategories(state.document?.bookmarks ?? []).map(({ label }) => label);
+  }
+
+  function paint() {
+    const query = input.value.trim();
+    const needle = query.toLowerCase();
+    const existing = categoryLabels();
+    options = existing
+      .filter((label) => !needle || label.toLowerCase().includes(needle))
+      .map((label) => ({ value: label, label, fresh: false }));
+    if (needle && !existing.some((label) => label.toLowerCase() === needle)) {
+      options.push({ value: query, label: `Create “${query}”`, fresh: true });
+    }
+    if (active >= options.length) active = options.length - 1;
+    menu.replaceChildren(
+      ...options.map((option, index) => {
+        const item = el('button', {
+          type: 'button',
+          class: `category-option${option.fresh ? ' combo-new' : ''}`,
+          id: `${menu.id}-option-${index}`,
+          role: 'option',
+          text: option.label
+        });
+        item.setAttribute('aria-selected', index === active ? 'true' : 'false');
+        item.addEventListener('pointerdown', (event) => event.preventDefault());
+        item.addEventListener('click', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          input.value = option.value;
+          close();
+          input.focus();
+        });
+        return item;
+      })
+    );
+    if (active >= 0 && options[active]) input.setAttribute('aria-activedescendant', `${menu.id}-option-${active}`);
+    else input.removeAttribute('aria-activedescendant');
+  }
+
+  function open(reset = true) {
+    if (reset) active = -1;
+    paint();
+    if (options.length === 0) {
+      close();
+      return;
+    }
+    menu.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    document.addEventListener('pointerdown', onOutsidePointerDown, true);
+  }
+
+  function close() {
+    menu.hidden = true;
+    active = -1;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    document.removeEventListener('pointerdown', onOutsidePointerDown, true);
+  }
+
+  input.addEventListener('focus', () => open());
+  input.addEventListener('click', () => open());
+  input.addEventListener('input', () => open());
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (menu.hidden) open();
+      if (options.length === 0) return;
+      event.preventDefault();
+      active = event.key === 'ArrowDown'
+        ? (active + 1) % options.length
+        : active <= 0 ? options.length - 1 : active - 1;
+      paint();
+      return;
+    }
+    if (event.key === 'Enter' && !menu.hidden && active >= 0) {
+      event.preventDefault();
+      input.value = options[active].value;
+      close();
+      return;
+    }
+    if (event.key === 'Escape' && !menu.hidden) {
+      event.stopPropagation();
+      close();
+    }
+    if (event.key === 'Tab') close();
+  });
+
+  return {
+    input,
+    menu,
+    close,
+    set(value) {
+      input.value = normaliseCategory(value);
+      close();
+    },
+    repaintIfOpen() {
+      if (!menu.hidden) paint();
+    }
+  };
+}
+
+const addCategoryCombo = createCategoryCombo(addCategory, $('add-category-options'));
+
+/** The category a new bookmark should start with: the active category filter, else the last one used. */
+function addCategoryPreset() {
+  const key = categoryFilterKey();
+  if (key !== null) {
+    if (key === '') return '';
+    return listCategories(state.document?.bookmarks ?? []).find((group) => group.key === key)?.label ?? '';
+  }
+  return lastAddedCategory;
+}
+
 /** The bookmarks a category view would draw, before sorting. */
 function visibleBookmarks() {
   if (!state.document) return [];
@@ -481,9 +608,7 @@ function buildCategoryOptions() {
   if (!options.some((option) => option.value === categoryView)) categoryView = 'all';
   categoryInput.replaceChildren(...options.map(({ value, label }) => el('option', { value, text: label })));
   categoryInput.value = categoryView;
-  addCategoryList?.replaceChildren(
-    ...listCategories(bookmarks).map(({ label }) => el('option', { value: label }))
-  );
+  addCategoryCombo.repaintIfOpen();
 }
 
 function applyAppearance() {
@@ -2340,9 +2465,20 @@ function setAddForm(open, { focus = true } = {}) {
   addToggle.querySelector('.button-label').textContent = open ? 'Close' : 'Add';
   addToggle.setAttribute('aria-label', open ? 'Close the add form' : 'Add a bookmark');
   document.body.classList.toggle('adding', open);
-  if (!open) nameTouched = false;
+  if (open) addCategoryCombo.set(addCategoryPreset());
+  else {
+    nameTouched = false;
+    addCategoryCombo.close();
+  }
   if (!focus) return;
   (open ? addUrl : addToggle).focus();
+}
+
+/** A grouped section's own Add action: the same form, preselected to that section's category. */
+function openAddForCategory(label = '') {
+  setAddForm(true);
+  addCategoryCombo.set(normaliseCategory(label));
+  addUrl.focus();
 }
 
 function showLockError(message) {
@@ -4079,13 +4215,18 @@ function groupedRows(sorted) {
   const addSection = (key, label) => {
     const bucket = byKey.get(key);
     if (!bucket || bucket.length === 0) return;
-    sections.push(
-      el('li', { class: 'category-heading' }, [
-        el('h3', { class: 'category-title', text: label }),
-        el('span', { class: 'category-count', text: String(bucket.length) })
-      ]),
-      ...bucket.map(rowFor)
-    );
+    const heading = el('li', { class: 'category-heading' }, [
+      el('h3', { class: 'category-title', text: label }),
+      el('span', { class: 'category-count', text: String(bucket.length) }),
+      el('button', {
+        class: 'category-add',
+        type: 'button',
+        text: '+ Add',
+        'aria-label': `Add bookmark to ${label}`,
+        dataset: { action: 'add-category', category: key === '' ? '' : label }
+      })
+    ]);
+    sections.push(heading, ...bucket.map(rowFor));
   };
 
   for (const { key, label } of listCategories(bookmarks)) addSection(key, label);
@@ -5455,9 +5596,10 @@ async function handleAdd(event) {
       Date.now
     );
     state.document = next;
+    lastAddedCategory = normaliseCategory(category);
     addUrl.value = '';
     addName.value = '';
-    addCategory.value = '';
+    addCategoryCombo.set('');
     addStart.value = '';
     cancelSearchClear();
     searchInput.value = '';
@@ -5780,19 +5922,26 @@ function openEditModal(bookmark) {
   const name = el('input', { type: 'text', value: bookmark.name, maxlength: 120, autocomplete: 'off' });
   const category = el('input', {
     type: 'text',
-    value: bookmark.category ?? '',
+    value: normaliseCategory(bookmark.category),
     maxlength: MAX_CATEGORY_LENGTH,
     placeholder: 'No category',
-    autocomplete: 'off'
+    autocomplete: 'off',
+    spellcheck: 'false',
+    role: 'combobox',
+    'aria-label': 'Category',
+    'aria-autocomplete': 'list',
+    'aria-expanded': 'false',
+    'aria-controls': 'edit-category-options'
   });
-  category.setAttribute('list', 'edit-category-list');
-  const categoryList = el(
-    'datalist',
-    { id: 'edit-category-list' },
-    listCategories(state.document?.bookmarks ?? []).map(({ label }) =>
-      el('option', { value: label })
-    )
-  );
+  const categoryMenu = el('div', {
+    id: 'edit-category-options',
+    class: 'category-combo-list',
+    role: 'listbox',
+    'aria-label': 'Categories',
+    hidden: true
+  });
+  const categoryCombo = createCategoryCombo(category, categoryMenu);
+  const categoryField = el('span', { class: 'category-combo' }, [category, categoryMenu]);
   const clicks = el('input', { type: 'number', value: String(bookmark.clickCount), min: '0', step: '1' });
   const pinned = el('input', { type: 'checkbox', checked: bookmark.pinned });
   const iconOnly = el('input', { type: 'checkbox', checked: bookmark.hideLabel });
@@ -5818,11 +5967,10 @@ function openEditModal(bookmark) {
         el('span', { class: 'field-label', text: 'Name' }),
         name
       ]),
-      el('label', { class: 'field' }, [
+      el('div', { class: 'field' }, [
         el('span', { class: 'field-label', text: 'Category' }),
-        category
+        categoryField
       ]),
-      categoryList,
       el('label', { class: 'field edit-count' }, [
         /* Only the clicks made from this list are editable; the browser's own opens are counted and mirrored, so
            they cannot be typed over. */
@@ -5867,7 +6015,7 @@ function openEditModal(bookmark) {
         {
           url: url.value,
           name: name.value,
-          category: category.value,
+          category: categoryCombo.input.value,
           clickCount: Number.parseInt(clicks.value, 10),
           pinned: pinned.checked,
           hideLabel: iconOnly.checked
@@ -6252,6 +6400,14 @@ function onManualPointerCancel(event) {
 }
 
 function handleListClick(event) {
+  const addButton = event.target.closest('button[data-action="add-category"]');
+  if (addButton) {
+    event.preventDefault();
+    event.stopPropagation();
+    openAddForCategory(addButton.dataset.category ?? '');
+    return;
+  }
+
   const button = event.target.closest('button[data-action]');
   if (button) {
     event.preventDefault();

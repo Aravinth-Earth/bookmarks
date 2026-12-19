@@ -226,16 +226,23 @@
                         autocomplete="off"
                         maxlength="120">
                 </label>
-                <label class="field field-grow">
-                    <span class="field-label">Category <em>optional</em></span>
-                    <input
-                        id="add-category"
-                        type="text"
-                        placeholder="Reading"
-                        autocomplete="off"
-                        maxlength="32"
-                        list="add-category-list">
-                </label>
+                <div class="field field-grow">
+                    <label class="field-label" for="add-category">Category <em>optional</em></label>
+                    <div class="category-combo">
+                        <input
+                            id="add-category"
+                            type="text"
+                            placeholder="No category"
+                            autocomplete="off"
+                            spellcheck="false"
+                            maxlength="32"
+                            role="combobox"
+                            aria-autocomplete="list"
+                            aria-expanded="false"
+                            aria-controls="add-category-options">
+                        <div id="add-category-options" class="category-combo-list" role="listbox" aria-label="Categories" hidden></div>
+                    </div>
+                </div>
                 <label class="field field-start">
                     <span class="field-label">Starts at <em>optional</em></span>
                     <input
@@ -252,7 +259,6 @@
                     <button id="add-cancel" class="button button-quiet" type="button">Cancel</button>
                 </div>
             </form>
-            <datalist id="add-category-list"></datalist>
 
             <p id="vault-status" class="vault-status" role="status" aria-live="polite"></p>
             <button id="icon-suggestion" class="button button-quiet icon-suggestion" type="button" hidden></button>

@@ -772,6 +772,63 @@ test('a bookmark carries one category, and the category control filters and grou
   ).toHaveText('Work');
 });
 
+test('the category combobox finds or creates a category, and a section Add prefills it', async ({ page }) => {
+  await createVault(page);
+  await keepUsagePrivate(page);
+  await addBookmark(page, { url: 'https://e2e.local/alpha', name: 'Alpha' });
+  await addBookmark(page, { url: 'https://e2e.local/beta', name: 'Beta' });
+  await showListView(page);
+
+  /* Typing a new label offers a clear Create choice; editing an existing one is a click away. */
+  await page.getByRole('button', { name: 'Edit Alpha' }).click();
+  let sheet = page.getByRole('dialog', { name: 'Edit bookmark' });
+  const editCategory = sheet.getByLabel('Category', { exact: true });
+  await editCategory.fill('Reading');
+  const createReading = page.locator('.category-option', { hasText: 'Create “Reading”' });
+  await expect(createReading).toBeVisible();
+  await createReading.click();
+  await expect(editCategory).toHaveValue('Reading');
+  await sheet.getByRole('button', { name: 'Save' }).click();
+
+  await page.getByRole('button', { name: 'Edit Beta' }).click();
+  sheet = page.getByRole('dialog', { name: 'Edit bookmark' });
+  const editBetaCategory = sheet.getByLabel('Category', { exact: true });
+  await editBetaCategory.focus();
+  const readingOption = page.locator('.category-option', { hasText: /^Reading$/ });
+  await expect(readingOption).toBeVisible();
+  await editBetaCategory.fill('Rea');
+  await expect(readingOption).toBeVisible();
+  await readingOption.click();
+  await expect(editBetaCategory).toHaveValue('Reading');
+  await sheet.getByRole('button', { name: 'Save' }).click();
+
+  /* Group adds straight into its own section with that category preselected. */
+  await page.locator('#category').selectOption('group');
+  await page.getByRole('button', { name: 'Add bookmark to Reading' }).click();
+  await expect(page.locator('#add-form')).toBeVisible();
+  await expect(page.locator('#add-category')).toHaveValue('Reading');
+  await page.locator('#add-url').fill('https://e2e.local/gamma');
+  await page.locator('#add-name').fill('Gamma');
+  await page.locator('#add-form').getByRole('button', { name: /^add$/i }).click();
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Alpha', 'Beta', 'Gamma']);
+
+  /* The global Add keeps the last category, and typing a new one offers Create. */
+  await page.locator('#add-toggle').click();
+  await expect(page.locator('#add-category')).toHaveValue('Reading');
+  await page.locator('#add-category').fill('Work');
+  const createWork = page.locator('.category-option', { hasText: 'Create “Work”' });
+  await expect(createWork).toBeVisible();
+  await createWork.click();
+  await page.locator('#add-url').fill('https://e2e.local/delta');
+  await page.locator('#add-name').fill('Delta');
+  await page.locator('#add-form').getByRole('button', { name: /^add$/i }).click();
+  await expect
+    .poll(async () => (await page.locator('#list > .category-heading .category-title').allTextContents()))
+    .toEqual(['Reading', 'Work']);
+});
+
 test('manual sort moves rows in a single category and inside a grouped category', async ({ page }) => {
   await createVault(page);
   await keepUsagePrivate(page);
