@@ -12,12 +12,15 @@
 
 import {
   addBookmark,
+  answerUsageQuestion,
   createVault,
   expect,
   expectSynced,
   launch,
   openSettings,
   openVault,
+  enterPhrase,
+  revealPhraseForm,
   settingsItem,
   syncNow,
   test,
@@ -36,8 +39,7 @@ import {
 async function loadOnSecondDevice(phrase) {
   const device = await launch();
   const page = await openVault(await device.context.newPage());
-  await page.locator('#phrase').fill(phrase);
-  await page.locator('#unlock-button').click();
+  await enterPhrase(page, phrase);
 
   const prompt = page.getByRole('dialog', { name: 'This vault is on the server' });
   const offered = await prompt
@@ -47,6 +49,7 @@ async function loadOnSecondDevice(phrase) {
 
   if (offered) {
     await prompt.getByRole('button', { name: 'Load from server' }).click();
+    await answerUsageQuestion(page);
     await expectSynced(page, { attempts: 1 });
   } else {
     await turnOnSyncPatiently(page, phrase);
@@ -138,9 +141,9 @@ test('deleting clears this device, and another device is told the account is gon
     await deletePatiently(page, phrase);
 
     await expect(page.locator('#app-view'), 'the page is locked after deleting').toBeHidden();
-    await expect(page.locator('#lock-error'), 'the lock screen says what happened').toContainText(
-      /deleted/i
-    );
+    /* The deletion is announced in the status line and in the note under the phrase field. */
+    await expect(page.locator('#status'), 'the page says what happened').toContainText(/deleted/i);
+    await expect(page.locator('#lock-device-note')).toContainText(/deleted account/i);
 
     /* The remembered key went with the vault: a reload cannot reopen it. This is the difference
        between locking and a wipe. */

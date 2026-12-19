@@ -14,6 +14,7 @@
 
 import {
   addBookmark,
+  answerUsageQuestion,
   closeSettings,
   createVault,
   enableCollection,
@@ -22,6 +23,8 @@ import {
   lockVault,
   openSettings,
   openVault,
+  revealPhraseForm,
+  recordSite,
   settingsItem,
   syncNow,
   test,
@@ -77,6 +80,8 @@ test('what each browser counted is added up, and nothing is counted twice', asyn
 
   await addBookmark(page, { url: 'https://e2e.local/shared', name: 'Shared' });
   await enableCollection(page);
+  /* One row per page, so a visit to this page lands on this bookmark's own address. */
+  await recordSite(page, 'addresses');
 
   await visit(context, '/shared');
   await visit(context, '/shared');
@@ -99,12 +104,16 @@ test('what each browser counted is added up, and nothing is counted twice', asyn
   const second = await launch();
   try {
     const other = await openVault(await second.context.newPage());
-
+    /* The backup is the source of truth here, so restore from it rather than asking the server for
+       a copy: type the phrase, choose the file, then press the restore action it reveals. */
+    await revealPhraseForm(other);
     await other.locator('#phrase').fill(phrase);
     const chooser = other.waitForEvent('filechooser');
     await other.locator('#restore-button').click();
     await (await chooser).setFiles(backup);
+    await other.getByRole('button', { name: 'Restore this sealed backup' }).click();
     await expect(other.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+    await answerUsageQuestion(other);
 
     /* The backup carries the first browser's count, so the second one starts by reading it. */
     await expectUses(other, 'Shared', 2);
@@ -168,6 +177,7 @@ test('what each browser counted is added up, and nothing is counted twice', asyn
     await page.locator('#restore-button').click();
     await (await restoreChooser).setFiles(backup);
     await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+    await answerUsageQuestion(page);
     await expect(page.locator('#status')).toContainText(/backup restored and merged/i);
 
     await expectUses(page, 'Shared', 3);

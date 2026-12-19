@@ -7,6 +7,8 @@
  */
 
 import {
+  answerUsageQuestion,
+  revealPhraseForm,
   addBookmark,
   closeSettings,
   collectedRows,
@@ -15,6 +17,7 @@ import {
   expect,
   expectCollectedCount,
   openSettings,
+  recordSite,
   settingsItem,
   test,
   vaultRows,
@@ -27,6 +30,8 @@ test('a vault, a collected page, a backup, a wiped device, and the same vault ba
   await addBookmark(page, { url: 'https://e2e.local/hand-added', name: 'Hand added' });
 
   await enableCollection(page);
+  /* One row per page, so the collected row is the page and is named for it. */
+  await recordSite(page, 'addresses');
   await visit(context, '/journey');
   await visit(context, '/journey');
   await expectCollectedCount(page, 1);
@@ -51,6 +56,9 @@ test('a vault, a collected page, a backup, a wiped device, and the same vault ba
   await page.locator('#modal-root').getByRole('button', { name: /^clear/i }).click();
   await expect(page.locator('#lock-view')).toBeVisible({ timeout: 30_000 });
 
+  /* A cleared device holds nothing, so the phrase form is behind the welcome door. */
+  await revealPhraseForm(page);
+
   /* Restore: the phrase first, then the file. */
   await page.locator('#phrase').fill(phrase);
   const chooser = page.waitForEvent('filechooser');
@@ -58,6 +66,7 @@ test('a vault, a collected page, a backup, a wiped device, and the same vault ba
   await (await chooser).setFiles(backup);
 
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await answerUsageQuestion(page);
   const after = await vaultRows(page);
   expect(after.map((row) => row.name).sort()).toEqual(['Hand added', 'journey']);
   expect(after.find((row) => row.name === 'journey').uses).toBe(2);

@@ -40,7 +40,7 @@ async function localInvite(page) {
   return (await response.json()).code;
 }
 
-export async function turnOnSync(page, phrase) {
+export async function turnOnSync(page, phrase, { invite: fillInvite = true } = {}) {
   const modal = await openSettings(page);
   await (await settingsItem(modal, /^Sync: off/)).click();
 
@@ -56,7 +56,9 @@ export async function turnOnSync(page, phrase) {
   }
 
   /* Creation is invite-only. The local harness mints one through its E2E-only route; a remote
-     target can supply E2E_INVITE or it must already have an account. */
+     target can supply E2E_INVITE or it must already have an account. A test that examines the
+     question itself passes `invite: false` and leaves the field as the app drew it. */
+  if (!fillInvite) return;
   const invite = page.locator('#invite-code');
   const askedInvite = await invite
     .waitFor({ state: 'visible', timeout: 5000 })
@@ -115,8 +117,8 @@ async function settledStatus(page, timeout = 25_000) {
  * Only the throttle is waited out. A full server, a wrong phrase and a server that wants a code
  * are answers rather than delays, and retrying them would be the suite arguing with the page.
  */
-export async function turnOnSyncPatiently(page, phrase) {
-  await turnOnSync(page, phrase);
+export async function turnOnSyncPatiently(page, phrase, options = {}) {
+  await turnOnSync(page, phrase, options);
   await settleSync(page);
 }
 
@@ -202,7 +204,7 @@ async function waitOutWindow(page, label) {
   const item = await settingsItem(modal, new RegExp(`^${label}`));
   if (!(await item.count())) {
     /* The switch itself is gone (sync was turned off): nothing to press, so stop waiting. */
-    if (await page.locator('#modal-root .settings-list').count()) await closeSettings(page);
+    if (await page.locator('#settings-view .settings-list').count()) await closeSettings(page);
     return false;
   }
   /* The control closes Settings itself before it starts the sync, so the next attempt opens it
@@ -291,6 +293,22 @@ export async function openVault(page) {
   return page;
 }
 
+/**
+ * The first-run usage question opens a beat after a vault does, over the whole page.
+ *
+ * The suite has no opinion on it, and a test that presses anything while it is up waits on a click
+ * the backdrop never lets through — the test then fails on a timeout that names no defect. Answer it
+ * once per profile; the decision is stored, so a later unlock does not ask again.
+ */
+export async function answerUsageQuestion(page) {
+  const keep = page.locator('#modal-root').getByRole('button', { name: 'Keep private' });
+  const shown = await keep
+    .waitFor({ state: 'visible', timeout: 3_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (shown) await keep.click();
+}
+
 /** Make a vault and return the phrase it was sealed with, which the screen shows once. */
 export async function createVault(page) {
   /* A device with nothing on it gets the welcome door; a device showing the unlock form gets the quiet button.
@@ -310,7 +328,40 @@ export async function createVault(page) {
   await page.locator('#modal-root').getByRole('button', { name: /create vault/i }).click();
 
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await answerUsageQuestion(page);
   return phrase;
+}
+
+/**
+ * Reveal the phrase form on a device that holds nothing, then leave it on screen.
+ *
+ * A reloaded client settles after paint: its first lock-screen decision can arrive after a press
+ * and put the welcome back. Press again until the form has stayed up for a moment.
+ */
+export async function revealPhraseForm(page) {
+  const welcome = page.locator('#lock-welcome');
+  const phrase = page.locator('#phrase');
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if (await welcome.isVisible()) await page.getByRole('button', { name: 'I have a phrase' }).click();
+    await page.waitForTimeout(350);
+    if (await phrase.isVisible()) {
+      await expect(welcome).toBeHidden();
+      return;
+    }
+  }
+  await expect(phrase).toBeVisible();
+}
+
+/**
+ * Type the phrase on a device that holds nothing and press Unlock. The app may answer with the
+ * server-copy question rather than the vault, so this stops after the press; the first-run usage
+ * question is answered here so it cannot sit over the prompt that comes next.
+ */
+export async function enterPhrase(page, phrase) {
+  await revealPhraseForm(page);
+  await page.locator('#phrase').fill(phrase);
+  await page.locator('#unlock-button').click();
+  await answerUsageQuestion(page);
 }
 
 export async function unlockVault(page, phrase) {
@@ -318,6 +369,7 @@ export async function unlockVault(page, phrase) {
   await page.locator('#phrase').fill(phrase);
   await page.locator('#unlock-button').click();
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await answerUsageQuestion(page);
 }
 
 /**
@@ -329,6 +381,10 @@ export async function unlockVault(page, phrase) {
 export async function lockVault(page) {
   const modal = await openSettings(page);
   await (await settingsItem(modal, /lock the vault/i)).click();
+  /* Locking asks once, because it forgets the key on this device. */
+  const confirm = page.getByRole('dialog', { name: 'Lock the vault?' });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: 'Lock' }).click();
   await expect(page.locator('#lock-view')).toBeVisible({ timeout: 30_000 });
 }
 
@@ -349,23 +405,46 @@ export async function addBookmark(page, { url, name = '' }) {
 /* ------------------------------------------------------------------ settings */
 
 export async function openSettings(page) {
+  const settings = page.locator('#settings-view');
+  /* Settings is a page now: a second open while it is up is a no-op, not a hidden button press. */
+  if (await settings.isVisible()) return settings;
   await page.locator('#settings-button').click();
-  const modal = page.locator('#modal-root');
-  await expect(modal.locator('.settings-list').first()).toBeVisible();
-  return modal;
+  /* A phone opens Settings on its section list; a wide window opens the first pane. Either is open. */
+  await expect(settings.locator('.settings-nav-item, .settings-list').first()).toBeVisible();
+  return settings;
 }
 
 /**
- * One row of the settings sheet. Every section of the sheet is open at once, so the row is simply found.
+ * One row of the settings page. Each section is its own pane, so the row is opened by walking the
+ * navigation until the label is in the pane on screen. The pane stays open for the caller.
  */
-export async function settingsItem(modal, label) {
-  return modal.locator('.settings-item').filter({ hasText: label }).first();
+export async function settingsItem(settings, label) {
+  const matches = () => settings.locator('.settings-item').filter({ hasText: label });
+  const reveal = async (item) => {
+    /* Export, import and the icon actions sit behind one disclosure. Open it before the caller clicks. */
+    if (await item.isVisible()) return item;
+    const summary = item.locator('xpath=ancestor::details[1]/summary');
+    if (await summary.count()) await summary.first().click();
+    return item;
+  };
+
+  if (await matches().count()) return reveal(matches().first());
+
+  const panes = settings.locator('.settings-nav-item');
+  for (let i = 0; i < (await panes.count()); i += 1) {
+    await panes.nth(i).click();
+    if (await matches().count()) return reveal(matches().first());
+  }
+  return matches().first();
 }
 
-/** Settings closes and reopens itself after a change, so this is the way back out. */
+/** Settings is a page now: on a phone, one Escape leaves a pane and a second leaves Settings. */
 export async function closeSettings(page) {
-  await page.keyboard.press('Escape');
-  await expect(page.locator('#modal-root .settings-list')).toHaveCount(0);
+  const view = page.locator('#settings-view');
+  for (let press = 0; press < 2 && (await view.isVisible()); press += 1) {
+    await page.keyboard.press('Escape');
+  }
+  await expect(view).toBeHidden();
 }
 
 /** Collection is off until the vault says otherwise, and the vault says it here. */
@@ -375,6 +454,21 @@ export async function enableCollection(page) {
   await closeSettings(page);
 }
 
+/** One site recorded at a level of its own. The default is the hostname; `addresses` keeps every page. */
+export async function recordSite(page, level, site = 'e2e.local') {
+  const settings = await openSettings(page);
+  await (await settingsItem(settings, /^Add a site rule/i)).click();
+
+  const dialog = page.getByRole('dialog', { name: 'Record a site differently' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('textbox', { name: 'Site' }).fill(site);
+  await dialog.getByRole('combobox', { name: 'How to record this site' }).selectOption(level);
+  await dialog.getByRole('button', { name: /^save$/i }).click();
+  await expect(dialog).toHaveCount(0);
+  await closeSettings(page);
+}
+
+/** Choose a select value in a settings row. */
 export async function chooseSetting(page, label, value) {
   const modal = await openSettings(page);
   await (await settingsItem(modal, label)).locator('select').selectOption(value);

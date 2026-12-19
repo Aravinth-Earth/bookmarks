@@ -81,7 +81,7 @@ function storage({ failPut } = {}) {
 function object(overrides = {}) {
   const ctx = {
     storage: overrides.storage ?? storage(),
-    id: { name: overrides.name ?? ACCOUNT.accountId }
+    id: { name: overrides.name ?? ACCOUNT.serverId }
   };
 
   const reserved = [];
@@ -162,24 +162,29 @@ function adminRequest(path, body, secret = 'test-admin-secret-0123456789-abcdefg
   });
 }
 
-async function blind(harness, authSecret = ACCOUNT.authSecret) {
+async function blind(harness, proofKey = ACCOUNT.proofKeyText) {
   return read(
     await harness.vault.fetch(
-      request('/account', { body: { accountId: ACCOUNT.accountId, authSecret } })
+      request('/account', { body: { accountId: ACCOUNT.serverId, proofKey } })
     )
   );
 }
 
-/** The full creation flow: ask for a nonce, sign it with the secret, and write the account. */
-async function provision(harness, authSecret = ACCOUNT.authSecret, invite) {
-  const challenge = await blind(harness, authSecret);
+/** The full creation flow: ask for a nonce, sign it with the phrase key, and write the account. */
+async function provision(harness, invite) {
+  const challenge = await blind(harness);
   if (challenge.status !== 428) return challenge;
 
-  const proof = await proveAuth(authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
   return read(
     await harness.vault.fetch(
       request('/account', {
-        body: { accountId: ACCOUNT.accountId, authSecret, proof, ...(invite === undefined ? {} : { invite }) }
+        body: {
+          accountId: ACCOUNT.serverId,
+          proofKey: ACCOUNT.proofKeyText,
+          proof,
+          ...(invite === undefined ? {} : { invite })
+        }
       })
     )
   );
@@ -218,7 +223,7 @@ async function loginWithKey(harness, client) {
 async function login(harness) {
   const challenge = await read(await harness.vault.fetch(request('/challenge')));
   assert.equal(challenge.status, 200);
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
   return read(await harness.vault.fetch(request('/login', { body: { proof } })));
 }
 
@@ -260,11 +265,11 @@ test('a blind creation request cannot displace the challenge a proof is about to
   assert.equal(stranger.body.nonce, owner.body.nonce, 'one challenge, whoever asks');
 
   /* The proof the person signed over the nonce they were given still creates the account. */
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, owner.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, owner.body.nonce);
   const created = await read(
     await harness.vault.fetch(
       request('/account', {
-        body: { accountId: ACCOUNT.accountId, authSecret: ACCOUNT.authSecret, proof }
+        body: { accountId: ACCOUNT.serverId, proofKey: ACCOUNT.proofKeyText, proof }
       })
     )
   );
@@ -297,29 +302,29 @@ test('a valid proof creates the account exactly once', async () => {
   const first = await provision(harness);
   assert.equal(first.status, 201);
   assert.equal(first.body.created, true);
-  assert.equal((await harness.storage.get('account')).authSecret, ACCOUNT.authSecret);
+  assert.equal((await harness.storage.get('account')).proofKey, ACCOUNT.proofKeyText);
 
   const second = await provision(harness);
   assert.equal(second.status, 200);
   assert.equal(second.body.created, false);
-  assert.deepEqual(harness.reserved, [ACCOUNT.accountId], 'a retried creation takes one slot');
+  assert.deepEqual(harness.reserved, [ACCOUNT.serverId], 'a retried creation takes one slot');
 
   for (const body of [
     {},
-    { accountId: 'short', authSecret: ACCOUNT.authSecret },
-    { accountId: ACCOUNT.accountId, authSecret: 'short' },
-    { accountId: ACCOUNT.accountId, authSecret: 'x'.repeat(42) },
-    { accountId: ACCOUNT.accountId, authSecret: `${'x'.repeat(42)}!` }
+    { accountId: 'short', proofKey: ACCOUNT.proofKeyText },
+    { accountId: ACCOUNT.serverId, proofKey: 'short' },
+    { accountId: ACCOUNT.serverId, proofKey: 'x'.repeat(42) },
+    { accountId: ACCOUNT.serverId, proofKey: `${'A'.repeat(43)}!` }
   ]) {
     const response = await read(await harness.vault.fetch(request('/account', { body })));
     assert.equal(response.status, 400, JSON.stringify(body));
   }
 });
 
-test('the auth secret that signs a session is refused under 32 bytes', async () => {
+test('a proof key shorter than 32 bytes is refused, and 32 bytes gets a challenge', async () => {
   const harness = object();
-  /* Every session proof is an HMAC keyed by this secret, so one observed proof is enough to
-     recover a short key. Forty-two base64url characters decode to 31 bytes: one byte short. */
+  /* A public key is 32 bytes, base64url: 43 characters. Forty-two decode to 31 bytes, one short,
+     and a credential that cannot commit to an account id gets no challenge. */
   const short = 'x'.repeat(42);
 
   const refused = await blind(harness, short);
@@ -327,7 +332,7 @@ test('the auth secret that signs a session is refused under 32 bytes', async () 
   assert.equal(await harness.storage.get('account'), undefined, 'nothing is written');
   assert.deepEqual(harness.reserved, [], 'no account slot is taken');
 
-  /* Forty-three characters are the 32 bytes HMAC consumes, and the request gets a challenge. */
+  /* Forty-three characters are the 32 bytes a key holds, and the request gets a challenge. */
   const exact = await blind(harness);
   assert.equal(exact.status, 428, '32 bytes is a secret');
 });
@@ -339,11 +344,11 @@ test('a proof signed with a different secret is refused and writes nothing', asy
   const challenge = await blind(harness);
   assert.equal(challenge.status, 428);
 
-  const proof = await proveAuth(other.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(other.proofKey, ACCOUNT.serverId, challenge.body.nonce);
   const response = await read(
     await harness.vault.fetch(
       request('/account', {
-        body: { accountId: ACCOUNT.accountId, authSecret: ACCOUNT.authSecret, proof }
+        body: { accountId: ACCOUNT.serverId, proofKey: ACCOUNT.proofKeyText, proof }
       })
     )
   );
@@ -357,11 +362,11 @@ test('a proof signed with a different secret is refused and writes nothing', asy
 test('a nonce is single use, and a spent one earns a fresh challenge', async () => {
   const harness = object();
   const challenge = await blind(harness);
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
 
   const created = await read(
     await harness.vault.fetch(
-      request('/account', { body: { accountId: ACCOUNT.accountId, authSecret: ACCOUNT.authSecret, proof } })
+      request('/account', { body: { accountId: ACCOUNT.serverId, proofKey: ACCOUNT.proofKeyText, proof } })
     )
   );
   assert.equal(created.status, 201);
@@ -369,7 +374,7 @@ test('a nonce is single use, and a spent one earns a fresh challenge', async () 
   /* The same proof cannot be presented again: the nonce is gone, so a new challenge comes back. */
   const replay = await read(
     await harness.vault.fetch(
-      request('/account', { body: { accountId: ACCOUNT.accountId, authSecret: ACCOUNT.authSecret, proof } })
+      request('/account', { body: { accountId: ACCOUNT.serverId, proofKey: ACCOUNT.proofKeyText, proof } })
     )
   );
   assert.equal(replay.status, 428);
@@ -382,14 +387,22 @@ test('an existing account cannot be re-claimed with a different secret', async (
   await provision(harness);
 
   const other = await deriveAccount(WORDLIST.slice(13, 26).join(' '));
-  const response = await provision(harness, other.authSecret);
+  const challenge = await blind(harness);
+  const proof = await proveAuth(other.proofKey, ACCOUNT.serverId, challenge.body.nonce);
+  const response = await read(
+    await harness.vault.fetch(
+      request('/account', {
+        body: { accountId: ACCOUNT.serverId, proofKey: ACCOUNT.proofKeyText, proof }
+      })
+    )
+  );
 
   assert.equal(response.status, 401);
   assert.equal(response.body.error, 'bad_proof');
   assert.equal(
-    (await harness.storage.get('account')).authSecret,
-    ACCOUNT.authSecret,
-    'the stored secret is untouched'
+    (await harness.storage.get('account')).proofKey,
+    ACCOUNT.proofKeyText,
+    'the stored key is untouched'
   );
   assert.equal((await login(harness)).status, 200, 'the real phrase still signs in');
 });
@@ -539,7 +552,11 @@ test('a record written before phrase-derived keys still signs in and deletes wit
     paidUntil: null
   });
 
-  const session = await login(harness);
+  const signingIn = await read(await harness.vault.fetch(request('/challenge')));
+  const signingProof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, signingIn.body.nonce);
+  const session = await read(
+    await harness.vault.fetch(request('/login', { body: { proof: signingProof } }))
+  );
   assert.equal(session.status, 200);
   assert.equal(
     (await harness.storage.get('account')).authSecret,
@@ -565,7 +582,7 @@ test('a new account is refused when the registry is full', async () => {
   assert.equal(response.status, 429);
   assert.equal(response.body.error, 'full');
   assert.equal(harness.storage.raw.has('account'), false);
-  assert.deepEqual(harness.reserved, [ACCOUNT.accountId]);
+  assert.deepEqual(harness.reserved, [ACCOUNT.serverId]);
 });
 
 test('a registry that cannot read its cap is not reported as a full server', async () => {
@@ -607,7 +624,7 @@ test('the registry is asked once for a retried first sync', async () => {
   await provision(harness);
   await provision(harness);
 
-  assert.deepEqual(harness.reserved, [ACCOUNT.accountId]);
+  assert.deepEqual(harness.reserved, [ACCOUNT.serverId]);
 });
 
 test('a server that wants a code never asks a device whose account already exists', async () => {
@@ -640,17 +657,17 @@ test('a server that wants a code never asks a device whose account already exist
   assert.equal(noCode.body.error, 'invite_required');
   assert.deepEqual(reserved, [], 'a refused creation spends no slot');
 
-  const withCode = await provision(harness, ACCOUNT.authSecret, code);
+  const withCode = await provision(harness, code);
   assert.equal(withCode.status, 201);
   assert.equal((await harness.storage.get('account')).via, 'invite');
-  assert.deepEqual(reserved, [ACCOUNT.accountId]);
+  assert.deepEqual(reserved, [ACCOUNT.serverId]);
 
   /* The same phrase on a second device: the account exists, so creation answers 200 before the
      registry is asked. No code is needed, and no second slot is spent. */
   const secondDevice = await provision(harness);
   assert.equal(secondDevice.status, 200);
   assert.equal(secondDevice.body.created, false);
-  assert.deepEqual(reserved, [ACCOUNT.accountId], 'the registry was not asked a second time');
+  assert.deepEqual(reserved, [ACCOUNT.serverId], 'the registry was not asked a second time');
 });
 
 test('a provisioning call cannot write into a differently named object', async () => {
@@ -687,7 +704,7 @@ test('a challenge from anywhere else does not displace the nonce a sign-in is ho
   assert.equal(second.body.nonce, owner.body.nonce, 'the live nonce is the same value');
   assert.equal(harness.storage.raw.get('nonce'), stored, 'and asking again writes nothing');
 
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, owner.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, owner.body.nonce);
   const login = await read(await harness.vault.fetch(request('/login', { body: { proof } })));
   assert.equal(login.status, 200, 'the sign-in that was in progress completes');
   assert.deepEqual(
@@ -708,7 +725,7 @@ test('a nonce that has expired is replaced, never handed out again', async () =>
   assert.equal(second.status, 200);
   assert.notEqual(second.body.nonce, first.body.nonce);
 
-  const stale = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, first.body.nonce);
+  const stale = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, first.body.nonce);
   const login = await read(await harness.vault.fetch(request('/login', { body: { proof: stale } })));
   assert.equal(login.status, 401, 'the expired nonce no longer signs anything in');
 });
@@ -718,7 +735,7 @@ test('the right proof logs in, and the same proof cannot be replayed', async () 
   await provision(harness);
 
   const challenge = await read(await harness.vault.fetch(request('/challenge')));
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
 
   const first = await read(await harness.vault.fetch(request('/login', { body: { proof } })));
   assert.equal(first.status, 200);
@@ -748,7 +765,7 @@ test('an empty post to the login route does not end a sign-in that is in progres
   assert.deepEqual(harness.storage.raw.get('nonce'), stored, 'the challenge is still there');
 
   /* And the proof the person had already signed still signs in. */
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
   const login = await read(await harness.vault.fetch(request('/login', { body: { proof } })));
   assert.equal(login.status, 200);
 });
@@ -766,7 +783,7 @@ test('a login body that is refused as too large leaves the challenge standing', 
   assert.equal(huge.status, 413);
   assert.deepEqual(harness.storage.raw.get('nonce'), stored);
 
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
   assert.equal((await read(await harness.vault.fetch(request('/login', { body: { proof } })))).status, 200);
 });
 
@@ -775,7 +792,7 @@ test('a presented proof still spends the challenge, so a guess is not retried ag
   await provision(harness);
 
   const challenge = await read(await harness.vault.fetch(request('/challenge')));
-  const wrong = await proveAuth('A'.repeat(43), ACCOUNT.accountId, challenge.body.nonce);
+  const wrong = 'A'.repeat(86);
 
   const refused = await read(await harness.vault.fetch(request('/login', { body: { proof: wrong } })));
   assert.equal(refused.status, 401);
@@ -792,7 +809,7 @@ test('a wrong proof is refused, and five in a row from the object lock the accou
   await provision(harness);
 
   /* The right length and the wrong value, so each of these is an attempt. */
-  const wrong = 'x'.repeat(43);
+  const wrong = 'A'.repeat(86);
   for (let attempt = 1; attempt <= 5; attempt += 1) {
     const challenge = await read(await harness.vault.fetch(request('/challenge')));
     assert.equal(challenge.status, 200, `challenge ${attempt}`);
@@ -837,7 +854,7 @@ async function failedLoginFrom(harness, source) {
   return read(
     await harness.vault.fetch(
       request('/login', {
-        body: { proof: 'x'.repeat(43) },
+        body: { proof: 'A'.repeat(86) },
         headers: { 'x-vault-source': source }
       })
     )
@@ -849,7 +866,7 @@ async function loginFrom(harness, source) {
     await harness.vault.fetch(request('/challenge', { headers: { 'x-vault-source': source } }))
   );
   assert.equal(challenge.status, 200, 'a challenge arrives');
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
   return read(
     await harness.vault.fetch(
       request('/login', { body: { proof }, headers: { 'x-vault-source': source } })
@@ -930,7 +947,7 @@ test('a wrong proof against the creation route is counted exactly as a failed si
     const blind = await read(
       await harness.vault.fetch(
         request('/account', {
-          body: { accountId: ACCOUNT.accountId, authSecret: ACCOUNT.authSecret },
+          body: { accountId: ACCOUNT.serverId, proofKey: ACCOUNT.proofKeyText },
           headers: { 'x-vault-source': SOURCE_A }
         })
       )
@@ -941,9 +958,9 @@ test('a wrong proof against the creation route is counted exactly as a failed si
       await harness.vault.fetch(
         request('/account', {
           body: {
-            accountId: ACCOUNT.accountId,
-            authSecret: ACCOUNT.authSecret,
-            proof: 'x'.repeat(43)
+            accountId: ACCOUNT.serverId,
+            proofKey: ACCOUNT.proofKeyText,
+            proof: 'A'.repeat(86)
           },
           headers: { 'x-vault-source': SOURCE_A }
         })
@@ -956,7 +973,7 @@ test('a wrong proof against the creation route is counted exactly as a failed si
   const locked = await read(
     await harness.vault.fetch(
       request('/account', {
-        body: { accountId: ACCOUNT.accountId, authSecret: ACCOUNT.authSecret },
+        body: { accountId: ACCOUNT.serverId, proofKey: ACCOUNT.proofKeyText },
         headers: { 'x-vault-source': SOURCE_A }
       })
     )
@@ -969,7 +986,7 @@ test('a wrong proof against the creation route is counted exactly as a failed si
   const other = await read(
     await harness.vault.fetch(
       request('/account', {
-        body: { accountId: ACCOUNT.accountId, authSecret: ACCOUNT.authSecret },
+        body: { accountId: ACCOUNT.serverId, proofKey: ACCOUNT.proofKeyText },
         headers: { 'x-vault-source': SOURCE_B }
       })
     )
@@ -993,8 +1010,8 @@ test('the source table keeps sixty-four entries and evicts the oldest rather tha
   const keys = [...harness.storage.raw.keys()].filter((key) => key.startsWith('source:'));
   assert.equal(keys.length, MAX_TRACKED_SOURCES, 'the table is capped');
 
-  const oldest = await harness.vault.failureKey(ACCOUNT.accountId, sourceOf(0));
-  const newest = await harness.vault.failureKey(ACCOUNT.accountId, sourceOf(total - 1));
+  const oldest = await harness.vault.failureKey(ACCOUNT.serverId, sourceOf(0));
+  const newest = await harness.vault.failureKey(ACCOUNT.serverId, sourceOf(total - 1));
   assert.equal(keys.includes(oldest), false, 'the oldest entry made room');
   assert.equal(keys.includes(newest), true, 'the newest is the one kept');
 });
@@ -1012,13 +1029,13 @@ test('a live lock is never the entry that makes room for a new source', async ()
   /* Enough invented sources to push the table past its cap, each recorded a moment after the
      last, so the locked entry is the oldest one in it. */
   for (let index = 0; index < MAX_TRACKED_SOURCES; index += 1) {
-    await harness.vault.recordBadProof(ACCOUNT.accountId, sourceOf(index), 1_000_001 + index);
+    await harness.vault.recordBadProof(ACCOUNT.serverId, sourceOf(index), 1_000_001 + index);
   }
 
   const keys = [...harness.storage.raw.keys()].filter((key) => key.startsWith('source:'));
   assert.equal(keys.length, MAX_TRACKED_SOURCES, 'the table is still capped');
 
-  const lockedKey = await harness.vault.failureKey(ACCOUNT.accountId, SOURCE_A);
+  const lockedKey = await harness.vault.failureKey(ACCOUNT.serverId, SOURCE_A);
   assert.equal(keys.includes(lockedKey), true, 'the locked source kept its entry');
 
   const stillLocked = await failedLoginFrom(harness, SOURCE_A);
@@ -1085,7 +1102,7 @@ test('a nonce expires after a minute', async () => {
   await provision(harness);
 
   const challenge = await read(await harness.vault.fetch(request('/challenge')));
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
 
   harness.advance(61_000);
   const response = await read(await harness.vault.fetch(request('/login', { body: { proof } })));
@@ -1343,7 +1360,7 @@ test('a route that reads JSON refuses a body of another type', async () => {
   const typed = new Request('https://vault/account', {
     method: 'POST',
     headers: { 'content-type': 'application/json; charset=utf-8' },
-    body: JSON.stringify({ accountId: ACCOUNT.accountId, authSecret: ACCOUNT.authSecret })
+    body: JSON.stringify({ accountId: ACCOUNT.serverId, proofKey: ACCOUNT.proofKeyText })
   });
   assert.equal((await harness.vault.fetch(typed)).status, 428, 'the creation opens on its challenge');
 
@@ -1368,7 +1385,7 @@ test('a new account takes the cloud limit the Registry hands back', async () => 
     })
   };
   const harness = object({ registry });
-  await provision(harness, ACCOUNT.authSecret, 'code');
+  await provision(harness, 'code');
 
   const stats = await read(await harness.vault.fetch(request('/admin-stats', { method: 'GET' })));
   assert.equal(stats.body.capChars, 250_000);
@@ -1464,7 +1481,7 @@ test('the alarm does not delete an account that has been used, however old', asy
 test('an account created and never used is kept', async () => {
   const harness = object();
   await provision(harness);
-  assert.deepEqual(harness.reserved, [ACCOUNT.accountId]);
+  assert.deepEqual(harness.reserved, [ACCOUNT.serverId]);
 
   /* Nothing deletes an account on a timer any more: a year later the record and the slot are still there. */
   harness.advance(365 * DAY);
@@ -1791,7 +1808,7 @@ test('an oversized body is refused before it is parsed', async () => {
 
 async function loginAs(harness, client, headers = {}) {
   const challenge = await read(await harness.vault.fetch(request('/challenge', { headers })));
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
   return read(await harness.vault.fetch(request('/login', { body: { proof, client }, headers })));
 }
 
@@ -2028,7 +2045,7 @@ test('admin stats carry dates, sizes and counts, and no secret or blob', async (
   /* The answer is account metadata only: the blob, the auth secret, the account id and the
      session token are each a way in, and none of them is here. */
   const text = JSON.stringify(body);
-  for (const hidden of [CT, IV, ACCOUNT.authSecret, ACCOUNT.accountId, session.body.token]) {
+  for (const hidden of [CT, IV, ACCOUNT.authSecret, ACCOUNT.proofKeyText, ACCOUNT.serverId, ACCOUNT.serverId, session.body.token]) {
     assert.ok(!text.includes(hidden), 'the answer does not carry a secret or the blob');
   }
 });
@@ -2098,7 +2115,7 @@ test('the operator can disable a vault, every account route refuses, and enable 
     ['sessions', await harness.vault.fetch(request('/sessions', { method: 'GET', headers: { authorization: `Bearer ${token}` } }))],
     ['read', await harness.vault.fetch(request('/vault', { method: 'GET', headers: { authorization: `Bearer ${token}` } }))],
     ['write', await harness.vault.fetch(request('/vault', { method: 'PUT', headers: { authorization: `Bearer ${token}` }, body: { baseVersion: 0, iv: IV, ct: CT } }))],
-    ['create', await harness.vault.fetch(request('/account', { body: { accountId: ACCOUNT.accountId, authSecret: ACCOUNT.authSecret } }))]
+    ['create', await harness.vault.fetch(request('/account', { body: { accountId: ACCOUNT.serverId, proofKey: ACCOUNT.proofKeyText } }))]
   ]) {
     assert.equal(response.status, 403, label);
     assert.equal((await response.json()).error, 'account_disabled', label);
@@ -2151,7 +2168,7 @@ test('the operator can delete a vault and free its slot, and a second call is a 
   assert.equal(removed.status, 200);
   assert.equal(removed.body.ok, true);
   assert.deepEqual([...harness.storage.raw.keys()], ['removed'], 'every account key is gone; the removal note stays');
-  assert.deepEqual(harness.released, [ACCOUNT.accountId], 'the Registry slot is released');
+  assert.deepEqual(harness.released, [ACCOUNT.serverId], 'the Registry slot is released');
 
   const again = await read(await harness.vault.fetch(adminRequest('/admin-delete', {})));
   assert.equal(again.status, 200);
@@ -2167,7 +2184,7 @@ test('the operator can delete a vault and free its slot, and a second call is a 
 
   const missing = await read(await harness.vault.fetch(request('/admin-stats', { method: 'GET' })));
   assert.equal(missing.status, 404);
-  assert.deepEqual(harness.released, [ACCOUNT.accountId, ACCOUNT.accountId], 'release is idempotent');
+  assert.deepEqual(harness.released, [ACCOUNT.serverId, ACCOUNT.serverId], 'release is idempotent');
 });
 
 /* ------------------------------------------------------- deleting an account */
@@ -2176,7 +2193,7 @@ test('the operator can delete a vault and free its slot, and a second call is a 
 async function proofFor(harness) {
   const challenge = await read(await harness.vault.fetch(request('/challenge')));
   assert.equal(challenge.status, 200);
-  return proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  return proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
 }
 
 function withToken(token) {
@@ -2199,7 +2216,7 @@ test('a delete that presents no proof leaves the challenge it will need', async 
   assert.equal(empty.body.error, 'bad_proof');
   assert.deepEqual(harness.storage.raw.get('nonce'), stored, 'the challenge is still there');
 
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
   const deleted = await read(
     await harness.vault.fetch(request('/delete', { body: { proof }, headers: withToken(token) }))
   );
@@ -2230,9 +2247,9 @@ test('an account is deleted behind a live session and a fresh proof, leaving onl
   await loginAs(harness, 'mobile');
   /* One failed proof leaves the account's attempts key and a source key behind; the deletion
      has to take both. */
-  const challenge = await read(await harness.vault.fetch(request('/challenge')));
+  await harness.vault.fetch(request('/challenge'));
   await harness.vault.fetch(
-    request('/login', { body: { proof: await proveAuth('A'.repeat(43), ACCOUNT.accountId, challenge.body.nonce) } })
+    request('/login', { body: { proof: 'A'.repeat(86) } })
   );
   await blind(harness);
 
@@ -2259,7 +2276,7 @@ test('an account is deleted behind a live session and a fresh proof, leaving onl
 
   assert.deepEqual([...harness.storage.raw.keys()], ['deleted'], 'only the tombstone remains');
   assert.deepEqual(harness.storage.raw.get('deleted'), { at: deleted.body.deletedAt });
-  assert.deepEqual(harness.released, [ACCOUNT.accountId], 'the Registry slot is released');
+  assert.deepEqual(harness.released, [ACCOUNT.serverId], 'the Registry slot is released');
 
   /* The token died with the session, so the next request is refused rather than answered. */
   const after = await read(
@@ -2287,7 +2304,7 @@ test('an account is deleted behind a live session and a fresh proof, leaving onl
     assert.equal(again.body.error, 'account_deleted');
   }
   assert.deepEqual([...harness.storage.raw.keys()], ['deleted'], 'a second delete writes nothing');
-  assert.deepEqual(harness.released, [ACCOUNT.accountId], 'the slot is released once');
+  assert.deepEqual(harness.released, [ACCOUNT.serverId], 'the slot is released once');
 });
 
 test('deleting an account gives its slot back to the cap, and the id still answers as deleted', async () => {
@@ -2311,7 +2328,7 @@ test('deleting an account gives its slot back to the cap, and the id still answe
     );
     return (await made.json()).codes[0];
   };
-  await provision(harness, ACCOUNT.authSecret, await mint());
+  await provision(harness, await mint());
   const session = await loginAs(harness, 'desktop');
 
   /* A different, well-formed account id: there is nowhere for it to go while the one slot is
@@ -2345,7 +2362,7 @@ test('deleting an account gives its slot back to the cap, and the id still answe
   /* The deleted id stays remembered, so the edge forwards it to a tombstone instead of a 404 —
      the answer a client reads as "never created" and acts on by creating the account again. */
   const remembered = await read(
-    await registry.fetch(new Request(`https://registry/exists?account=${ACCOUNT.accountId}`))
+    await registry.fetch(new Request(`https://registry/exists?account=${ACCOUNT.serverId}`))
   );
   assert.equal(remembered.body.exists, true, 'the released id is not forgotten');
   assert.equal((await harness.vault.fetch(request('/challenge'))).status, 410, 'a deleted id cannot sign in');
@@ -2428,7 +2445,7 @@ test('deletion needs a live session, a live nonce and the right phrase, and writ
   const proof = await proofFor(harness);
   const anonymous = await read(await harness.vault.fetch(request('/delete', { body: { proof } })));
   assert.equal(anonymous.status, 401);
-  assert.equal((await harness.storage.get('account')).accountId, ACCOUNT.accountId, 'nothing is deleted');
+  assert.equal((await harness.storage.get('account')).accountId, ACCOUNT.serverId, 'nothing is deleted');
 
   /* A session with no live challenge has nothing to check a proof against. */
   await harness.storage.delete('nonce');
@@ -2439,11 +2456,11 @@ test('deletion needs a live session, a live nonce and the right phrase, and writ
   assert.equal(noNonce.body.error, 'challenge_expired');
 
   /* A wrong phrase spends the nonce and counts like a failed sign-in. */
-  const challenge = await read(await harness.vault.fetch(request('/challenge')));
+  await harness.vault.fetch(request('/challenge'));
   const wrong = await read(
     await harness.vault.fetch(
       request('/delete', {
-        body: { proof: await proveAuth('A'.repeat(43), ACCOUNT.accountId, challenge.body.nonce) },
+        body: { proof: 'A'.repeat(86) },
         headers: withToken(token)
       })
     )
@@ -2451,9 +2468,9 @@ test('deletion needs a live session, a live nonce and the right phrase, and writ
   assert.equal(wrong.status, 401);
   assert.equal(wrong.body.error, 'bad_proof');
   assert.equal(await harness.storage.get('nonce'), undefined, 'the nonce is spent');
-  assert.equal((await harness.storage.get('account')).accountId, ACCOUNT.accountId, 'the account survives');
+  assert.equal((await harness.storage.get('account')).accountId, ACCOUNT.serverId, 'the account survives');
 
-  const live = await harness.storage.get(await harness.vault.failureKey(ACCOUNT.accountId, null));
+  const live = await harness.storage.get(await harness.vault.failureKey(ACCOUNT.serverId, null));
   assert.equal(live?.failures, 1, 'a failed deletion is counted against the source');
 
   /* The right phrase still works on the next challenge, so five failures were not needed. */
@@ -2479,7 +2496,7 @@ test('a deleted account is not recreated by another sync, but a fresh code bring
     })
   };
   const harness = object({ registry });
-  await provision(harness, ACCOUNT.authSecret, 'first-code');
+  await provision(harness, 'first-code');
   const session = await loginAs(harness, 'desktop');
   const token = session.body.token;
 
@@ -2501,9 +2518,9 @@ test('a deleted account is not recreated by another sync, but a fresh code bring
     await harness.vault.fetch(
       request('/account', {
         body: {
-          accountId: ACCOUNT.accountId,
-          authSecret: ACCOUNT.authSecret,
-          proof: await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, blindAgain.body.nonce)
+          accountId: ACCOUNT.serverId,
+          proofKey: ACCOUNT.proofKeyText,
+          proof: await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, blindAgain.body.nonce)
         }
       })
     )
@@ -2514,10 +2531,10 @@ test('a deleted account is not recreated by another sync, but a fresh code bring
   assert.ok(harness.storage.raw.has('deleted'), 'the tombstone is still there');
 
   /* A fresh code is the documented way back, and it clears the tombstone. */
-  const nowPossible = await provision(harness, ACCOUNT.authSecret, 'fresh-code');
+  const nowPossible = await provision(harness, 'fresh-code');
   assert.equal(nowPossible.status, 201, 'the id can be created again with a code');
   assert.equal(await harness.storage.get('deleted'), undefined);
-  assert.equal((await harness.storage.get('account')).accountId, ACCOUNT.accountId);
+  assert.equal((await harness.storage.get('account')).accountId, ACCOUNT.serverId);
 });
 
 /* ------------------------------- a deployment with no Registry binding */
@@ -2526,7 +2543,7 @@ test('a deleted account is not recreated by another sync, but a fresh code bring
 function unbound() {
   const store = storage();
   const vault = new Vault(
-    { storage: store, id: { name: ACCOUNT.accountId } },
+    { storage: store, id: { name: ACCOUNT.serverId } },
     { ADMIN_SECRET: 'test-admin-secret-0123456789-abcdefgh' },
     { now: () => 1_000_000 }
   );
@@ -2541,11 +2558,11 @@ test('a deployment with no Registry binding refuses to create an account', async
   assert.equal(challenge.status, 428);
   assert.equal(challenge.body.error, 'proof_required');
 
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
   const refused = await read(
     await harness.vault.fetch(
       request('/account', {
-        body: { accountId: ACCOUNT.accountId, authSecret: ACCOUNT.authSecret, proof }
+        body: { accountId: ACCOUNT.serverId, proofKey: ACCOUNT.proofKeyText, proof }
       })
     )
   );
@@ -2563,8 +2580,8 @@ test('a deployment with no Registry binding refuses to create an account', async
 test('a deployment with no Registry binding still signs in an account that already exists', async () => {
   const harness = unbound();
   await harness.storage.put('account', {
-    accountId: ACCOUNT.accountId,
-    authSecret: ACCOUNT.authSecret,
+    accountId: ACCOUNT.serverId,
+    proofKey: ACCOUNT.proofKeyText,
     plan: 'free',
     units: 0,
     via: 'direct',
@@ -2597,14 +2614,14 @@ test('a creation whose account write fails gives the slot back on the next wake-
 
   await assert.rejects(provision(harness), 'the creation cannot answer without an account');
 
-  assert.equal(harness.storage.raw.has(`slot:${ACCOUNT.accountId}`), true, 'the slot is recorded');
+  assert.equal(harness.storage.raw.has(`slot:${ACCOUNT.serverId}`), true, 'the slot is recorded');
   assert.equal(harness.storage.alarms.length, 1, 'and something will wake the object for it');
   assert.equal(harness.storage.raw.has('account'), false);
 
   await harness.vault.alarm();
 
-  assert.deepEqual(harness.released, [ACCOUNT.accountId], 'the reserved slot goes back');
-  assert.equal(harness.storage.raw.has(`slot:${ACCOUNT.accountId}`), false, 'the debt is settled');
+  assert.deepEqual(harness.released, [ACCOUNT.serverId], 'the reserved slot goes back');
+  assert.equal(harness.storage.raw.has(`slot:${ACCOUNT.serverId}`), false, 'the debt is settled');
   assert.equal(harness.storage.alarms.length, 0, 'and nothing is left to wake');
 });
 
@@ -2625,15 +2642,15 @@ test('a deletion whose release fails is retried on the next alarm instead of dro
 
   assert.equal(deleted.status, 200, 'the deletion still answers ok');
   assert.equal(deleted.body.ok, true);
-  assert.equal(harness.storage.raw.has(`slot:${ACCOUNT.accountId}`), true, 'the slot is still owed');
+  assert.equal(harness.storage.raw.has(`slot:${ACCOUNT.serverId}`), true, 'the slot is still owed');
   assert.equal(harness.storage.alarms.length, 1, 'and an alarm is armed to ask again');
   assert.deepEqual(harness.released, [], 'nothing was released');
 
   down = false;
   await harness.vault.alarm();
 
-  assert.deepEqual(harness.released, [ACCOUNT.accountId], 'the retry gives the slot back');
-  assert.equal(harness.storage.raw.has(`slot:${ACCOUNT.accountId}`), false);
+  assert.deepEqual(harness.released, [ACCOUNT.serverId], 'the retry gives the slot back');
+  assert.equal(harness.storage.raw.has(`slot:${ACCOUNT.serverId}`), false);
   assert.equal(harness.storage.raw.has('deleted'), true, 'the tombstone is untouched');
   assert.equal(harness.storage.alarms.length, 0, 'a settled debt stops re-arming');
 });
@@ -2665,7 +2682,7 @@ test('a normal creation and a normal deletion leave no marker and no alarm behin
   assert.deepEqual(harness.storage.alarms, [], 'a confirmed release arms nothing further');
 
   await harness.vault.alarm();
-  assert.deepEqual(harness.released, [ACCOUNT.accountId], 'the wake-up does not release twice');
+  assert.deepEqual(harness.released, [ACCOUNT.serverId], 'the wake-up does not release twice');
   assert.deepEqual([...harness.storage.raw.keys()], ['deleted'], 'nor touch the tombstone');
 });
 
@@ -2787,7 +2804,7 @@ test('an operator removal settles a slot an earlier creation left recorded', asy
   assert.equal(removed.status, 200);
   assert.deepEqual(
     [...harness.released].sort(),
-    [ACCOUNT.accountId, 'an-earlier-account'].sort(),
+    [ACCOUNT.serverId, 'an-earlier-account'].sort(),
     'the account and the reservation it outlived both go back'
   );
   assert.deepEqual([...harness.storage.raw.keys()], ['removed'], 'the removal note is all that is left');
@@ -2813,9 +2830,9 @@ test('a creation with a code clears the tombstone', async () => {
     await harness.vault.fetch(
       request('/account', {
         body: {
-          accountId: ACCOUNT.accountId,
-          authSecret: ACCOUNT.authSecret,
-          proof: await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce),
+          accountId: ACCOUNT.serverId,
+          proofKey: ACCOUNT.proofKeyText,
+          proof: await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce),
           invite: 'a-new-code'
         }
       })
@@ -2824,7 +2841,7 @@ test('a creation with a code clears the tombstone', async () => {
   assert.equal(again.status, 201);
   assert.equal(again.body.created, true);
   assert.equal(await harness.storage.get('deleted'), undefined, 'the tombstone is gone');
-  assert.equal((await harness.storage.get('account')).accountId, ACCOUNT.accountId);
+  assert.equal((await harness.storage.get('account')).accountId, ACCOUNT.serverId);
 });
 
 /* --------------------------------------------------------- ending one sign-in */
