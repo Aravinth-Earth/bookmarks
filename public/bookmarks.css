@@ -453,6 +453,7 @@ body:has(#lock-view:not([hidden])) {
 
 input[type='text'],
 input[type='search'],
+input[type='number'],
 textarea,
 select {
     width: 100%;
@@ -462,6 +463,19 @@ select {
     border: 1px solid var(--border, #21262d);
     border-radius: var(--radius-md, 6px);
     font: inherit;
+}
+
+/* A count is typed, not stepped: keep number fields looking exactly like the other fields in the
+   row, without the browser's native spinner box stealing width or painting its own grey well. */
+input[type='number'] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+}
+
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+    margin: 0;
+    -webkit-appearance: none;
 }
 
 input::placeholder {
@@ -631,11 +645,13 @@ a:focus-visible {
     cursor: pointer;
 }
 
-.sort {
+.sort,
+.category {
     flex: 0 0 auto;
 }
 
-.sort select {
+.sort select,
+.category select {
     width: auto;
     min-width: 8.5rem;
 }
@@ -732,15 +748,22 @@ a:focus-visible {
 
 .add {
     display: grid;
-    /* Address and Name stay the wide columns; Starts at and the actions take one control's worth each, so all
-       four controls share a row instead of pushing the buttons onto a second line. */
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) minmax(6rem, 8rem) auto;
+    /* Address, Name, Category and Initial uses share one row with both actions aligned to the
+       same control height, so nothing wraps onto a second line at desktop width. */
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) minmax(0, 1.1fr) minmax(6rem, 7.5rem) auto;
     gap: var(--space-2, 0.5rem);
     align-items: end;
     padding: var(--space-4, 1rem) 0;
 }
 
-/* The grid gives a starting count one control's width; min-width lets it shrink rather than overflow. */
+/* Every control in Add uses the same 2.5rem height, so labels, inputs and buttons line up. */
+.add input,
+.add select {
+    height: 2.5rem;
+    padding-top: 0;
+    padding-bottom: 0;
+}
+
 .field-start {
     min-width: 0;
 }
@@ -753,13 +776,16 @@ a:focus-visible {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    /* On a narrow tablet the two buttons wrap inside their column rather than narrowing the address fields. */
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: var(--space-2, 0.5rem);
 }
 
+.add-actions .button,
 .add-button {
-    min-height: 2.4rem;
+    height: 2.5rem;
+    min-height: 2.5rem;
+    padding-top: 0;
+    padding-bottom: 0;
 }
 
 .add-toggle {
@@ -906,6 +932,95 @@ a:focus-visible {
     padding-left: 0.5rem;
 }
 
+/* A grouped section heading spans the list's own width and is not a table row. */
+.category-heading {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2, 0.5rem);
+    margin: 0;
+    padding: 0.55rem var(--space-1, 0.25rem) 0.15rem;
+    border-bottom: 1px solid color-mix(in srgb, var(--border, #21262d) 55%, transparent);
+}
+
+.category-title {
+    margin: 0;
+    color: var(--text-secondary, #8b949e);
+    font-size: var(--font-size-xs, 0.72rem);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.category-count {
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+    font-variant-numeric: tabular-nums;
+}
+
+/* A section's own Add action, the same quiet size as its heading. */
+.category-add {
+    margin-left: auto;
+    min-height: 1.75rem;
+    padding: 0 0.55rem;
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-md, 6px);
+    background: transparent;
+    color: var(--text-secondary, #8b949e);
+    font: inherit;
+    font-size: var(--font-size-xs, 0.72rem);
+    cursor: pointer;
+}
+
+.category-add:hover {
+    color: var(--text-primary, #e6edf3);
+    background: var(--bg-hover, #1c2128);
+}
+
+/* One category field, used in the Add form and the edit sheet: existing categories filter as
+   the person types, and a clear Create choice appears only when the text matches none. */
+.category-combo {
+    position: relative;
+    min-width: 0;
+}
+
+.category-combo-list {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(100% + 2px);
+    z-index: 30;
+    max-height: 11rem;
+    overflow: auto;
+    padding: 0.2rem;
+    background: var(--bg-elevated, #161b22);
+    border: 1px solid var(--border-strong, #30363d);
+    border-radius: var(--radius-md, 6px);
+    box-shadow: 0 8px 20px rgb(0 0 0 / 35%);
+}
+
+.category-option {
+    display: block;
+    width: 100%;
+    padding: 0.35rem 0.45rem;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-primary, #c9d1d9);
+    font: inherit;
+    font-size: 0.8rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.category-option:hover,
+.category-option[aria-selected='true'] {
+    background: var(--bg-hover, #1c2128);
+}
+
+.category-option.combo-new {
+    color: var(--accent, #58a6ff);
+}
+
 .row-head .clicks,
 .clicks {
     text-align: right;
@@ -1006,9 +1121,72 @@ a:focus-visible {
     background: var(--bg-hover, #1c2128);
 }
 
-/* Manual order: the whole row is the drag target, so the link carries the grab cursor and the
-   moving row fades; the action buttons keep their own cursor and their own press. */
+/* Manual order: list rows lift from a small grip that fades in over their own inset on
+   hover/focus — no reserved column, no text shift. Pills keep their existing shape and are
+   their own handle. The dragged row stays as a quiet placeholder while a floating copy follows
+   the pointer, and rows that shift make room with a short transform. */
+.row-grip {
+    display: none;
+}
+
 .list[data-manual='true'] .row {
+    position: relative;
+}
+
+.list[data-manual='true'] .row-grip {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 0.85rem;
+    height: calc(100% - 0.4rem);
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted, #8b949e);
+    opacity: 0;
+    cursor: grab;
+    transform: translateY(-50%);
+    transition:
+        opacity 120ms ease,
+        color 120ms ease,
+        background-color 120ms ease;
+}
+
+.list[data-manual='true'] .row-grip::after {
+    content: '';
+    position: absolute;
+    inset: 0 -4px;
+}
+
+.list[data-manual='true'] .row-grip svg {
+    width: 0.625rem;
+    height: 1rem;
+    fill: currentColor;
+}
+
+.list[data-manual='true'] .row:hover .row-grip,
+.list[data-manual='true'] .row:focus-within .row-grip {
+    opacity: 0.78;
+}
+
+.list[data-manual='true'] .row-grip:hover {
+    opacity: 1;
+    color: var(--accent, #58a6ff);
+    background: color-mix(in srgb, var(--accent, #58a6ff) 12%, transparent);
+}
+
+/* The pill's existing shape, name and count stay untouched — the pill itself is the drag handle. */
+.list[data-manual='true'][data-view='pills'] .row-grip {
+    display: none;
+}
+
+.list[data-view='pills'][data-manual='true'] .row,
+.list[data-view='pills'][data-manual='true'] .row .row-link {
     cursor: grab;
 }
 
@@ -1019,14 +1197,68 @@ a:focus-visible {
 .list.is-reordering,
 .list.is-reordering .row {
     user-select: none;
+    cursor: grabbing;
 }
 
-.list.is-reordering .row {
+.list.is-reordering .row-grip,
+.list.is-reordering[data-view='pills'] .row,
+.list.is-reordering[data-view='pills'] .row .row-link {
     cursor: grabbing;
 }
 
 .list .row.is-dragging {
-    opacity: 0.55;
+    background: var(--bg-inset, #0d1117);
+    box-shadow: inset 0 0 0 1px var(--border, #21262d);
+}
+
+.list:not([data-view='pills']) .row.is-dragging > *:not(.row-grip) {
+    opacity: 0.28;
+}
+
+.list .row.is-dragging .row-grip {
+    opacity: 0;
+}
+
+.list[data-view='pills'] .row.is-dragging {
+    opacity: 0.35;
+}
+
+.list .row.drag-ghost {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 1000;
+    margin: 0;
+    pointer-events: none;
+    cursor: grabbing;
+    transform-origin: top left;
+    background: var(--bg-elevated, #161b22);
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 8px);
+    box-shadow: 0 12px 28px rgb(0 0 0 / 35%);
+    opacity: 0.97;
+}
+
+.list .row.drag-ghost .row-grip {
+    display: none;
+}
+
+.list .row.drag-ghost .row-link,
+.list .row.drag-ghost .row-actions {
+    pointer-events: none;
+}
+
+@media (hover: none) {
+    .list[data-manual='true'] .row-grip {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .list .row,
+    .list[data-manual='true'] .row-grip {
+        transition: none !important;
+    }
 }
 
 .row.flash {
@@ -1091,6 +1323,26 @@ a:focus-visible {
     font-size: 1em;
 }
 
+/* The bookmark's category rides beside the name; grouped rows carry a section heading instead. */
+.row-category {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 8rem;
+    padding: 0.05rem 0.4rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    border: 1px solid color-mix(in srgb, var(--border-strong, #30363d) 70%, transparent);
+    border-radius: var(--radius-full, 999px);
+    color: var(--text-muted, #8b949e);
+    font-size: calc(var(--bookmark-font-size, 1rem) * 0.68);
+    line-height: 1.4;
+}
+
+.list[data-grouped='true'] .row-category {
+    display: none;
+}
+
 .row-host {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1102,7 +1354,8 @@ a:focus-visible {
 /* The name sits beside the tile inside the link, so hiding it leaves the tile on its own. The
    link keeps its accessible name from aria-label. Only the pills view drops the label: the list
    is a table, and its Name column stays filled whatever the bookmark's own setting says. */
-.list[data-view='pills'] .row.icon-only .row-name {
+.list[data-view='pills'] .row.icon-only .row-name,
+.list[data-view='pills'] .row.icon-only .row-category {
     display: none;
 }
 
@@ -1311,6 +1564,19 @@ body.adding #empty button {
 
 .list[data-view='pills'] .row-name {
     max-width: 15rem;
+}
+
+/* Pills keep only what they need: the site, the name and the count. A category lives in the list
+   view (room for it) or in the section heading when grouped. */
+.list[data-view='pills'] .row-category {
+    display: none;
+}
+
+/* A heading breaks the pill flow onto its own full-width line. */
+.list[data-view='pills'] .category-heading {
+    flex: 0 0 100%;
+    width: 100%;
+    padding: 0.35rem 0 0.1rem;
 }
 
 .list[data-view='pills'] .clicks {
@@ -2525,13 +2791,15 @@ body.modal-open {
         flex: 1 1 100%;
     }
 
-    /* One select and four icon buttons: a second select made a crowded, clipped row. */
-    .sort {
+    /* The selects share the row above the icon buttons; the buttons keep their thumb-sized squares. */
+    .sort,
+    .category {
         flex: 1 1 auto;
         min-width: 0;
     }
 
-    .sort select {
+    .sort select,
+    .category select {
         width: 100%;
         min-width: 0;
         height: 2.5rem;
@@ -2706,6 +2974,10 @@ body.modal-open {
 
     .row > .row-link {
         padding: 0.1rem 0;
+    }
+
+    .row-category {
+        max-width: 5.5rem;
     }
 
     /* The collected row indents a grouped child through its link; with the link no longer spanning columns, the

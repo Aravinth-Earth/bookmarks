@@ -157,6 +157,11 @@
                     </select>
                 </label>
 
+                <label class="category">
+                    <span class="visually-hidden">Filter by category</span>
+                    <select id="category"></select>
+                </label>
+
                 <button id="add-toggle" class="button add-toggle" type="button" aria-expanded="false" aria-controls="add-form" aria-label="Add a bookmark">
                     <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
                     <span class="button-label">Add</span>
@@ -221,8 +226,25 @@
                         autocomplete="off"
                         maxlength="120">
                 </label>
+                <div class="field field-grow">
+                    <label class="field-label" for="add-category">Category <em>optional</em></label>
+                    <div class="category-combo">
+                        <input
+                            id="add-category"
+                            type="text"
+                            placeholder="No category"
+                            autocomplete="off"
+                            spellcheck="false"
+                            maxlength="32"
+                            role="combobox"
+                            aria-autocomplete="list"
+                            aria-expanded="false"
+                            aria-controls="add-category-options">
+                        <div id="add-category-options" class="category-combo-list" role="listbox" aria-label="Categories" hidden></div>
+                    </div>
+                </div>
                 <label class="field field-start">
-                    <span class="field-label">Starts at <em>optional</em></span>
+                    <span class="field-label">Initial uses <em>optional</em></span>
                     <input
                         id="add-start"
                         type="number"
@@ -230,7 +252,8 @@
                         step="1"
                         inputmode="numeric"
                         placeholder="0"
-                        autocomplete="off">
+                        autocomplete="off"
+                        title="The number of uses to start from, for a list carried in from elsewhere">
                 </label>
                 <div class="add-actions">
                     <button class="button button-primary add-button" type="submit">Add</button>

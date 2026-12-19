@@ -623,3 +623,81 @@ test('a repeat that arrives after the ceiling is still a repeat', () => {
   assert.equal(statistics.repeats.length, 20);
   assert.equal(statistics.overCap, 100, 'and a hundred distinct addresses do not fit');
 });
+
+test('a category round-trips through a plain export and import', () => {
+  const document = importPlain(
+    [{ url: 'https://news.example/', name: 'News', category: 'news' }],
+    now
+  ).document;
+  assert.equal(document.bookmarks[0].category, 'news');
+
+  const envelope = exportPlain(document, now);
+  assert.equal(envelope.document.bookmarks[0].category, 'news', 'the plain export carries the record as it is');
+  assert.equal(sanitizeDocument(document).document.bookmarks[0].category, 'news');
+
+  const back = importPlain(JSON.parse(JSON.stringify(envelope)), now).document;
+  assert.equal(back.bookmarks[0].category, 'news', 'the re-imported record keeps its category');
+});
+
+test('a legacy entry keeps the category it carries and defaults to empty when it has none', () => {
+  const { document } = importPlain(
+    [
+      { url: 'https://filed.example/', name: 'Filed', category: 'reading' },
+      { url: 'https://unfiled.example/', name: 'Unfiled' }
+    ],
+    now
+  );
+
+  const filed = document.bookmarks.find((bookmark) => bookmark.hostname === 'filed.example');
+  assert.equal(filed.category, 'reading');
+  const unfiled = document.bookmarks.find((bookmark) => bookmark.hostname === 'unfiled.example');
+  assert.equal(unfiled.category, '');
+});
+
+test('a merge keeps categories on added and matched records', () => {
+  const existing = importPlain(
+    [
+      {
+        url: 'https://kept.example/',
+        name: 'Kept',
+        category: 'news',
+        updatedAt: '2025-12-01T00:00:00Z'
+      },
+      {
+        url: 'https://edited.example/',
+        name: 'Edited old',
+        category: 'old',
+        updatedAt: '2025-12-01T00:00:00Z'
+      }
+    ],
+    now
+  ).document;
+  const incoming = importPlain(
+    [
+      {
+        url: 'https://edited.example/',
+        name: 'Edited new',
+        category: 'tools',
+        updatedAt: '2025-12-02T00:00:00Z'
+      },
+      { url: 'https://added.example/', name: 'Added', category: 'reading' }
+    ],
+    now
+  ).document;
+
+  const { document, statistics } = mergeInto(existing, incoming, now);
+  assert.equal(statistics.added, 1);
+  assert.equal(statistics.updated, 1);
+
+  const categoryOf = (host) => document.bookmarks.find((bookmark) => bookmark.hostname === host).category;
+  assert.equal(categoryOf('kept.example'), 'news', 'an untouched local category stays');
+  assert.equal(categoryOf('edited.example'), 'tools', 'the newer edit brings its category');
+  assert.equal(categoryOf('added.example'), 'reading', 'an added record arrives with its category');
+});
+
+test('a browser bookmark file imports with no category', () => {
+  const html = '<DL><DT><A HREF="https://browser.example/">Browser</A></DL>';
+  const { document } = importBrowserBookmarks(html, now);
+
+  assert.equal(document.bookmarks[0].category, '', 'browser exports stay uncategorised');
+});

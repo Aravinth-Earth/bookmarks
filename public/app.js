@@ -12,6 +12,7 @@ import {
   activityEvent,
   addBookmark,
   appendActivity,
+  categoryKey,
   changedSlot,
   collectedIconFor,
   createDocument,
@@ -19,10 +20,13 @@ import {
   filterBookmarks,
   fitActivity,
   fitIconTries,
+  listCategories,
   MAX_BOOKMARKS,
+  MAX_CATEGORY_LENGTH,
   MAX_URL_LENGTH,
   mergeDocuments,
   normaliseActivity,
+  normaliseCategory,
   normalizeManualOrder,
   recordClick,
   recordOpenHere,
@@ -336,6 +340,7 @@ const restorePendingGo = $('restore-pending-go');
 
 const searchInput = $('search');
 const sortInput = $('sort');
+const categoryInput = $('category');
 const settingsButton = $('settings-button');
 const lockButton = $('lock-button');
 const syncIndicator = $('sync-indicator');
@@ -356,6 +361,7 @@ const addToggle = $('add-toggle');
 const addCancel = $('add-cancel');
 const addUrl = $('add-url');
 const addName = $('add-name');
+const addCategory = $('add-category');
 const addStart = $('add-start');
 const list = $('list');
 const empty = $('empty');
@@ -404,6 +410,10 @@ function writePref(key, value) {
 let currentView = readPref(VIEW_KEY, VIEWS, DEFAULT_VIEW);
 let currentSize = readPref(SIZE_KEY, SIZES, 'medium');
 
+/* How the list is narrowed by category is this page's own state, not vault data: a way of reading the
+   list, like the view. `all`, `group`, `category:<key>` (empty key means uncategorised). */
+let categoryView = 'all';
+
 /* The manual order and the fact that this device chose Manual are this device's own, like the view:
    no vault write, no merge and no other device reads them. */
 const MANUAL_ACTIVE_VALUES = new Set(['1']);
@@ -423,12 +433,178 @@ function writeManualOrder(ids) {
   writePref(MANUAL_ORDER_KEY, JSON.stringify(ids));
 }
 
+const MANUAL_HINT_TEXT =
+  'Drag a row to reorder, or press Alt+↑/↓ on a focused row. This order stays on this device.';
+const GROUPED_MANUAL_HINT_TEXT =
+  'Drag a row to reorder inside its category, or press Alt+↑/↓ on a focused row. This order stays on this device.';
+
 /** Show the hint that matches the view and the sort: drag advice in Manual, edit advice in pills. */
 function updateViewHint(count) {
   const manual = sortInput.value === 'manual';
+  const grouped = list.dataset.grouped === 'true';
   viewHint.hidden = count === 0 || (!manual && currentView !== 'pills');
   viewHintPills.hidden = manual;
   viewHintManual.hidden = !manual;
+  viewHintManual.textContent = manual && grouped ? GROUPED_MANUAL_HINT_TEXT : MANUAL_HINT_TEXT;
+}
+
+/** The category key a `category:<key>` view filters on, or null when the list is not narrowed to one. */
+function categoryFilterKey() {
+  return categoryView.startsWith('category:') ? categoryView.slice('category:'.length) : null;
+}
+
+/**
+ * One category field: type to filter the vault's categories, pick one, or choose Create “X” when
+ * nothing matches. The list is computed from the vault when opened, so a category created in one
+ * form is offered in the next without a registry to keep in step.
+ */
+function createCategoryCombo(input, menu) {
+  let options = [];
+  let active = -1;
+  const scope = input.parentElement;
+
+  function onOutsidePointerDown(event) {
+    if (!scope.contains(event.target)) close();
+  }
+
+  function categoryLabels() {
+    return listCategories(state.document?.bookmarks ?? []).map(({ label }) => label);
+  }
+
+  function paint() {
+    const query = input.value.trim();
+    const needle = query.toLowerCase();
+    const existing = categoryLabels();
+    options = existing
+      .filter((label) => !needle || label.toLowerCase().includes(needle))
+      .map((label) => ({ value: label, label, fresh: false }));
+    if (needle && !existing.some((label) => label.toLowerCase() === needle)) {
+      options.push({ value: query, label: `Create “${query}”`, fresh: true });
+    }
+    if (active >= options.length) active = options.length - 1;
+    menu.replaceChildren(
+      ...options.map((option, index) => {
+        const item = el('button', {
+          type: 'button',
+          class: `category-option${option.fresh ? ' combo-new' : ''}`,
+          id: `${menu.id}-option-${index}`,
+          role: 'option',
+          text: option.label
+        });
+        item.setAttribute('aria-selected', index === active ? 'true' : 'false');
+        item.addEventListener('pointerdown', (event) => event.preventDefault());
+        item.addEventListener('click', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          input.value = option.value;
+          close();
+          input.focus();
+        });
+        return item;
+      })
+    );
+    if (active >= 0 && options[active]) input.setAttribute('aria-activedescendant', `${menu.id}-option-${active}`);
+    else input.removeAttribute('aria-activedescendant');
+  }
+
+  function open(reset = true) {
+    if (reset) active = -1;
+    paint();
+    if (options.length === 0) {
+      close();
+      return;
+    }
+    menu.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    document.addEventListener('pointerdown', onOutsidePointerDown, true);
+  }
+
+  function close() {
+    menu.hidden = true;
+    active = -1;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    document.removeEventListener('pointerdown', onOutsidePointerDown, true);
+  }
+
+  input.addEventListener('focus', () => open());
+  input.addEventListener('click', () => open());
+  input.addEventListener('input', () => open());
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (menu.hidden) open();
+      if (options.length === 0) return;
+      event.preventDefault();
+      active = event.key === 'ArrowDown'
+        ? (active + 1) % options.length
+        : active <= 0 ? options.length - 1 : active - 1;
+      paint();
+      return;
+    }
+    if (event.key === 'Enter' && !menu.hidden && active >= 0) {
+      event.preventDefault();
+      input.value = options[active].value;
+      close();
+      return;
+    }
+    if (event.key === 'Escape' && !menu.hidden) {
+      event.stopPropagation();
+      close();
+    }
+    if (event.key === 'Tab') close();
+  });
+
+  return {
+    input,
+    menu,
+    close,
+    set(value) {
+      input.value = normaliseCategory(value);
+      close();
+    },
+    repaintIfOpen() {
+      if (!menu.hidden) paint();
+    }
+  };
+}
+
+const addCategoryCombo = createCategoryCombo(addCategory, $('add-category-options'));
+
+/** The category a new bookmark starts with: the active category filter, otherwise none. */
+function addCategoryPreset() {
+  const key = categoryFilterKey();
+  if (key === null || key === '') return '';
+  return listCategories(state.document?.bookmarks ?? []).find((group) => group.key === key)?.label ?? '';
+}
+
+/** The bookmarks a category view would draw, before sorting. */
+function visibleBookmarks() {
+  if (!state.document) return [];
+  const matched = filterBookmarks(state.document, searchInput.value);
+  const key = categoryFilterKey();
+  return key === null ? matched : matched.filter((bookmark) => categoryKey(bookmark.category) === key);
+}
+
+/**
+ * Keep the toolbar's category select in step with the vault: All and Group by category first, then
+ * every category the vault holds in its stable order, then Uncategorized when one exists. A choice
+ * whose category is gone falls back to All rather than filtering the list down to nothing.
+ */
+function buildCategoryOptions() {
+  if (!categoryInput) return;
+  const bookmarks = state.document?.bookmarks ?? [];
+  const options = [
+    { value: 'all', label: 'All' },
+    { value: 'group', label: 'Group by category' },
+    ...listCategories(bookmarks).map(({ key, label }) => ({ value: `category:${key}`, label }))
+  ];
+  if (bookmarks.some((bookmark) => categoryKey(bookmark.category) === '')) {
+    options.push({ value: 'category:', label: 'Uncategorized' });
+  }
+  if (!options.some((option) => option.value === categoryView)) categoryView = 'all';
+  categoryInput.replaceChildren(...options.map(({ value, label }) => el('option', { value, text: label })));
+  categoryInput.value = categoryView;
+  addCategoryCombo.repaintIfOpen();
 }
 
 function applyAppearance() {
@@ -440,7 +616,7 @@ function applyAppearance() {
   document.documentElement.dataset.size = currentSize;
   renderViewToggle();
   /* Pills are for opening pages; editing and deleting live in the list, so say where they are. */
-  updateViewHint(state.document?.bookmarks.length ?? 0);
+  updateViewHint(visibleBookmarks().length);
 
   /* The collected section is the same rows in the same two views, and the bar belongs to the list: toggling has to
      repaint it now rather than waiting for the next render. */
@@ -568,6 +744,24 @@ function icon(name) {
   const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
   path.setAttribute('d', ICON_PATHS[name]);
   svg.append(path);
+  return svg;
+}
+
+/** The six-dot handle shown over a row on hover/focus in Manual sort. */
+function gripIcon() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 10 16');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  for (const cy of [3, 8, 13]) {
+    for (const cx of [3, 7]) {
+      const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      dot.setAttribute('cx', String(cx));
+      dot.setAttribute('cy', String(cy));
+      dot.setAttribute('r', '1.2');
+      svg.append(dot);
+    }
+  }
   return svg;
 }
 
@@ -2260,6 +2454,17 @@ async function reconcile() {
  * The add form is an action, not furniture: it is closed until it is needed, and it closes
  * again once a bookmark is in. `focus` is off when the caller is about to move focus itself.
  */
+/** Empty the Add form so a cancelled or finished attempt never seeds the next one. */
+function clearAddForm() {
+  addUrl.value = '';
+  addName.value = '';
+  addStart.value = '';
+  addCategoryCombo.set('');
+  addUrl.removeAttribute('aria-invalid');
+  addUrl.classList.remove('invalid');
+  nameTouched = false;
+}
+
 function setAddForm(open, { focus = true } = {}) {
   addForm.hidden = !open;
   addToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -2267,9 +2472,20 @@ function setAddForm(open, { focus = true } = {}) {
   addToggle.querySelector('.button-label').textContent = open ? 'Close' : 'Add';
   addToggle.setAttribute('aria-label', open ? 'Close the add form' : 'Add a bookmark');
   document.body.classList.toggle('adding', open);
-  if (!open) nameTouched = false;
+  if (open) addCategoryCombo.set(addCategoryPreset());
+  else {
+    clearAddForm();
+    addCategoryCombo.close();
+  }
   if (!focus) return;
   (open ? addUrl : addToggle).focus();
+}
+
+/** A grouped section's own Add action: the same form, preselected to that section's category. */
+function openAddForCategory(label = '') {
+  setAddForm(true);
+  addCategoryCombo.set(normaliseCategory(label));
+  addUrl.focus();
 }
 
 function showLockError(message) {
@@ -3745,13 +3961,15 @@ function actionButton(action, label, iconName, { pressed = null } = {}) {
  * screen reader then hears the row, the link, and the cells beside it, with the drawn header as the column names.
  */
 function applyListRoles() {
-  const asTable = currentView === 'list';
-
   for (const [container, label] of [
     [list, 'Bookmarks'],
     [collectedList, 'Collected links']
   ]) {
     if (!container) continue;
+
+    /* A grouped list is sections, not a table: headings break the columns, so the table roles are
+       dropped for the main list in grouped mode (the collected list is never grouped this way). */
+    const asTable = currentView === 'list' && !(container === list && list.dataset.grouped === 'true');
 
     if (asTable) {
       container.setAttribute('role', 'table');
@@ -3807,6 +4025,10 @@ function rowFor(bookmark) {
   }
 
   const name = el('span', { class: 'row-name', text: labelOf(bookmark) });
+  /* One category label, shown beside the name in the list and inside the pill. Grouped rows carry
+     the heading instead, so CSS hides it there; icon-only pills hide it with the name. */
+  const category = normaliseCategory(bookmark.category);
+  const categoryBadge = category === '' ? null : el('span', { class: 'row-category', text: category });
 
   /* The renderer's last line of defence. A document is supposed to be clean by the time it gets
      here, but a row must not become a live `javascript:` link just because that promise failed:
@@ -3820,7 +4042,7 @@ function rowFor(bookmark) {
         ? { 'aria-disabled': 'true' }
         : { href, target: '_blank', rel: 'noopener noreferrer' })
     },
-    [tile, name]
+    [tile, name, categoryBadge]
   );
 
   /* An icon-only pill hides its label, and a hidden label leaves the link with no accessible
@@ -3833,6 +4055,7 @@ function rowFor(bookmark) {
 
   const row = el('li', { class: `row${bookmark.hideLabel ? ' icon-only' : ''}` });
   row.dataset.id = bookmark.id;
+  row.dataset.categoryKey = categoryKey(bookmark.category);
   row.style.setProperty('--tile-seed', background);
   row.style.setProperty('--tile-fg', foreground);
 
@@ -3857,7 +4080,12 @@ function rowFor(bookmark) {
     actionButton('remove', `Delete ${labelOf(bookmark)}`, 'remove')
   ]);
 
-  row.append(link, host, clicks, when, actions);
+  /* Manual sort's pointer handle. It is absolutely placed over the row's own inset, so it takes
+     no column and never shifts the cells; CSS shows it on hover/focus only. */
+  const grip = el('span', { class: 'row-grip', 'aria-hidden': 'true' });
+  grip.append(gripIcon());
+
+  row.append(grip, link, host, clicks, when, actions);
   return row;
 }
 
@@ -3978,6 +4206,41 @@ function activityList(
   ]);
 }
 
+/** The visible rows as category sections: each group from the whole vault's stable order, then
+ * Uncategorized last, each section drawn only when it has rows to show. */
+function groupedRows(sorted) {
+  const bookmarks = state.document?.bookmarks ?? [];
+  const byKey = new Map();
+  for (const bookmark of sorted) {
+    const key = categoryKey(bookmark.category);
+    let bucket = byKey.get(key);
+    if (!bucket) byKey.set(key, (bucket = []));
+    bucket.push(bookmark);
+  }
+
+  const sections = [];
+  const addSection = (key, label) => {
+    const bucket = byKey.get(key);
+    if (!bucket || bucket.length === 0) return;
+    const heading = el('li', { class: 'category-heading' }, [
+      el('h3', { class: 'category-title', text: label }),
+      el('span', { class: 'category-count', text: String(bucket.length) }),
+      el('button', {
+        class: 'category-add',
+        type: 'button',
+        text: '+ Add',
+        'aria-label': `Add bookmark to ${label}`,
+        dataset: { action: 'add-category', category: key === '' ? '' : label }
+      })
+    ]);
+    sections.push(heading, ...bucket.map(rowFor));
+  };
+
+  for (const { key, label } of listCategories(bookmarks)) addSection(key, label);
+  addSection('', 'Uncategorized');
+  return sections;
+}
+
 function render() {
   if (!state.document) return;
 
@@ -3998,6 +4261,15 @@ function render() {
   }
   list.dataset.manual = manual ? 'true' : 'false';
   const sorted = sortBookmarks(view, sortInput.value, manualOrder);
+  buildCategoryOptions();
+
+  const grouped = categoryView === 'group';
+  const filterKey = categoryFilterKey();
+  const visible =
+    filterKey === null
+      ? sorted
+      : sorted.filter((bookmark) => categoryKey(bookmark.category) === filterKey);
+  list.dataset.grouped = grouped ? 'true' : 'false';
 
   /* The list view is a table, so it gets a header. Pills view hides it with CSS. */
   const head = el('li', { class: 'row row-head' }, [
@@ -4011,22 +4283,25 @@ function render() {
     el('span', { 'aria-hidden': 'true' })
   ]);
 
-  list.replaceChildren(head, ...sorted.map(rowFor));
+  list.replaceChildren(head, ...(grouped ? groupedRows(sorted) : visible.map(rowFor)));
 
-  empty.hidden = sorted.length !== 0;
+  empty.hidden = visible.length !== 0;
   /* A search that matches nothing is not an empty vault: saying "Nothing here yet" under a query suggested the list
      had been lost, and offered an import for a list that is there. */
   const searching = query.trim() !== '';
   const nothingYet = state.document.bookmarks.length === 0 && !searching;
+  const categoryEmpty = !searching && !nothingYet && visible.length === 0;
   /* A calm card, with a mark that says which kind of nothing this is: a vault with no bookmarks, or a
      search that found none. The sentence and the first-run action below are unchanged. */
   empty.replaceChildren(
-    el('span', { class: 'empty-mark' }, [icon(nothingYet ? 'bookmark' : 'search')]),
+    el('span', { class: 'empty-mark' }, [icon(nothingYet || categoryEmpty ? 'bookmark' : 'search')]),
     el('span', {
       class: 'empty-sentence',
       text: nothingYet
         ? 'Nothing here yet. If you have an export file, import it from Settings.'
-        : `No bookmark matches “${query.trim()}”.`
+        : searching
+          ? `No bookmark matches “${query.trim()}”.`
+          : 'No bookmark in this category.'
     })
   );
   /* The first screen people see carries the action itself, instead of naming a control somewhere above it. */
@@ -4047,7 +4322,7 @@ function render() {
   renderRules();
   applyListRoles();
   updateStatusLine();
-  updateViewHint(sorted.length);
+  updateViewHint(visible.length);
 }
 
 /* --------------------------------------------------------- collected (the extension) */
@@ -5300,6 +5575,7 @@ async function handleAdd(event) {
 
   const url = addUrl.value.trim();
   const name = addName.value.trim();
+  const category = addCategory.value.trim();
   if (url === '') {
     /* Silence reads as a broken button. */
     track('bm:item_add_failed', 'invalid');
@@ -5307,29 +5583,27 @@ async function handleAdd(event) {
     return;
   }
 
-  /* A count that arrived before this list did: a browser history, an old app, a paper list. It is written as the
-     click count, which is "here, before this device started counting" — not as this device's open slot. A seeded slot
-     is bigger than every number the extension will report for months, so the alignment that mirrors those opens would
-     never fire and the count would freeze at the seed. As a click count, the slot starts at zero and every load after
-     the seed lands on top of it. */
+  /* A count carried in from an older list starts the uses here; it is the seed for the manual
+     total, not a device slot the extension will keep adding to. */
   const startRaw = addStart.value.trim();
   const start = startRaw === '' ? 0 : Number(startRaw);
   if (!Number.isInteger(start) || start < 0 || start > 1_000_000_000) {
     track('bm:item_add_failed', 'invalid');
-    refuseAdd('The starting count has to be a whole number, zero or more.');
+    refuseAdd('The initial uses has to be a whole number, zero or more.');
     return;
   }
 
   try {
     const { document: next, bookmark } = addBookmark(
       state.document,
-      { url, name, ...(start > 0 ? { clickCount: start } : {}) },
+      { url, name, category, ...(start > 0 ? { clickCount: start } : {}) },
       Date.now
     );
     state.document = next;
     addUrl.value = '';
     addName.value = '';
     addStart.value = '';
+    addCategoryCombo.set('');
     cancelSearchClear();
     searchInput.value = '';
     render();
@@ -5430,6 +5704,7 @@ function removeBookmark(bookmark) {
           {
             url: deleted.url,
             name: deleted.name,
+            category: deleted.category,
             clickCount: deleted.clickCount,
             /* The per-device visits came with the record and go back with it: an undo that
                restored only the list-click number would lose every browser open. */
@@ -5648,6 +5923,28 @@ async function removeAllIcons() {
 function openEditModal(bookmark) {
   const url = el('input', { type: 'text', value: bookmark.url, autocomplete: 'off', spellcheck: 'false' });
   const name = el('input', { type: 'text', value: bookmark.name, maxlength: 120, autocomplete: 'off' });
+  const category = el('input', {
+    type: 'text',
+    value: normaliseCategory(bookmark.category),
+    maxlength: MAX_CATEGORY_LENGTH,
+    placeholder: 'No category',
+    autocomplete: 'off',
+    spellcheck: 'false',
+    role: 'combobox',
+    'aria-label': 'Category',
+    'aria-autocomplete': 'list',
+    'aria-expanded': 'false',
+    'aria-controls': 'edit-category-options'
+  });
+  const categoryMenu = el('div', {
+    id: 'edit-category-options',
+    class: 'category-combo-list',
+    role: 'listbox',
+    'aria-label': 'Categories',
+    hidden: true
+  });
+  const categoryCombo = createCategoryCombo(category, categoryMenu);
+  const categoryField = el('span', { class: 'category-combo' }, [category, categoryMenu]);
   const clicks = el('input', { type: 'number', value: String(bookmark.clickCount), min: '0', step: '1' });
   const pinned = el('input', { type: 'checkbox', checked: bookmark.pinned });
   const iconOnly = el('input', { type: 'checkbox', checked: bookmark.hideLabel });
@@ -5672,6 +5969,10 @@ function openEditModal(bookmark) {
       el('label', { class: 'field' }, [
         el('span', { class: 'field-label', text: 'Name' }),
         name
+      ]),
+      el('div', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Category' }),
+        categoryField
       ]),
       el('label', { class: 'field edit-count' }, [
         /* Only the clicks made from this list are editable; the browser's own opens are counted and mirrored, so
@@ -5717,6 +6018,7 @@ function openEditModal(bookmark) {
         {
           url: url.value,
           name: name.value,
+          category: categoryCombo.input.value,
           clickCount: Number.parseInt(clicks.value, 10),
           pinned: pinned.checked,
           hideLabel: iconOnly.checked
@@ -5773,49 +6075,106 @@ function cancelSearchClear() {
 
 /* -------------------------------------------------------------- manual order (drag / keyboard) */
 
-/** The rows the main list currently draws, in the order they are drawn. */
-function manualRows() {
+/** Every row the main list draws, in the order it draws them. */
+function allManualRows() {
   return [...list.querySelectorAll(':scope > .row:not(.row-head)')].filter((row) => row.dataset.id);
 }
 
 /**
- * Store the order the rows now show. Only the visible rows are renumbered: with a search open, the
- * ids that were filtered out keep their places and the visible slots take the new visible order.
+ * The rows a move belongs to: every drawn row in a flat list, or the rows of the dragged
+ * bookmark's own category while the list is grouped by category.
  */
-function commitManualOrderFromList() {
-  if (!state.document) return;
-  const visible = manualRows().map((row) => row.dataset.id);
-  if (visible.length === 0) return;
-  const visibleSet = new Set(visible);
+function manualRowsFor(row) {
+  const rows = allManualRows();
+  if (list.dataset.grouped !== 'true' || !row) return rows;
+  const key = row.dataset.categoryKey ?? '';
+  return rows.filter((candidate) => (candidate.dataset.categoryKey ?? '') === key);
+}
+
+/**
+ * Store the relative order of one subset of rows. The slots that subset already held in the saved
+ * order are refilled in the new order; rows outside it — filtered out, or in another category
+ * section — keep their places.
+ */
+function commitManualOrder(ids) {
+  if (!state.document || ids.length === 0) return;
+  const chosen = new Set(ids);
   const normalized = normalizeManualOrder(state.document.bookmarks, manualOrder);
   let next = 0;
-  const merged = normalized.map((id) => (visibleSet.has(id) ? visible[next++] : id));
-  while (next < visible.length) merged.push(visible[next++]);
+  const merged = normalized.map((id) => (chosen.has(id) ? ids[next++] : id));
+  while (next < ids.length) merged.push(ids[next++]);
   if (merged.length === manualOrder.length && merged.every((id, at) => id === manualOrder[at])) return;
   manualOrder = merged;
   writeManualOrder(merged);
 }
 
-/** Move one row by `direction` (-1 or 1) among the rows on screen. Returns the new index, or null. */
+function commitManualOrderFromList(row) {
+  commitManualOrder(manualRowsFor(row).map((candidate) => candidate.dataset.id));
+}
+
+/** Move one row by `direction` (-1 or 1) inside its group. Returns the new index, or null. */
 function manualMove(row, direction) {
-  const rows = manualRows();
+  const rows = manualRowsFor(row);
   const at = rows.indexOf(row);
   const to = at === -1 ? -1 : at + direction;
   if (to < 0 || to >= rows.length) return null;
-  list.insertBefore(row, direction < 0 ? rows[to] : rows[to].nextSibling);
-  commitManualOrderFromList();
+  const anchor = direction < 0 ? rows[to] : rows[to].nextSibling;
+  moveManualRowsWithShift(() => list.insertBefore(row, anchor), row);
+  commitManualOrderFromList(row);
   return to;
 }
 
 function announceManualPosition(row) {
-  const rows = manualRows();
+  const rows = manualRowsFor(row);
   const at = rows.indexOf(row);
   if (at === -1) return;
   const name = row.querySelector('.row-name')?.textContent || 'Bookmark';
-  announce(`${name} moved to position ${at + 1} of ${rows.length}`);
+  const grouped = list.dataset.grouped === 'true';
+  const category = grouped
+    ? normaliseCategory(findBookmark(row.dataset.id)?.category) || 'Uncategorized'
+    : '';
+  announce(
+    `${name} moved to position ${at + 1} of ${rows.length}${category === '' ? '' : ` in ${category}`}`
+  );
 }
 
 let manualDrag = null;
+
+function manualReducedMotion() {
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+}
+
+/** A short FLIP for the rows that move out of the way; the dragged row itself stays the slot. */
+function moveManualRowsWithShift(mutate, moved) {
+  const rows = allManualRows();
+  const reduced = manualReducedMotion();
+  const before = new Map();
+  if (!reduced) {
+    for (const row of rows) before.set(row, row.getBoundingClientRect());
+  }
+  mutate();
+  if (reduced) return;
+  for (const row of rows) {
+    if (row === moved) continue;
+    const from = before.get(row);
+    if (!from) continue;
+    const to = row.getBoundingClientRect();
+    const dx = from.left - to.left;
+    const dy = from.top - to.top;
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+    row.style.transition = 'none';
+    row.style.transform = `translate(${dx}px, ${dy}px)`;
+    void row.offsetWidth;
+    row.style.transition = 'transform 170ms cubic-bezier(0.2, 0.7, 0.2, 1)';
+    row.style.transform = '';
+    clearTimeout(row.manualShiftTimer);
+    row.manualShiftTimer = setTimeout(() => {
+      row.style.transition = '';
+      row.style.transform = '';
+      row.manualShiftTimer = 0;
+    }, 240);
+  }
+}
 
 function manualPointerBeforeRow(row, x, y) {
   const rect = row.getBoundingClientRect();
@@ -5826,46 +6185,100 @@ function manualPointerBeforeRow(row, x, y) {
 }
 
 function manualMoveUnderPointer(row, x, y) {
-  const others = manualRows().filter((candidate) => candidate !== row);
+  const others = manualRowsFor(row).filter((candidate) => candidate !== row);
   if (others.length === 0) return;
   const target = others.find((candidate) => manualPointerBeforeRow(candidate, x, y));
   if (target) {
     if (row.nextElementSibling !== target) {
-      list.insertBefore(row, target);
+      moveManualRowsWithShift(() => list.insertBefore(row, target), row);
       if (manualDrag) manualDrag.moved = true;
     }
     return;
   }
   const last = others[others.length - 1];
   if (last.nextElementSibling !== row) {
-    list.insertBefore(row, last.nextElementSibling);
+    moveManualRowsWithShift(() => list.insertBefore(row, last.nextElementSibling), row);
     if (manualDrag) manualDrag.moved = true;
   }
 }
 
+/** The floating copy that follows the pointer while the real row marks the slot it will take. */
+function createManualGhost(row) {
+  const rect = row.getBoundingClientRect();
+  const ghost = row.cloneNode(true);
+  ghost.classList.add('drag-ghost');
+  ghost.classList.remove('is-dragging');
+  ghost.removeAttribute('data-id');
+  ghost.removeAttribute('data-category-key');
+  ghost.setAttribute('aria-hidden', 'true');
+  ghost.inert = true;
+  ghost.querySelectorAll('a, button, input, select, textarea').forEach((node) => {
+    node.setAttribute('tabindex', '-1');
+    node.removeAttribute('href');
+  });
+  ghost.style.width = `${rect.width}px`;
+  ghost.style.height = `${rect.height}px`;
+  ghost.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0) scale(1)`;
+  list.append(ghost);
+  return ghost;
+}
+
 function beginManualDrag() {
   if (!manualDrag || manualDrag.dragging) return;
-  manualDrag.dragging = true;
-  clearTimeout(manualDrag.longPress);
-  manualDrag.longPress = 0;
-  manualDrag.row.classList.add('is-dragging');
+  const drag = manualDrag;
+  drag.dragging = true;
+  clearTimeout(drag.longPress);
+  drag.longPress = 0;
+  const rect = drag.row.getBoundingClientRect();
+  drag.offsetX = drag.lastX - rect.left;
+  drag.offsetY = drag.lastY - rect.top;
+  drag.ghost = createManualGhost(drag.row);
+  drag.row.classList.add('is-dragging');
   list.classList.add('is-reordering');
   window.getSelection?.()?.removeAllRanges?.();
   try {
-    manualDrag.row.setPointerCapture(manualDrag.pointerId);
+    drag.row.setPointerCapture(drag.pointerId);
   } catch {
     /* A pointer the browser will not capture still reaches the window listeners below. */
   }
+  window.addEventListener('keydown', onManualDragKey);
+  drag.raf = requestAnimationFrame(manualDragTick);
+}
+
+function manualDragTick() {
+  const drag = manualDrag;
+  if (!drag || !drag.dragging) return;
+  const x = drag.lastX - drag.offsetX;
+  const y = drag.lastY - drag.offsetY;
+  if (drag.ghost) drag.ghost.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1.015)`;
+  /* A long list has to come to the pointer: scroll while the drag rests near either edge. */
+  const edge = 72;
+  let dy = 0;
+  if (drag.lastY < edge) dy = -Math.ceil(Math.min(22, (edge - drag.lastY) / 3));
+  else if (drag.lastY > window.innerHeight - edge) {
+    dy = Math.ceil(Math.min(22, (drag.lastY - (window.innerHeight - edge)) / 3));
+  }
+  if (dy !== 0) window.scrollBy(0, dy);
+  manualMoveUnderPointer(drag.row, drag.lastX, drag.lastY);
+  drag.raf = requestAnimationFrame(manualDragTick);
+}
+
+function onManualDragKey(event) {
+  if (event.key !== 'Escape' || !manualDrag?.dragging) return;
+  event.preventDefault();
+  endManualDrag(false);
 }
 
 function endManualDrag(commit) {
   const drag = manualDrag;
   if (!drag) return;
+  manualDrag = null;
   clearTimeout(drag.longPress);
+  cancelAnimationFrame(drag.raf);
   window.removeEventListener('pointermove', onManualPointerMove);
   window.removeEventListener('pointerup', onManualPointerUp);
   window.removeEventListener('pointercancel', onManualPointerCancel);
-  manualDrag = null;
+  window.removeEventListener('keydown', onManualDragKey);
 
   if (!drag.dragging) return;
   drag.row.classList.remove('is-dragging');
@@ -5878,11 +6291,25 @@ function endManualDrag(commit) {
 
   if (commit) {
     if (drag.moved) {
-      commitManualOrderFromList();
+      commitManualOrderFromList(drag.row);
       announceManualPosition(drag.row);
     }
   } else {
     render();
+  }
+
+  const ghost = drag.ghost;
+  if (ghost) {
+    if (commit && !manualReducedMotion()) {
+      const rect = drag.row.getBoundingClientRect();
+      ghost.style.transition =
+        'transform 150ms cubic-bezier(0.2, 0.7, 0.2, 1), opacity 150ms ease';
+      ghost.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0) scale(1)`;
+      ghost.style.opacity = '0';
+      setTimeout(() => ghost.remove(), 160);
+    } else {
+      ghost.remove();
+    }
   }
 
   /* A drag that ends over the same link must not also open it. The click, when it comes, is the
@@ -5894,7 +6321,7 @@ function endManualDrag(commit) {
     event.stopPropagation();
   };
   window.addEventListener('click', swallow, { capture: true });
-  setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 50);
+  setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 100);
 }
 
 function onManualPointerDown(event) {
@@ -5904,15 +6331,27 @@ function onManualPointerDown(event) {
   if (!row || row.classList.contains('row-head') || !row.dataset.id) return;
   if (event.target.closest('button, input, select, textarea')) return;
 
+  /* In the list a pointer lifts the row from its hover grip; pills are their own handle. A touch
+     has no hover, so a short hold anywhere on the row starts the same lift. */
+  const pills = currentView === 'pills';
+  if (event.pointerType !== 'touch' && !pills && !event.target.closest('.row-grip')) return;
+
+  const rect = row.getBoundingClientRect();
   manualDrag = {
     pointerId: event.pointerId,
     row,
     startX: event.clientX,
     startY: event.clientY,
+    lastX: event.clientX,
+    lastY: event.clientY,
+    offsetX: event.clientX - rect.left,
+    offsetY: event.clientY - rect.top,
     dragging: false,
     moved: false,
     touch: event.pointerType === 'touch',
-    longPress: 0
+    longPress: 0,
+    ghost: null,
+    raf: 0
   };
 
   /* Touch scrolls the page when a finger moves, so a touch drag begins with a short hold instead
@@ -5920,7 +6359,7 @@ function onManualPointerDown(event) {
   if (manualDrag.touch) {
     manualDrag.longPress = setTimeout(() => {
       if (manualDrag && !manualDrag.dragging) beginManualDrag();
-    }, 350);
+    }, 320);
   }
   window.addEventListener('pointermove', onManualPointerMove);
   window.addEventListener('pointerup', onManualPointerUp);
@@ -5930,6 +6369,8 @@ function onManualPointerDown(event) {
 function onManualPointerMove(event) {
   const drag = manualDrag;
   if (!drag || event.pointerId !== drag.pointerId) return;
+  drag.lastX = event.clientX;
+  drag.lastY = event.clientY;
   const moved = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
   if (!drag.dragging) {
     if (drag.touch) {
@@ -5940,11 +6381,19 @@ function onManualPointerMove(event) {
     beginManualDrag();
   }
   if (event.cancelable) event.preventDefault();
-  manualMoveUnderPointer(drag.row, event.clientX, event.clientY);
 }
 
 function onManualPointerUp(event) {
   if (!manualDrag || event.pointerId !== manualDrag.pointerId) return;
+  const drag = manualDrag;
+  if (drag.dragging) {
+    if (drag.ghost) {
+      const x = drag.lastX - drag.offsetX;
+      const y = drag.lastY - drag.offsetY;
+      drag.ghost.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1.015)`;
+    }
+    manualMoveUnderPointer(drag.row, drag.lastX, drag.lastY);
+  }
   endManualDrag(true);
 }
 
@@ -5954,6 +6403,14 @@ function onManualPointerCancel(event) {
 }
 
 function handleListClick(event) {
+  const addButton = event.target.closest('button[data-action="add-category"]');
+  if (addButton) {
+    event.preventDefault();
+    event.stopPropagation();
+    openAddForCategory(addButton.dataset.category ?? '');
+    return;
+  }
+
   const button = event.target.closest('button[data-action]');
   if (button) {
     event.preventDefault();
@@ -7759,7 +8216,11 @@ function bindEvents() {
   addToggle.addEventListener('click', () => {
     if (addForm.hidden) {
       setAddForm(true);
-    } else if (addUrl.value.trim() === '' && addName.value.trim() === '') {
+    } else if (
+      addUrl.value.trim() === '' &&
+      addName.value.trim() === '' &&
+      addCategory.value.trim() === ''
+    ) {
       setAddForm(false);
     } else {
       addUrl.focus();
@@ -7846,6 +8307,12 @@ function bindEvents() {
     setPrefs({ sort: sortInput.value });
     render();
     saveNow();
+  });
+
+  /* How the list is narrowed by category is this page's reading state, not vault data: no save. */
+  categoryInput?.addEventListener('change', () => {
+    categoryView = categoryInput.value;
+    render();
   });
 
   /* The toolbar's sync button is a control, not a lamp: the same press as the Settings row, so the state can be

@@ -204,6 +204,7 @@ function addImported(document, entry, now, { device, cause, id }) {
       url: entry.url,
       name: entry.name,
       search: entry.search,
+      category: entry.category,
       clickCount: entry.clickCount,
       color: entry.color,
       pinned: entry.pinned,
@@ -425,6 +426,9 @@ function legacyEntry(entry) {
     url: entry.url,
     name,
     search: legacySearch(entry),
+    /* Only plain files exported from this app carry a category; older shapes and browser exports
+       carry none, and browser imports stay uncategorised for now. */
+    category: typeof entry?.category === 'string' ? entry.category : '',
     clickCount: legacyClicks(entry),
     color: legacyColor(entry),
     pinned: entry.pinned === true,
