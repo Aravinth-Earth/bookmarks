@@ -2,6 +2,7 @@
 User-agent: *
 Allow: /docs
 Allow: /docs/
+Allow: /sitemap.xml
 Disallow: /
 
 Sitemap: https://bookmarks.332321.xyz/sitemap.xml
