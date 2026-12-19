@@ -13,7 +13,7 @@
  * The API is never cached: a stale vault read would be worse than no answer at all.
  */
 
-const CACHE_NAME = 'bookmarks-747222747a';
+const CACHE_NAME = 'bookmarks-45b98d8e71';
 const SHELL = [
   '/',
   '/index.html',

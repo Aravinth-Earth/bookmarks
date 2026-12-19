@@ -243,6 +243,18 @@
                         <div id="add-category-options" class="category-combo-list" role="listbox" aria-label="Categories" hidden></div>
                     </div>
                 </div>
+                <label class="field field-start">
+                    <span class="field-label">Initial uses <em>optional</em></span>
+                    <input
+                        id="add-start"
+                        type="number"
+                        min="0"
+                        step="1"
+                        inputmode="numeric"
+                        placeholder="0"
+                        autocomplete="off"
+                        title="The number of uses to start from, for a list carried in from elsewhere">
+                </label>
                 <div class="add-actions">
                     <button class="button button-primary add-button" type="submit">Add</button>
                     <button id="add-cancel" class="button button-quiet" type="button">Cancel</button>

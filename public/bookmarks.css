@@ -734,24 +734,44 @@ a:focus-visible {
 
 .add {
     display: grid;
-    /* Address, Name, Category and the actions share one row; the retired count seed is gone from Add. */
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) minmax(0, 1.1fr) auto;
+    /* Address, Name, Category and Initial uses share one row with both actions aligned to the
+       same control height, so nothing wraps onto a second line at desktop width. */
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) minmax(0, 1.1fr) minmax(6rem, 7.5rem) auto;
     gap: var(--space-2, 0.5rem);
     align-items: end;
     padding: var(--space-4, 1rem) 0;
+}
+
+/* Every control in Add uses the same 2.5rem height, so labels, inputs and buttons line up. */
+.add input,
+.add select {
+    height: 2.5rem;
+    padding-top: 0;
+    padding-bottom: 0;
+}
+
+.field-start {
+    min-width: 0;
+}
+
+.field-start input {
+    width: 100%;
 }
 
 .add-actions {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    /* On a narrow tablet the two buttons wrap inside their column rather than narrowing the address fields. */
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: var(--space-2, 0.5rem);
 }
 
+.add-actions .button,
 .add-button {
-    min-height: 2.4rem;
+    height: 2.5rem;
+    min-height: 2.5rem;
+    padding-top: 0;
+    padding-bottom: 0;
 }
 
 .add-toggle {

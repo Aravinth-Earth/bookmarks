@@ -832,15 +832,29 @@ test('the category combobox finds or creates a category, and a section Add prefi
 
   /* Cancelling also clears every typed field, so the next Add starts clean. */
   await page.locator('#add-toggle').click();
-  await expect(page.locator('#add-start')).toHaveCount(0);
+  const addBox = await page.locator('#add-form .add-button').boundingBox();
+  const cancelBox = await page.locator('#add-cancel').boundingBox();
+  expect(Math.abs(addBox.y - cancelBox.y)).toBeLessThan(2);
+  expect(Math.abs(addBox.height - cancelBox.height)).toBeLessThan(2);
   await page.locator('#add-url').fill('https://e2e.local/stale');
   await page.locator('#add-name').fill('Stale name');
+  await page.locator('#add-start').fill('9');
   await page.locator('#add-category').fill('Stale category');
   await page.locator('#add-cancel').click();
   await page.locator('#add-toggle').click();
   await expect(page.locator('#add-url')).toHaveValue('');
   await expect(page.locator('#add-name')).toHaveValue('');
+  await expect(page.locator('#add-start')).toHaveValue('');
   await expect(page.locator('#add-category')).toHaveValue('');
+
+  /* Initial uses is an optional starting count, kept as a real field in the compact Add row. */
+  await page.locator('#add-url').fill('https://e2e.local/counted');
+  await page.locator('#add-name').fill('Counted');
+  await page.locator('#add-start').fill('9');
+  await page.locator('#add-form').getByRole('button', { name: /^add$/i }).click();
+  await expect
+    .poll(async () => (await vaultRows(page)).find((row) => row.name === 'Counted')?.uses)
+    .toBe(9);
 });
 
 test('manual sort moves rows in a single category and inside a grouped category', async ({ page }) => {

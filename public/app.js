@@ -362,6 +362,7 @@ const addCancel = $('add-cancel');
 const addUrl = $('add-url');
 const addName = $('add-name');
 const addCategory = $('add-category');
+const addStart = $('add-start');
 const list = $('list');
 const empty = $('empty');
 const viewHint = $('view-hint');
@@ -2457,6 +2458,7 @@ async function reconcile() {
 function clearAddForm() {
   addUrl.value = '';
   addName.value = '';
+  addStart.value = '';
   addCategoryCombo.set('');
   addUrl.removeAttribute('aria-invalid');
   addUrl.classList.remove('invalid');
@@ -5581,15 +5583,26 @@ async function handleAdd(event) {
     return;
   }
 
+  /* A count carried in from an older list starts the uses here; it is the seed for the manual
+     total, not a device slot the extension will keep adding to. */
+  const startRaw = addStart.value.trim();
+  const start = startRaw === '' ? 0 : Number(startRaw);
+  if (!Number.isInteger(start) || start < 0 || start > 1_000_000_000) {
+    track('bm:item_add_failed', 'invalid');
+    refuseAdd('The initial uses has to be a whole number, zero or more.');
+    return;
+  }
+
   try {
     const { document: next, bookmark } = addBookmark(
       state.document,
-      { url, name, category },
+      { url, name, category, ...(start > 0 ? { clickCount: start } : {}) },
       Date.now
     );
     state.document = next;
     addUrl.value = '';
     addName.value = '';
+    addStart.value = '';
     addCategoryCombo.set('');
     cancelSearchClear();
     searchInput.value = '';
