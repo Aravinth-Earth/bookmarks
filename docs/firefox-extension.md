@@ -38,14 +38,15 @@ collection question is the consent the person answers.
 ## Install it
 
 The install steps for Firefox are maintained beside the Chromium ones at
-<https://bookmarks.332321.xyz/docs/releases>: the temporary developer load through
-`about:debugging#/runtime/this-firefox`, the `about:addons` permission grant the bridge needs, and the
-note that Firefox removes temporary add-ons when it restarts. When the signed add-on is published on
-addons.mozilla.org, that page carries the install link and the same permission step.
+<https://bookmarks.332321.xyz/docs/releases>. The signed add-on is published on addons.mozilla.org at
+<https://addons.mozilla.org/addon/bookmarks-collected-links/>: install it there, then open
+`about:addons` → Bookmarks — collected links → Permissions and allow access to
+`https://bookmarks.332321.xyz`.
 
-Temporary installs are removed when Firefox restarts. For a permanent install the parcel must be
-signed by Mozilla: the add-on is submitted to addons.mozilla.org for that, and a signed build is the
-same source with the signature added; nothing in the repository changes.
+A temporary developer load of a built parcel still goes through
+`about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…** → `manifest.json`; Firefox removes
+temporary add-ons when it restarts. A signed build is the same source with the Mozilla signature added;
+nothing in the repository changes.
 
 ## What to check
 
@@ -68,7 +69,6 @@ it is released.
 
 ## Not in this build
 
-- No published listing on addons.mozilla.org yet.
 - No Firefox for Android testing.
 - No local-server toolbar target. The dev builder that points the toolbar at
   `127.0.0.1` is a Chromium development copy; a Firefox local build would need the same
