@@ -38,7 +38,8 @@ export const EXTENSION_RELEASE = {
 export const FIREFOX_RELEASE = {
   version: EXTENSION_VERSION,
   file: FIREFOX_FILE,
-  download: `https://github.com/${EXTENSION_REPO}/releases/download/${EXTENSION_TAG}/${FIREFOX_FILE}`
+  download: `https://github.com/${EXTENSION_REPO}/releases/download/${EXTENSION_TAG}/${FIREFOX_FILE}`,
+  listing: 'https://addons.mozilla.org/addon/bookmarks-collected-links/'
 };
 
 /** A short, visible aside inside an article: the thing a reader should not miss before the detail. */
@@ -164,7 +165,7 @@ export const DOCS_PAGES = [
   {
     slug: 'collected',
     title: 'The extension',
-    lede: 'A separate install, available from the Releases page (attached to a GitHub release), that keeps a local list of the addresses you open and counts visits to the bookmarks you already have. Nothing leaves the device, and nothing enters the vault by itself.',
+    lede: 'A separate install — the Firefox add-on from addons.mozilla.org, or the Chromium parcel from the Releases page — that keeps a local list of the addresses you open and counts visits to the bookmarks you already have. Nothing leaves the device, and nothing enters the vault by itself.',
     sections: [
       {
         heading: 'What it does, part by part',
@@ -306,7 +307,7 @@ export const DOCS_PAGES = [
             '</tbody></table>',
           `<a class="button" href="${EXTENSION_RELEASE.download}" rel="noopener">Download ${EXTENSION_RELEASE.file}</a>`,
           'The file is attached to the GitHub release, and GitHub serves the bytes. This page names the version, the size and the digest above so the download can be checked. Opening it does not install anything: it is the folder, zipped.',
-          `The same release carries <a href="${FIREFOX_RELEASE.download}" rel="noopener">${FIREFOX_RELEASE.file}</a>, the same files with the Firefox manifest, with a <code>.sha256</code> file beside it. A phone browser takes neither parcel, and the vault works without the extension.`
+          `The same release carries <a href="${FIREFOX_RELEASE.download}" rel="noopener">${FIREFOX_RELEASE.file}</a>, the same files with the Firefox manifest, with a <code>.sha256</code> file beside it. Firefox installs from <a href="${FIREFOX_RELEASE.listing}" rel="noopener">addons.mozilla.org</a>; that parcel is for a developer load. A phone browser takes neither parcel, and the vault works without the extension.`
         ]
       },
       {
@@ -325,14 +326,10 @@ export const DOCS_PAGES = [
       {
         heading: 'Install in Firefox desktop',
         body: [
-          'Works in Firefox desktop 115 or newer, including the extended support release. The signed add-on is not yet published on addons.mozilla.org; until it is, the Firefox parcel above loads as a temporary add-on.',
-          '<ol>' +
-            '<li>Download the Firefox parcel above and unzip it into a folder you will keep.</li>' +
-            '<li>Open <code>about:debugging#/runtime/this-firefox</code> and press <strong>Load Temporary Add-on…</strong>.</li>' +
-            '<li>Pick <code>manifest.json</code> inside the unzipped folder.</li>' +
-            '<li>Open <code>about:addons</code>, select <strong>Bookmarks — collected links</strong> → <strong>Permissions</strong>, and allow access to <code>https://bookmarks.332321.xyz</code>. The bridge does not run until this is allowed, and the vault cannot see the collected list without it.</li>' +
-            '</ol>',
-          'Firefox removes temporary add-ons when it restarts; repeat steps 2 to 4 to try it again. Once the signed add-on is published on addons.mozilla.org, install it from there and allow the same permission; it updates through Firefox.'
+          `Works in Firefox desktop 115 or newer, including the extended support release. Install it from <a href="${FIREFOX_RELEASE.listing}" rel="noopener">addons.mozilla.org</a>; Firefox updates it from there.`,
+          `<a class="button" href="${FIREFOX_RELEASE.listing}" rel="noopener">Install from addons.mozilla.org</a>`,
+          'After install, open <code>about:addons</code>, select <strong>Bookmarks — collected links</strong> → <strong>Permissions</strong>, and allow access to <code>https://bookmarks.332321.xyz</code>. The bridge does not run until this is allowed, and the vault cannot see the collected list without it.',
+          'To try a parcel without installing it, unzip the Firefox parcel above, open <code>about:debugging#/runtime/this-firefox</code>, press <strong>Load Temporary Add-on…</strong> and pick <code>manifest.json</code>; Firefox removes temporary add-ons when it restarts.'
         ]
       },
       {
@@ -350,9 +347,10 @@ export const DOCS_PAGES = [
         ]
       },
       {
-        heading: 'Why there is no store listing',
+        heading: 'Where it is listed',
         body: [
-          'A listing asks for a publisher account and a review, and it puts the extension in front of people who were not invited to a small test. Until then the build is attached to a GitHub release, and this page names the exact one: the version, the size and the SHA-256 above. Download it from that release, then compare the digest — a different value means the file is not this build, whatever it is called.'
+          `Firefox: <a href="${FIREFOX_RELEASE.listing}" rel="noopener">Bookmarks — collected links</a> on addons.mozilla.org, version ${FIREFOX_RELEASE.version}.`,
+          'Chromium-based desktop browsers: there is no Chrome Web Store listing yet; the Chromium parcel on the GitHub release is loaded unpacked as above.'
         ]
       }
     ]

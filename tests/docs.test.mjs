@@ -210,11 +210,14 @@ test('the releases page gives one install path per browser family', async () => 
   assert.ok(page);
   assert.equal(FIREFOX_RELEASE.version, manifest.version);
   assert.equal(FIREFOX_RELEASE.file, `bookmarks-extension-firefox-${manifest.version}.zip`);
+  assert.equal(FIREFOX_RELEASE.listing, 'https://addons.mozilla.org/addon/bookmarks-collected-links/');
   assert.ok(page.html.includes(`href="${FIREFOX_RELEASE.download}"`), 'the page links the Firefox parcel on the same release');
+  assert.ok(page.html.includes(`href="${FIREFOX_RELEASE.listing}"`), 'the page links the published Firefox add-on');
 
   assert.match(page.html, /Chromium-based desktop browsers/);
   assert.match(page.html, /Chrome, Brave and Edge/);
   assert.match(page.html, /Firefox desktop 115 or newer/);
+  assert.match(page.html, /Install from addons\.mozilla\.org/);
   assert.match(page.html, /about:debugging#\/runtime\/this-firefox/);
   assert.match(page.html, /Load Temporary Add-on/);
   assert.match(page.html, /about:addons/);

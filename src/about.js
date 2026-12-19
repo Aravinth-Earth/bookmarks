@@ -62,7 +62,7 @@ export function aboutPage(pathname) {
       <h1>A small list that belongs to you.</h1>
       <p class="about-lede">Most bookmark services take a list that was yours and put it on somebody else's computer. This one leaves it in your browser, sealed with a phrase only you know. It works offline, it asks nothing of you, and it is still there when the network is not.</p>
       <p class="about-actions">${link('/', 'Open the vault', true)}${link('/docs', 'Read the guide')}</p>
-      <p class="about-note">Free to use locally, for good. Hosted sync and the browser extension are in private testing with invited people, not open to everyone yet.<br />New here? The app opens a welcome screen where you can create a vault.</p>
+      <p class="about-note">Free to use locally, for good. The Firefox extension is published on <a href="https://addons.mozilla.org/addon/bookmarks-collected-links/">addons.mozilla.org</a>; hosted sync is in private testing with invited people.<br />New here? The app opens a welcome screen where you can create a vault.</p>
     </div>
     <div class="about-hero-art">
       ${figure('/docs/img/app-list.png', 'The bookmark list with its toolbar, rows, addresses, uses and last-used dates.', 'The vault, on this device.')}
@@ -125,9 +125,9 @@ export function aboutPage(pathname) {
   </section>
 
   <section id="collected">
-    <p class="about-kicker">In private testing</p>
+    <p class="about-kicker">Firefox extension</p>
     <h2>Let the browser tell you what it opened</h2>
-    <p>The companion extension is currently shared with invited testers from the guide, not published in a browser store. It keeps a second, local list of the addresses this browser opened. It is not part of the vault. Nothing enters your bookmarks until you decide a row is worth keeping and add it. The build and the four install steps are on the <a href="https://github.com/Aravinth-Earth/bookmarks/releases">GitHub releases page</a>.</p>
+    <p>The companion extension is published on <a href="https://addons.mozilla.org/addon/bookmarks-collected-links/">addons.mozilla.org</a> for Firefox desktop; Chromium-based desktop browsers load their parcel from the <a href="https://github.com/Aravinth-Earth/bookmarks/releases">GitHub release</a>. It keeps a second, local list of the addresses this browser opened. It is not part of the vault. Nothing enters your bookmarks until you decide a row is worth keeping and add it. Install steps for both browser families are on the guide’s <a href="/docs/releases">Releases page</a>.</p>
     ${figure('/docs/img/collected.png', 'The collected section listing addresses this browser opened, with their visits.', 'Collected links sit under your list, clearly separate from it.')}
     <p>It records the address only — never the page text, forms or keystrokes — and it makes no network request. You can pause it, exclude sites, and remove it whenever you like.</p>
   </section>

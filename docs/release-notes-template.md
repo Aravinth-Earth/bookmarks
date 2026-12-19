@@ -9,16 +9,16 @@ heading removed.
 | Version | `{{VERSION}}` (from `extension/manifest.json`) |
 | Chromium parcel | `{{FILE}}` — {{SIZE}} bytes, {{FILES}} files, stored (uncompressed, fixed timestamps) |
 | Chromium SHA-256 | `{{SHA256}}` |
-| Firefox parcel | `{{FIREFOX_FILE}}` — the same files with the Firefox manifest; its `.sha256` and size are beside it |
+| Firefox parcel | `{{FIREFOX_FILE}}` — the same files with the Firefox manifest; its `.sha256` and size are beside it. The signed build is published on addons.mozilla.org |
 | Built from | `extension/` at the commit tagged `{{TAG}}` on `main` |
-| Browsers | Chromium 116 or newer (Chrome, Brave, Edge), unpacked — tested on Brave and Chrome. Firefox desktop 115 or newer, temporary developer load — tested on Firefox 162 |
+| Browsers | Chromium 116 or newer (Chrome, Brave, Edge), unpacked — tested on Brave and Chrome. Firefox desktop 115 or newer, published on addons.mozilla.org — tested on Firefox 162 |
 
 ## Install
 
 Install steps for both browser families are maintained in one place:
 <https://bookmarks.332321.xyz/docs/releases>. It covers the Chromium-based desktop unpacked load from this
-release and the temporary Firefox desktop load, including the host permission Firefox asks for and the note
-that Firefox removes temporary add-ons when it restarts.
+release, the Firefox desktop install from addons.mozilla.org, the host permission Firefox asks for and a
+temporary developer load of the Firefox parcel.
 
 ## What is in it
 
@@ -52,7 +52,7 @@ other way an older address arrives.
 
 ## Updating the Chromium unpacked copy
 
-There is no store listing and no updater. Unzip a newer Chromium parcel over the folder's contents (keep the
+There is no Chrome Web Store listing and no updater. Unzip a newer Chromium parcel over the folder's contents (keep the
 folder), then press the reload arrow on the card at `brave://extensions`. The version line changing is the
 confirmation. The collected list is in the browser profile, not the folder, so replacing files keeps it.
 
@@ -74,8 +74,8 @@ cd /tmp/parcel && npm run package:extension && npm run package:extension:firefox
 
 ## Limits worth knowing
 
-- Chromium installs are unpacked; there is no Chrome Web Store listing yet. The Firefox parcel loads as a
-  temporary developer add-on until its signed addons.mozilla.org listing is published.
+- Chromium installs are unpacked; there is no Chrome Web Store listing yet. The Firefox build is published
+  on addons.mozilla.org; the Firefox parcel on the release is for a temporary developer load.
 - The extension is opt-in twice: the browser asks at install, and the vault asks before a single address is
   counted.
 - Hosted sync is separate from this parcel and still invite-only during the test; the local vault and this
