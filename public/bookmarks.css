@@ -453,6 +453,7 @@ body:has(#lock-view:not([hidden])) {
 
 input[type='text'],
 input[type='search'],
+input[type='number'],
 textarea,
 select {
     width: 100%;
@@ -462,6 +463,19 @@ select {
     border: 1px solid var(--border, #21262d);
     border-radius: var(--radius-md, 6px);
     font: inherit;
+}
+
+/* A count is typed, not stepped: keep number fields looking exactly like the other fields in the
+   row, without the browser's native spinner box stealing width or painting its own grey well. */
+input[type='number'] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+}
+
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+    margin: 0;
+    -webkit-appearance: none;
 }
 
 input::placeholder {

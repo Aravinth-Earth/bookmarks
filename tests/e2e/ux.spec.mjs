@@ -832,10 +832,29 @@ test('the category combobox finds or creates a category, and a section Add prefi
 
   /* Cancelling also clears every typed field, so the next Add starts clean. */
   await page.locator('#add-toggle').click();
-  const addBox = await page.locator('#add-form .add-button').boundingBox();
-  const cancelBox = await page.locator('#add-cancel').boundingBox();
-  expect(Math.abs(addBox.y - cancelBox.y)).toBeLessThan(2);
-  expect(Math.abs(addBox.height - cancelBox.height)).toBeLessThan(2);
+  const addControls = await page
+    .locator('#add-form input, #add-form select, #add-form .add-actions .button')
+    .evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const box = node.getBoundingClientRect();
+        const style = getComputedStyle(node);
+        return {
+          id: node.id || node.textContent.trim(),
+          height: box.height,
+          y: box.y,
+          background: style.backgroundColor,
+          border: style.borderTopColor
+        };
+      })
+    );
+  const heights = addControls.map((control) => control.height);
+  const tops = addControls.map((control) => control.y);
+  expect(Math.max(...heights) - Math.min(...heights)).toBeLessThan(0.6);
+  expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(0.6);
+  const startControl = addControls.find((control) => control.id === 'add-start');
+  const urlControl = addControls.find((control) => control.id === 'add-url');
+  expect(startControl.background).toBe(urlControl.background);
+  expect(startControl.border).toBe(urlControl.border);
   await page.locator('#add-url').fill('https://e2e.local/stale');
   await page.locator('#add-name').fill('Stale name');
   await page.locator('#add-start').fill('9');
