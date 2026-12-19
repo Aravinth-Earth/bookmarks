@@ -97,14 +97,15 @@ function deployment({ max = FIXTURE_CAP } = {}) {
   const registry = new Registry(registryContext, { MAX_ACCOUNTS: max });
 
   /* One object per account id, and the same object every time it is named: the runtime keeps the
-     storage, so a second creation has to meet the first one's account. */
+     storage, so a second creation has to meet the first one's account. The object is named by the
+     committed 64-hex server id, the only id creation will accept. */
   const vaults = new Map();
   const vaultFor = (account) => {
-    if (!vaults.has(account.accountId)) {
+    if (!vaults.has(account.serverId)) {
       vaults.set(
-        account.accountId,
+        account.serverId,
         new Vault(
-          { storage: vaultStorage(), id: { name: account.accountId } },
+          { storage: vaultStorage(), id: { name: account.serverId } },
           {
             REGISTRY: {
               idFromName: (name) => ({ name }),
@@ -114,26 +115,31 @@ function deployment({ max = FIXTURE_CAP } = {}) {
         )
       );
     }
-    return vaults.get(account.accountId);
+    return vaults.get(account.serverId);
   };
 
   return { registry, storage: registryContext.storage, vaultFor };
 }
 
-/** Ask for the nonce, sign it with the account's own secret, and present the creation. */
+/** Ask for the nonce with the account's public proof key, sign it with the Ed25519 proof key,
+ *  and present the creation. The committed id is the one the key hashes to, so this is the only
+ *  shape a first claim can take. */
 async function create(vault, account, invite) {
   const challenge = await vault.fetch(
-    jsonRequest('https://vault/account', { accountId: account.accountId, authSecret: account.authSecret })
+    jsonRequest('https://vault/account', {
+      accountId: account.serverId,
+      proofKey: account.proofKeyText
+    })
   );
   assert.equal(challenge.status, 428, 'a creation starts with a challenge');
 
   const { nonce } = await challenge.json();
-  const proof = await proveAuth(account.authSecret, account.accountId, nonce);
+  const proof = await proveAuth(account.proofKey, account.serverId, nonce);
 
   const response = await vault.fetch(
     jsonRequest('https://vault/account', {
-      accountId: account.accountId,
-      authSecret: account.authSecret,
+      accountId: account.serverId,
+      proofKey: account.proofKeyText,
       proof,
       ...(invite === undefined ? {} : { invite })
     })
@@ -204,7 +210,7 @@ test('the cap promises only the slots it can keep, and a deletion returns one', 
   assert.equal(refused.body.error, 'no_room_for_codes');
 
   /* The account leaves, and its slot is free again without a re-deploy. */
-  await registry.fetch(jsonRequest('https://registry/release', { accountId: FIRST.accountId }));
+  await registry.fetch(jsonRequest('https://registry/release', { accountId: FIRST.serverId }));
   const replaced = await mint(registry, { count: 1 });
   assert.equal(replaced.status, 200);
   assert.equal(replaced.body.codes.length, 1);

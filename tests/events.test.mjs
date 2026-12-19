@@ -29,7 +29,7 @@ const ACCOUNT = await deriveAccount(PHRASE);
    is about, so a separate phrase is enough. */
 const OTHER_ACCOUNT = await deriveAccount(WORDLIST.slice(13, 26).join(' '));
 /* The only field an account may appear as: the prefix of its digest, never the id. */
-const REF = createHash('sha256').update(ACCOUNT.accountId).digest('hex').slice(0, ACCOUNT_REF_HEX);
+const REF = createHash('sha256').update(ACCOUNT.serverId).digest('hex').slice(0, ACCOUNT_REF_HEX);
 const SOURCE = '203.0.113.7';
 const FIELDS = new Set(['event', 'route', 'reason', 'account', 'source', 'retry_after']);
 
@@ -40,7 +40,7 @@ test('one event is one structured record, with the account as a digest prefix', 
     logEvent('signin_failed', {
       route: 'signin',
       reason: 'bad_proof',
-      account: ACCOUNT.accountId
+      account: ACCOUNT.serverId
     })
   );
 
@@ -60,8 +60,8 @@ test('one event is one structured record, with the account as a digest prefix', 
     assert.ok(['string', 'number'].includes(typeof value), 'every field is flat and primitive');
   }
   assert.equal(REF.length, ACCOUNT_REF_HEX);
-  assert.notEqual(REF, ACCOUNT.accountId);
-  assert.equal(await accountRef(ACCOUNT.accountId), REF, 'the same account always gets one handle');
+  assert.notEqual(REF, ACCOUNT.serverId);
+  assert.equal(await accountRef(ACCOUNT.serverId), REF, 'the same account always gets one handle');
 });
 
 test('the sink can be injected, so a caller need not write to the console', async () => {
@@ -129,7 +129,7 @@ function storage() {
 }
 
 /** One account object, with a registry whose answer can be switched to "full". */
-function vaultObject({ full = false, name = ACCOUNT.accountId } = {}) {
+function vaultObject({ full = false, name = ACCOUNT.serverId } = {}) {
   const ctx = { storage: storage(), id: { name } };
   let atCap = full;
   const env = {
@@ -172,9 +172,11 @@ async function read(response) {
 }
 
 /** The blind creation request, which answers the nonce the proof signs. */
-async function blind(vault, authSecret = ACCOUNT.authSecret) {
+async function blind(vault) {
   return read(
-    await vault.fetch(vaultRequest('/account', { accountId: ACCOUNT.accountId, authSecret }))
+    await vault.fetch(
+      vaultRequest('/account', { accountId: ACCOUNT.serverId, proofKey: ACCOUNT.proofKeyText })
+    )
   );
 }
 
@@ -182,12 +184,12 @@ async function provision(harness) {
   const challenge = await blind(harness.vault);
   assert.equal(challenge.status, 428);
 
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
   const created = await read(
     await harness.vault.fetch(
       vaultRequest('/account', {
-        accountId: ACCOUNT.accountId,
-        authSecret: ACCOUNT.authSecret,
+        accountId: ACCOUNT.serverId,
+        proofKey: ACCOUNT.proofKeyText,
         proof
       })
     )
@@ -199,7 +201,7 @@ async function provision(harness) {
 async function failedLogin(harness) {
   const challenge = await read(await harness.vault.fetch(vaultRequest('/challenge')));
   assert.equal(challenge.status, 200);
-  return read(await harness.vault.fetch(vaultRequest('/login', { proof: 'x'.repeat(43) })));
+  return read(await harness.vault.fetch(vaultRequest('/login', { proof: 'x'.repeat(86) })));
 }
 
 test('a failed sign-in writes signin_failed with the reason the object distinguished', async () => {
@@ -278,11 +280,11 @@ test('a lock names the source it counted, as a digest of the value the Worker fo
   const { result, lines } = await withEvents(async () => {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       await harness.vault.fetch(at('/challenge'));
-      const refused = await read(await harness.vault.fetch(at('/login', { proof: 'x'.repeat(43) })));
+      const refused = await read(await harness.vault.fetch(at('/login', { proof: 'x'.repeat(86) })));
       assert.equal(refused.status, 401, `attempt ${attempt}`);
     }
     await harness.vault.fetch(at('/challenge'));
-    return read(await harness.vault.fetch(at('/login', { proof: 'x'.repeat(43) })));
+    return read(await harness.vault.fetch(at('/login', { proof: 'x'.repeat(86) })));
   });
 
   assert.equal(result.status, 429);
@@ -328,7 +330,7 @@ test('a sign-in failure writes a source keyed to the account, not the address al
     assert.equal(challenge.status, 200);
     return read(
       await worker.fetch(
-        api(`/a/${ACCOUNT.accountId}/login`, { method: 'POST', body: { proof: 'x'.repeat(43) } }),
+        api(`/a/${ACCOUNT.accountId}/login`, { method: 'POST', body: { proof: 'x'.repeat(86) } }),
         env
       )
     );
@@ -362,14 +364,14 @@ test('a sign-in failure writes a source keyed to the account, not the address al
 test('a creation refused at the cap writes create_refused cap_full', async () => {
   const harness = vaultObject({ full: true });
   const challenge = await blind(harness.vault);
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
 
   const { result, lines } = await withEvents(async () =>
     read(
       await harness.vault.fetch(
         vaultRequest('/account', {
-          accountId: ACCOUNT.accountId,
-          authSecret: ACCOUNT.authSecret,
+          accountId: ACCOUNT.serverId,
+          proofKey: ACCOUNT.proofKeyText,
           proof
         })
       )
@@ -392,9 +394,9 @@ test('a creation with a bad proof writes create_refused bad_proof', async () => 
     read(
       await harness.vault.fetch(
         vaultRequest('/account', {
-          accountId: ACCOUNT.accountId,
-          authSecret: ACCOUNT.authSecret,
-          proof: 'x'.repeat(43)
+          accountId: ACCOUNT.serverId,
+          proofKey: ACCOUNT.proofKeyText,
+          proof: 'x'.repeat(86)
         })
       )
     )
@@ -766,7 +768,7 @@ test('an unhandled exception writes one server_error and keeps the same 500', as
   const env = workerHarness({ throwOnObject: true });
 
   const { result, lines } = await withEvents(() =>
-    worker.fetch(api(`/a/${ACCOUNT.accountId}/vault`, { method: 'PUT', body: { baseVersion: 0 } }), env)
+    worker.fetch(api(`/a/${ACCOUNT.serverId}/vault`, { method: 'PUT', body: { baseVersion: 0 } }), env)
   );
 
   assert.equal(result.status, 500);
@@ -791,7 +793,7 @@ test('no line carries an account id, a secret, a token, a hostname or a raw addr
     );
     const challenge = await read(await harness.vault.fetch(vaultRequest('/challenge')));
     const login = await read(
-      await harness.vault.fetch(vaultRequest('/login', { proof: 'x'.repeat(43) }))
+      await harness.vault.fetch(vaultRequest('/login', { proof: 'x'.repeat(86) }))
     );
     assert.equal(challenge.status, 200);
     assert.equal(login.status, 401);
@@ -806,11 +808,13 @@ test('no line carries an account id, a secret, a token, a hostname or a raw addr
     if (event.account !== undefined) assert.match(event.account, /^[0-9a-f]{12}$/);
 
     assert.equal(serialized(line).includes(ACCOUNT.accountId), false, 'no account id');
+    assert.equal(serialized(line).includes(ACCOUNT.serverId), false, 'no committed account id');
     assert.equal(serialized(line).includes(ACCOUNT.authSecret), false, 'no auth secret');
     assert.equal(serialized(line).includes(PHRASE), false, 'no phrase');
     assert.equal(serialized(line).includes(SOURCE), false, 'no raw address');
     assert.equal(serialized(line).includes('printer.local'), false, 'no hostname');
-    /* An account id is 22 characters and a secret or token 43; nothing that long may appear. */
+    /* A legacy account id is 22 characters, a committed one 64 hex, and a secret or token 43;
+       nothing that long may appear. */
     assert.doesNotMatch(serialized(line), /[A-Za-z0-9_-]{22}/, 'no identifier-shaped token');
   }
 });
@@ -820,12 +824,12 @@ test('a deletion writes one account_deleted line with the digest, and nothing el
   await provision(harness);
 
   const challenge = await read(await harness.vault.fetch(vaultRequest('/challenge')));
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
   const session = await read(await harness.vault.fetch(vaultRequest('/login', { proof })));
   const token = session.body.token;
 
   const second = await read(await harness.vault.fetch(vaultRequest('/challenge')));
-  const deletion = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, second.body.nonce);
+  const deletion = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, second.body.nonce);
 
   const { lines } = await withEvents(() =>
     harness.vault.fetch(
@@ -849,5 +853,5 @@ test('a deletion writes one account_deleted line with the digest, and nothing el
   assert.equal(serialized(lines[0]).includes(token), false, 'no session token');
   assert.equal(serialized(lines[0]).includes(deletion), false, 'no proof');
   assert.equal(serialized(lines[0]).includes(ACCOUNT.authSecret), false, 'no secret');
-  assert.equal(serialized(lines[0]).includes(ACCOUNT.accountId), false, 'the id itself never leaves');
+  assert.equal(serialized(lines[0]).includes(ACCOUNT.serverId), false, 'the id itself never leaves');
 });
