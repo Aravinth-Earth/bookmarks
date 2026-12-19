@@ -362,7 +362,6 @@ const addCancel = $('add-cancel');
 const addUrl = $('add-url');
 const addName = $('add-name');
 const addCategory = $('add-category');
-const addStart = $('add-start');
 const list = $('list');
 const empty = $('empty');
 const viewHint = $('view-hint');
@@ -413,7 +412,6 @@ let currentSize = readPref(SIZE_KEY, SIZES, 'medium');
 /* How the list is narrowed by category is this page's own state, not vault data: a way of reading the
    list, like the view. `all`, `group`, `category:<key>` (empty key means uncategorised). */
 let categoryView = 'all';
-let lastAddedCategory = '';
 
 /* The manual order and the fact that this device chose Manual are this device's own, like the view:
    no vault write, no merge and no other device reads them. */
@@ -571,14 +569,11 @@ function createCategoryCombo(input, menu) {
 
 const addCategoryCombo = createCategoryCombo(addCategory, $('add-category-options'));
 
-/** The category a new bookmark should start with: the active category filter, else the last one used. */
+/** The category a new bookmark starts with: the active category filter, otherwise none. */
 function addCategoryPreset() {
   const key = categoryFilterKey();
-  if (key !== null) {
-    if (key === '') return '';
-    return listCategories(state.document?.bookmarks ?? []).find((group) => group.key === key)?.label ?? '';
-  }
-  return lastAddedCategory;
+  if (key === null || key === '') return '';
+  return listCategories(state.document?.bookmarks ?? []).find((group) => group.key === key)?.label ?? '';
 }
 
 /** The bookmarks a category view would draw, before sorting. */
@@ -2462,7 +2457,6 @@ async function reconcile() {
 function clearAddForm() {
   addUrl.value = '';
   addName.value = '';
-  addStart.value = '';
   addCategoryCombo.set('');
   addUrl.removeAttribute('aria-invalid');
   addUrl.classList.remove('invalid');
@@ -5587,31 +5581,16 @@ async function handleAdd(event) {
     return;
   }
 
-  /* A count that arrived before this list did: a browser history, an old app, a paper list. It is written as the
-     click count, which is "here, before this device started counting" — not as this device's open slot. A seeded slot
-     is bigger than every number the extension will report for months, so the alignment that mirrors those opens would
-     never fire and the count would freeze at the seed. As a click count, the slot starts at zero and every load after
-     the seed lands on top of it. */
-  const startRaw = addStart.value.trim();
-  const start = startRaw === '' ? 0 : Number(startRaw);
-  if (!Number.isInteger(start) || start < 0 || start > 1_000_000_000) {
-    track('bm:item_add_failed', 'invalid');
-    refuseAdd('The starting count has to be a whole number, zero or more.');
-    return;
-  }
-
   try {
     const { document: next, bookmark } = addBookmark(
       state.document,
-      { url, name, category, ...(start > 0 ? { clickCount: start } : {}) },
+      { url, name, category },
       Date.now
     );
     state.document = next;
-    lastAddedCategory = normaliseCategory(category);
     addUrl.value = '';
     addName.value = '';
     addCategoryCombo.set('');
-    addStart.value = '';
     cancelSearchClear();
     searchInput.value = '';
     render();

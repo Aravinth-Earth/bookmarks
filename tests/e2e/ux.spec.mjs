@@ -814,9 +814,9 @@ test('the category combobox finds or creates a category, and a section Add prefi
     .poll(async () => (await vaultRows(page)).map((row) => row.name))
     .toEqual(['Alpha', 'Beta', 'Gamma']);
 
-  /* The global Add keeps the last category, and typing a new one offers Create. */
+  /* The global Add starts clean after a save; typing a new category offers Create. */
   await page.locator('#add-toggle').click();
-  await expect(page.locator('#add-category')).toHaveValue('Reading');
+  await expect(page.locator('#add-category')).toHaveValue('');
   await page.locator('#add-category').fill('Work');
   const createWork = page.locator('.category-option', { hasText: 'Create “Work”' });
   await expect(createWork).toBeVisible();
@@ -832,16 +832,15 @@ test('the category combobox finds or creates a category, and a section Add prefi
 
   /* Cancelling also clears every typed field, so the next Add starts clean. */
   await page.locator('#add-toggle').click();
+  await expect(page.locator('#add-start')).toHaveCount(0);
   await page.locator('#add-url').fill('https://e2e.local/stale');
   await page.locator('#add-name').fill('Stale name');
-  await page.locator('#add-start').fill('9');
   await page.locator('#add-category').fill('Stale category');
   await page.locator('#add-cancel').click();
   await page.locator('#add-toggle').click();
   await expect(page.locator('#add-url')).toHaveValue('');
   await expect(page.locator('#add-name')).toHaveValue('');
-  await expect(page.locator('#add-start')).toHaveValue('');
-  await expect(page.locator('#add-category')).toHaveValue('Work');
+  await expect(page.locator('#add-category')).toHaveValue('');
 });
 
 test('manual sort moves rows in a single category and inside a grouped category', async ({ page }) => {

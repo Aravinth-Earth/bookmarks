@@ -734,21 +734,11 @@ a:focus-visible {
 
 .add {
     display: grid;
-    /* Address and Name stay the wide columns; Category, Starts at and the actions take one control's worth each, so
-       all five controls share a row instead of pushing the buttons onto a second line. */
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) minmax(0, 1.1fr) minmax(6rem, 8rem) auto;
+    /* Address, Name, Category and the actions share one row; the retired count seed is gone from Add. */
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) minmax(0, 1.1fr) auto;
     gap: var(--space-2, 0.5rem);
     align-items: end;
     padding: var(--space-4, 1rem) 0;
-}
-
-/* The grid gives a starting count one control's width; min-width lets it shrink rather than overflow. */
-.field-start {
-    min-width: 0;
-}
-
-.field-start input {
-    width: 100%;
 }
 
 .add-actions {
