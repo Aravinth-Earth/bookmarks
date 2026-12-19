@@ -827,6 +827,21 @@ test('the category combobox finds or creates a category, and a section Add prefi
   await expect
     .poll(async () => (await page.locator('#list > .category-heading .category-title').allTextContents()))
     .toEqual(['Reading', 'Work']);
+  await expect(page.locator('#add-url')).toHaveValue('');
+  await expect(page.locator('#add-name')).toHaveValue('');
+
+  /* Cancelling also clears every typed field, so the next Add starts clean. */
+  await page.locator('#add-toggle').click();
+  await page.locator('#add-url').fill('https://e2e.local/stale');
+  await page.locator('#add-name').fill('Stale name');
+  await page.locator('#add-start').fill('9');
+  await page.locator('#add-category').fill('Stale category');
+  await page.locator('#add-cancel').click();
+  await page.locator('#add-toggle').click();
+  await expect(page.locator('#add-url')).toHaveValue('');
+  await expect(page.locator('#add-name')).toHaveValue('');
+  await expect(page.locator('#add-start')).toHaveValue('');
+  await expect(page.locator('#add-category')).toHaveValue('Work');
 });
 
 test('manual sort moves rows in a single category and inside a grouped category', async ({ page }) => {

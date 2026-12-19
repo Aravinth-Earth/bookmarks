@@ -2458,6 +2458,17 @@ async function reconcile() {
  * The add form is an action, not furniture: it is closed until it is needed, and it closes
  * again once a bookmark is in. `focus` is off when the caller is about to move focus itself.
  */
+/** Empty the Add form so a cancelled or finished attempt never seeds the next one. */
+function clearAddForm() {
+  addUrl.value = '';
+  addName.value = '';
+  addStart.value = '';
+  addCategoryCombo.set('');
+  addUrl.removeAttribute('aria-invalid');
+  addUrl.classList.remove('invalid');
+  nameTouched = false;
+}
+
 function setAddForm(open, { focus = true } = {}) {
   addForm.hidden = !open;
   addToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -2467,7 +2478,7 @@ function setAddForm(open, { focus = true } = {}) {
   document.body.classList.toggle('adding', open);
   if (open) addCategoryCombo.set(addCategoryPreset());
   else {
-    nameTouched = false;
+    clearAddForm();
     addCategoryCombo.close();
   }
   if (!focus) return;
