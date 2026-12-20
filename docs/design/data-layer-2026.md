@@ -7,9 +7,34 @@ This document is the result of fourteen research passes over the current stack a
 available in 2026. Each decision point has its own options table in the appendix. The body is the
 proposal: what to build, in what order, and what it costs.
 
-> **Status (2026-12-12):** research complete; this is a proposal, not an approved specification.
-> Nothing has been implemented. Open decisions and the current worktree are recorded in
+> **Status (2026-12-21):** research complete; this is a proposal, not an approved specification.
+> Nothing has been implemented. Decisions taken after the draft are recorded below and in
 > [`data-layer-2026-status.md`](./data-layer-2026-status.md).
+
+## Decisions recorded 2026-12-21
+
+These override the draft wherever they disagree with it.
+
+- **No aggregation anywhere.** Capture, import and sync store one row per visit:
+  `{url, visited_ms (UTC), profile_id, source}`. The site/host/segment recording rules leave the
+  capture path; grouping is a read-time query only. Exclusions, pause and incognito stay.
+- **Views.** The default view groups domain → subdomain → pages with counts. The list view keeps
+  every visit and lets the person choose the rollup level. A new insights view reads the same rows
+  (time of day, day, profile, site). Rollup level is a view preference, not a stored rule.
+- **Scope stays local-only by default.** Sync is an invite-gated closed group with no codes issued;
+  no published copy or privacy claim changes. Count cells are not part of the new design.
+- **No data caps.** Collection, retention, import and sync rows are uncapped; transport batches
+  (500 rows per push) are batching, not a limit. A unit quota is deferred until sync opens.
+- **History import is per visit.** `chrome.history.search` lists addresses, then
+  `chrome.history.getVisits` per address yields `{visitId, visitTime}`. Chunked, resumable,
+  `visitId` is the idempotency key, run as a background job with progress. `HISTORY_MAX_ROWS`
+  goes; the extension buffer moves from a `chrome.storage.local` map to an IndexedDB append log.
+- **Legacy rows stay once.** Existing aggregated rows (`url`, `visits`, `lastSeenAt`) are kept as
+  a one-time import marked `legacy: true`: count only, no fabricated timestamps, never expanded
+  into visits.
+- **Storage engine is open.** One engine-neutral API (`appendVisit`, `queryLevel`, `timeBuckets`,
+  `rollups`); benchmark IndexedDB against SQLite-WASM/OPFS at 200k–1M synthetic visits before
+  choosing; SQLite-WASM/OPFS in a worker is the working assumption.
 
 ## The constraint that decides everything
 
