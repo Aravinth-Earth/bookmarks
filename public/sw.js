@@ -13,7 +13,7 @@
  * The API is never cached: a stale vault read would be worse than no answer at all.
  */
 
-const CACHE_NAME = 'bookmarks-5c2bd15e86';
+const CACHE_NAME = 'bookmarks-93581f3f46';
 const SHELL = [
   '/',
   '/index.html',
@@ -54,6 +54,8 @@ const SHELL = [
   '/vendor/noble/utils.js',
   '/vendor/pq/mldsa.js',
   '/collected.js',
+  '/visits.js',
+  '/visit-store.js',
   '/unlock-count.js',
   '/usage.js',
   '/collector.js',

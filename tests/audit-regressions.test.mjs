@@ -102,22 +102,11 @@ test('the rules section appears when the extension answers, not only on the next
   assert.ok((collected.match(/renderRules\(\)/g) ?? []).length >= 2, 'both the empty and the drawn paths');
 });
 
-test('a rule can be changed, and a rule has to name a host', () => {
-  const row = body(APP, 'ruleRow');
-  assert.match(row, /text: 'Change'/, 'a rule row carries Change');
-  assert.match(row, /openRuleDialog\(/, 'and it opens the same dialog');
-
-  const dialog = body(APP, 'openRuleDialog');
-  assert.match(dialog, /Name a site as a hostname/, 'an unshaped site is refused in the dialog');
-  assert.match(dialog, /Name a hostname, or a hostname and a path/, 'an exclusion takes a host, or a host and a path');
-});
-
-test('an exclusion says which target its scope will use', () => {
-  const dialog = body(APP, 'openRuleDialog');
-  assert.match(dialog, /Never collect \$\{host\} and every subdomain/, 'site scope names the host');
-  assert.match(dialog, /Never collect exactly \$\{host\}/, 'host scope says exactly');
-  assert.match(dialog, /and pages under it/, 'path scope says what it covers');
-  assert.match(dialog, /placeholders\[select\.value\]/, 'the example follows the scope');
+test('an exclusion row removes the exclusion and keeps the list in step', () => {
+  const row = body(APP, 'exclusionRow');
+  assert.match(row, /ruleRemove\(/, 'an exclusion row carries Remove');
+  assert.match(row, /setCollectorPrefs\(\{ exclude:/, 'removing rewrites the exclusion list');
+  assert.doesNotMatch(APP, /function ruleRow\(/, 'the recording-rule row is gone');
 });
 
 test('a rule row gives its explanation the full card on a phone', () => {
@@ -133,11 +122,9 @@ test('a rule row gives its explanation the full card on a phone', () => {
   );
 });
 
-test('an exclusion can be changed without taking back its keep choice', () => {
+test('an exclusion keeps its keep choice in the row text', () => {
   const row = body(APP, 'exclusionRow');
-  assert.match(row, /text: 'Change'/, 'an exclusion row carries Change');
-  assert.match(row, /openRuleDialog\(\{ mode: 'exclude'/, 'it opens the exclusion dialog');
-  assert.match(row, /\.\.\.\(rule\.keepRows \? \{ keepRows: true \} : \{\}\)/, 'the keep choice is carried over');
+  assert.match(row, /rule\.keepRows \? ' · what was counted stays'/, 'the keep choice is still named');
 });
 
 test('a preference that changes the pane status repaints it', () => {
@@ -156,9 +143,12 @@ test('two pages of one host are told apart in the pills view', () => {
   assert.match(row, /disambiguate \? item\.label : host/, 'a repeated host names the page itself');
 });
 
-test('a rule removed in settings leaves the page with its rule', () => {
+test('the settings pane lists exclusions and repaints in place', () => {
   const settings = body(APP, 'openSettings');
-  assert.equal((settings.match(/row\.remove\(\)/g) ?? []).length, 2, 'the site rule and the exclusion both leave');
+  assert.match(settings, /heading\('Exclusions'\)/, 'exclusions have their own heading');
+  assert.match(settings, /collector\.exclude\.map/, 'each exclusion is drawn');
+  assert.match(settings, /repaintSettings\(\)/, 'and the pane is redrawn in place');
+  assert.doesNotMatch(settings, /addSiteRule/, 'no recording rule is offered');
 });
 
 test('the collected checkbox is a 24 px target around a 13 px box', () => {
@@ -222,11 +212,9 @@ test('a tab whose vault was cleared by another tab asks to create, not to unlock
   assert.match(watch, /await lockVault\(\{ broadcast: false \}\)/, 'a lock without a clear still drops the key');
 });
 
-test('the address limit the vault starts with is one the select can show', () => {
-  const app = APP;
-  assert.match(app, /const COLLECTOR_DEFAULTS = \{[^}]*maxEntries: 20000/, 'the default is 20,000');
-  const list = app.slice(app.indexOf("'Keep at most'"), app.indexOf("'No limit'", app.indexOf("'Keep at most'")));
-  assert.match(list, /\['20000', '20,000 addresses'\]/, 'and the control offers it');
+test('the collector defaults carry no cap and default to the grouped view', () => {
+  assert.match(APP, /const COLLECTOR_DEFAULTS = \{ minVisits: 1, level: 'grouped' \}/);
+  assert.doesNotMatch(APP, /maxEntries|retentionDays|dailyCap/, 'no cap or retention control is left');
 });
 
 test('the bar writes its exclusions through the one function that knows the scopes', () => {
@@ -236,12 +224,10 @@ test('the bar writes its exclusions through the one function that knows the scop
   assert.match(exclude, /exclusionValue\(row\.url, scope\)/);
 });
 
-test('a rule saved from Settings stays on the pane that asked for it', () => {
+test('an exclusion saved from Settings stays on the pane that asked for it', () => {
   const settings = body(APP, 'openSettings');
-  const site = settings.slice(settings.indexOf('async function addSiteRule'), settings.indexOf('async function addExclusion'));
   const exclusion = settings.slice(settings.indexOf('async function addExclusion'), settings.indexOf('async function addExclusion') + 900);
-  assert.doesNotMatch(site, /modal\.close\(\)/, 'adding a site rule does not shut the page and clear its route');
-  assert.doesNotMatch(exclusion, /modal\.close\(\)/, 'nor does adding an exclusion');
+  assert.doesNotMatch(exclusion, /modal\.close\(\)/, 'adding an exclusion does not shut the page and clear its route');
   assert.match(settings, /repaintSettings\(\)/, 'the pane is redrawn in place');
 });
 

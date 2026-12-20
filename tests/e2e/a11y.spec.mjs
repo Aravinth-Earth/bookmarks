@@ -491,14 +491,10 @@ test('the settings sheet names every control, including the collected-link ones'
 
   const names = (await axTree(page)).map((node) => node.name);
   for (const wanted of [
-    'Record each site as',
-    'Group by domain',
+    'Show collected links as',
     'Include private windows',
-    'Keep collected links for',
-    'Keep at most',
-    'New addresses a day',
+    'Pause collecting',
     'Show rows seen at least',
-    'Add a site rule',
     'Exclude a site or a page'
   ]) {
     expect(
@@ -508,19 +504,13 @@ test('the settings sheet names every control, including the collected-link ones'
   }
 });
 
-test('the site-rule and exclusion dialogs name their field and their scope, and give focus back', async ({
+test('the exclusion dialog names its field and its scope, and gives focus back', async ({
   page
 }) => {
   await createVault(page);
   await addBookmark(page, { url: 'https://example.com/one', name: 'One' });
 
   const cases = [
-    {
-      item: /^Add a site rule/,
-      title: 'Record a site differently',
-      field: 'Site',
-      scope: 'How to record this site'
-    },
     {
       item: /^Exclude a site or a page/,
       title: 'Never collect this',

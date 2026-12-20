@@ -23,28 +23,29 @@ all; sync only ever moves the sealed blob.
 
 ## Collected links (an optional extension)
 
-Beside the vault there is an optional companion extension, in `extension/`. Installed, it counts the addresses this
-browser opens and lists them under the vault's own list as a second section, where the ones worth keeping can be
-added. It is a separate, opt-in install: the vault works exactly as it does without it.
+Beside the vault there is an optional companion extension, in `extension/`. Installed, it records each page this
+browser opens with the moment it happened and lists them under the vault's own list as a second section, where the
+ones worth keeping can be added. It is a separate, opt-in install: the vault works exactly as it does without it.
 
-Nothing collected is in the vault until it is added. The list lives in the extension's own local storage, is never
-synced, and cannot reach the sealed blob on its own — so it is local only whether or not sync is on. Turning it on,
-how long and how many rows are kept, what each site is recorded as, and what is never collected are all decided in
-Settings → Collected links inside the vault, sealed with the vault and pushed to the extension.
+Nothing collected is in the vault until it is added. The visit log lives in the extension's own local storage
+(IndexedDB), is never synced, and cannot reach the sealed blob on its own — so it is local only whether or not sync
+is on. Turning it on, what is never collected, and whether private windows count are decided in Settings →
+Collected links inside the vault, sealed with the vault and pushed to the extension.
 
-A visit is counted against the hostname — a domain and each of its subdomains are their own row, and the page is
-not recorded — so a site whose addresses multiply (a video, a post) does not grow the list. A site can ask for a
-narrower slice instead (one row per profile or per repository) from Settings, and a site can ask for pages back.
-Rules apply from the moment they are saved.
+Every visit is stored as its own row: the full address and the UTC moment it loaded. Nothing is folded or capped at
+capture. The list groups the visits by site, subdomain and page when it is read, and the view selector switches
+between that grouped view, every page, subdomains only and sites only. An insights view counts the same visits by
+site, hour, day and profile.
 
 The extension asks for `tabs` (the permission a browser describes as reading your browsing history), `storage`,
-`alarms`, and `history`; and makes no network request at all. `tabs` and `alarms` count a page load and apply the
-retention window. `history` is spent on one action a person presses — **Bring in this profile's history** — and is
-never read at install, on a timer, or in the background. `npm run check` fails if any of that stops being true.
+`alarms`, `unlimitedStorage`, and `history`; and makes no network request at all. `tabs` records a page load and
+`alarms` applies the exclusions every six hours. `history` is spent on one action a person presses — **Bring in
+this profile's history** — and is never read at install, on a timer, or in the background. `npm run check` fails
+if any of that stops being true.
 
-The tabs already open when the extension is installed, or when collection is switched on, are counted once into the
-local list. The vault holds nothing until a row is added; adding a row the vault already holds merges this device's
-count into the existing bookmark, and the local row stays, so later visits keep arriving.
+The tabs already open when the extension is installed, or when collection is switched on, are recorded once into
+the local list. The vault holds nothing until a row is added; adding a row the vault already holds merges this
+device's count into the existing bookmark, and the visit log stays, so later visits keep arriving.
 
 Install steps for both browser families — Chromium-based desktop browsers and Firefox desktop — are maintained at
 <https://bookmarks.332321.xyz/docs/releases>. A release carries both parcels, built from `extension/` by

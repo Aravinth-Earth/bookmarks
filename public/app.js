@@ -103,7 +103,9 @@ import { SyncClient, SyncError, describeSyncFailure } from './sync.js';
 import { DEFAULT_VIEW, VIEW_NAMES, isView, nextView, viewToggleState } from './views.js';
 import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp } from './stamps.js';
 import { createBridge, isSnapshot } from './collector.js';
-import { DEFAULT_ORDER, ORDERS, addressLabel, barState, exclusionValue, fold, openCounts, siteOf, summarise } from './collected.js';
+import { DEFAULT_ORDER, ORDERS, barState, exclusionValue, openCounts, siteOf } from './collected.js';
+import { createVisitStore } from './visit-store.js';
+import { displayRows, foldVisits, legacyTotal, summariseVisits, timeBuckets } from './visits.js';
 
 /* Domain events: what a click cannot describe. One funnel per page module; the guard stays here so
    no call site has to repeat it and no call site can name a bookmark, a phrase or a file. */
@@ -377,6 +379,9 @@ const collectedScope = $('collected-scope');
 const collectedAddButton = $('collected-add');
 const collectedDismissButton = $('collected-dismiss');
 const collectedExcludeButton = $('collected-exclude');
+const collectedLevel = $('collected-level');
+const collectedLegacy = $('collected-legacy');
+const collectedInsights = $('collected-insights');
 const vaultStatus = $('vault-status');
 const status = $('status');
 const syncRefusal = $('sync-refusal');
@@ -2667,11 +2672,11 @@ function askAboutCollection() {
     title: 'Set up collected links',
     body: [
       el('p', {
-        text: '“Bookmarks — collected links” is installed. It can keep the address of every page this browser opens, ' +
-          'and how often you opened it, so the pages you really use are here to keep.'
+        text: '“Bookmarks — collected links” is installed. It can keep each page this browser opens with the moment ' +
+          'it opened, so the pages you really use are here to keep.'
       }),
       el('ul', {}, [
-        el('li', { text: 'Only the address and a count: no titles, no page contents, no referrer.' }),
+        el('li', { text: 'The address and the time of each visit: no titles, no page contents, no referrer.' }),
         el('li', {
           text: 'It stays on this device. Nothing reaches this vault until you add it, and nothing leaves the device ' +
             'at all.'
@@ -2703,40 +2708,22 @@ function askAboutCollection() {
   });
 }
 
-/** The three answers that make the difference between "it records everything forever" and "it does what I want". */
+/** The one choice worth asking beside the switch: whether private windows count too. */
 function askAboutDefaults() {
   setCollectorPrefs({ enabled: true });
-
-  const retention = el(
-    'select',
-    {},
-    [
-      [7, 'A week'],
-      [30, 'A month'],
-      [60, 'Two months'],
-      [365, 'A year'],
-      [0, 'Until I clear them']
-    ].map(([value, text]) => el('option', { value: String(value), text }))
-  );
-  retention.value = String(collectorPrefs().retentionDays);
-  retention.addEventListener('change', () => setCollectorPrefs({ retentionDays: Number(retention.value) }));
 
   const privateBox = el('input', { type: 'checkbox' });
   privateBox.checked = collectorPrefs().includeIncognito;
   privateBox.addEventListener('change', () => setCollectorPrefs({ includeIncognito: privateBox.checked }));
 
   const modal = openModal({
-    title: 'How much should it keep?',
+    title: 'What will it keep?',
     body: [
       el('p', {
-        text: 'A visit counts against the hostname: a domain and each of its subdomains are their own row, and the ' +
-          'page is not kept. In Settings a site can ask for a different slice, and a site, a hostname or a single ' +
-          'path can be left out entirely.'
+        text: 'Every page you open is kept as one visit, with its address and the moment it happened. The list groups ' +
+          'them by site, hostname and page when you read it, and you can choose a different grouping in the list. ' +
+          'A site, a hostname or a path can be left out entirely.'
       }),
-      el('label', { class: 'settings-item settings-control' }, [
-        el('strong', { text: 'Keep collected links for' }),
-        retention
-      ]),
       el('label', { class: 'settings-item settings-control' }, [
         el('strong', { text: 'Include private windows' }),
         el('span', { text: 'The browser also has to allow this extension in private windows.' }),
@@ -4330,7 +4317,10 @@ function render() {
 /* The extension is optional, so every answer can be nothing at all: a request that resolves to null means no
    extension, or one that is disabled, and the section stays hidden rather than announcing an absence. */
 const collectorBridge = createBridge();
+const visitStore = createVisitStore();
 let collectedSnapshot = null;
+let collectedVisits = [];
+let collectedLegacyRows = [];
 let collectedTimer = null;
 
 /** What the section would draw, in one string: the same answer must not repaint the list. */
@@ -4339,9 +4329,7 @@ function collectedKey(snapshot) {
 
   /* The settings are part of the shape of what is drawn, not only of what is counted: switching collection on or off
      changes whether the section appears at all, and the section used to stay as it was until the page was reloaded. */
-  return `${snapshot.policy?.enabled === true ? 'on' : 'off'}|${snapshot.items.length}|${snapshot.items
-    .map((item) => `${item.url}:${item.visits}`)
-    .join(',')}`;
+  return `${snapshot.policy?.enabled === true ? 'on' : 'off'}|${snapshot.seq ?? 0}|${snapshot.items.length}|${collectedVisits.length}`;
 }
 
 let collectedFingerprint = null;
@@ -4372,13 +4360,29 @@ let collectorPresent = false;
 let collectorOutdated = false;
 
 async function loadCollected() {
-  const reply = await collectorBridge.request();
+  const since = await visitStore.lastSeq();
+  const reply = await collectorBridge.request(since);
   const next = isSnapshot(reply) ? reply : null;
   /* Truthiness, not `!== null`: a bridge that is absent answers `undefined` on some paths, and `undefined !== null`
      was enough to show every control to a browser with nothing installed. */
   const wasPresent = collectorPresent;
   collectorPresent = Boolean(next);
   collectorOutdated = !collectorPresent && collectorBridge.outdated();
+
+  if (next !== null) {
+    if (next.reset === true) {
+      await visitStore.clear();
+      collectedVisits = [];
+    }
+    const incoming = Array.isArray(next.visits) ? next.visits : [];
+    if (incoming.length > 0) await visitStore.append(incoming);
+    collectedVisits = await visitStore.all();
+    collectedLegacyRows = (next.items ?? []).filter((item) => item.legacy === true);
+  } else {
+    collectedVisits = [];
+    collectedLegacyRows = [];
+  }
+
   const key = collectedKey(next);
   const countsMoved = applyOpenCounts(next);
 
@@ -4430,12 +4434,11 @@ collectorBridge.onChange(() => {
   }, 200);
 });
 
-/* Everything about collection is a vault preference: whether it runs, what a site is recorded as, whether the list
-   is grouped, and what is excluded. It is sealed with the vault, travels with the phrase, and is pushed to the
-   extension whenever it changes — the page is the only writer of that policy. */
-/* The bounds are the same defaults the extension ships with: a list that keeps itself in check unless the person
-   says otherwise, and a zero that means "no limit" for anyone who wants that. */
-const COLLECTOR_DEFAULTS = { retentionDays: 365, maxEntries: 20000, dailyCap: 0, minVisits: 1 };
+/* Everything about collection is a vault preference: whether it runs, whether private windows count, which sites
+   are excluded, and how the list is rolled up. It is sealed with the vault, travels with the phrase, and is pushed
+   to the extension whenever it changes — the page is the only writer of that policy. */
+const COLLECTOR_DEFAULTS = { minVisits: 1, level: 'grouped' };
+const COLLECTOR_LEVELS = ['grouped', 'addresses', 'hosts', 'domains'];
 
 function collectorPrefs() {
   const prefs = state.document?.prefs?.collector ?? {};
@@ -4445,45 +4448,11 @@ function collectorPrefs() {
     enabled: prefs.enabled === true,
     includeIncognito: prefs.includeIncognito === true,
     grouped: prefs.grouped === true,
-    sites: Array.isArray(prefs.sites) ? prefs.sites : [],
+    level: COLLECTOR_LEVELS.includes(prefs.level) ? prefs.level : COLLECTOR_DEFAULTS.level,
     exclude: Array.isArray(prefs.exclude) ? prefs.exclude : [],
-    retentionDays: bounded(prefs.retentionDays, COLLECTOR_DEFAULTS.retentionDays),
-    maxEntries: bounded(prefs.maxEntries, COLLECTOR_DEFAULTS.maxEntries),
-    dailyCap: bounded(prefs.dailyCap, COLLECTOR_DEFAULTS.dailyCap),
     minVisits: Number.isInteger(prefs.minVisits) && prefs.minVisits >= 1 ? prefs.minVisits : COLLECTOR_DEFAULTS.minVisits,
     historyImportedAt: typeof prefs.historyImportedAt === 'string' ? prefs.historyImportedAt : null
   };
-}
-
-/** The site rules in the extension's words. Settings reads the vault's three levels; the policy names them. */
-/** Whether a site is a code host, where a section is an owner and a repository. */
-function isRepositoryHost(site) {
-  const labels = String(site ?? '').toLowerCase().split('.').filter(Boolean);
-  return labels.slice(-2).join('.') === 'github.com';
-}
-
-/* Rules that ship with the app, because the addresses they are about are the ones a person collects most and the
-   default (one row per hostname) throws away the part that tells them apart. They are shown in the rules list, can be
-   changed, and a person's own rule for the same site wins. */
-export const DEFAULT_SITE_RULES = Object.freeze([
-  { site: 'github.com', level: 'segments', depth: 2, note: 'each repository keeps its own count' },
-  { site: 'youtube.com', level: 'host', note: 'a video opened twice is not two rows' },
-  { site: 'x.com', level: 'segments', depth: 1, note: 'each person is counted once' }
-]);
-
-function policyLevels() {
-  const mine = collectorPrefs().sites.map((rule) => {
-    const entry = { site: rule.site, level: LEVEL_TO_POLICY[rule.level] ?? 'host' };
-    if (entry.level === 'segment') entry.depth = rule.depth === 2 ? 2 : 1;
-    return entry;
-  });
-  const named = new Set(mine.map((rule) => rule.site));
-  const defaults = DEFAULT_SITE_RULES.filter((rule) => !named.has(rule.site)).map((rule) => ({
-    site: rule.site,
-    level: rule.level === 'segments' ? 'segment' : rule.level,
-    ...(rule.level === 'segments' ? { depth: rule.depth } : {})
-  }));
-  return [...mine, ...defaults];
 }
 
 /**
@@ -4502,11 +4471,10 @@ function collectorStatusText() {
   /* The pane's one status line carries the size of the list it is talking about, so a person can
      tell an empty collection from a full one without scrolling to the rows. */
   const count = (() => {
-    if (!collectedSnapshot || !Array.isArray(collectedSnapshot.items)) return '';
-    const totals = summarise(collectedSnapshot.items, collectedHeld(), policyLevels());
-    if (totals.addresses === 0) return '';
+    if (collectedVisits.length === 0) return '';
+    const totals = summariseVisits(collectedVisits);
     const addresses = `${totals.addresses} ${totals.addresses === 1 ? 'address' : 'addresses'}`;
-    const visits = `${totals.visits} ${totals.visits === 1 ? 'visit' : 'visits'}`;
+    const visits = `${totals.total} ${totals.total === 1 ? 'visit' : 'visits'}`;
     return ` · ${addresses} · ${visits}`;
   })();
 
@@ -4514,7 +4482,7 @@ function collectorStatusText() {
     return `Paused until ${formatClock(pausedNow)} — new visits are not counted${count}`;
   }
   return collectorPrefs().enabled
-    ? `Counting addresses on this device${count}`
+    ? `Counting visits on this device${count}`
     : `Collection is off — new visits are not counted${count}`;
 }
 
@@ -4540,17 +4508,13 @@ function setCollectorPrefs(patch) {
   refreshCollectorStatus();
 }
 
-/** Tell the extension what to count, how, and what to leave out. */
+/** Tell the extension what to count and what to leave out. Grouping is a view preference and is not sent. */
 function pushCollectorPolicy(attempt = 0) {
   const prefs = collectorPrefs();
   void collectorBridge.setPolicy({
     enabled: prefs.enabled,
     includeIncognito: prefs.includeIncognito,
-    levels: policyLevels(),
     exclude: prefs.exclude,
-    retentionDays: prefs.retentionDays,
-    maxEntries: prefs.maxEntries,
-    dailyCap: prefs.dailyCap,
     minVisits: prefs.minVisits,
     pausedUntil: pausedNow > Date.now() ? pausedNow : 0
   }).then((reply) => {
@@ -4570,27 +4534,11 @@ function pushCollectorPolicy(attempt = 0) {
    both. "Group by domain" is the one choice the toolbar has no room for, so it lives in Settings. */
 const SORT_TO_ORDER = { clicks: 'visits', lastClicked: 'recent', recent: 'recent', name: 'name' };
 
-/* The vault's words for the three levels and the three exclusion scopes, used by Settings. */
-const RECORD_LABELS = {
-  hosts: 'one row per hostname',
-  domains: 'one row for the whole site',
-  addresses: 'every page',
-  segments: 'one row per section (a profile, a repository)'
-};
+/* The vault's words for the three exclusion scopes, used by Settings. */
 const EXCLUDE_LABELS = { site: 'the site and its subdomains', host: 'this hostname', path: 'this path and below' };
 
-/* The policy's field names are the fold's level names; Settings reads and writes those same three words. */
-const LEVEL_TO_POLICY = { domains: 'site', hosts: 'host', addresses: 'address', segments: 'segment' };
-const POLICY_TO_LEVEL = { site: 'domains', host: 'hosts', address: 'addresses', segment: 'segments' };
-
 function collectedOrder() {
-  return collectorPrefs().grouped ? 'domain' : SORT_TO_ORDER[sortInput.value] ?? 'visits';
-}
-
-function collectedMatches(item, query) {
-  const needle = query.trim().toLowerCase();
-  if (needle === '') return true;
-  return `${item.url} ${item.host ?? ''}`.toLowerCase().includes(needle);
+  return SORT_TO_ORDER[sortInput.value] ?? 'visits';
 }
 
 /* Whether this browser allows the extension in Incognito, and the line Settings shows for it. The toggle is the
@@ -4649,19 +4597,19 @@ async function importProfileHistory() {
 
   /* A count this page cannot read is not an import. It used to reach the sentence as `undefined` and still stamp the
      device as "history already brought in", which then hid the row that would have tried again. */
-  const keys = ['imported', 'merged', 'excluded', 'capped', 'invalid'];
+  const keys = ['imported', 'duplicate', 'excluded', 'invalid'];
   const usable = keys.every((key) => Number.isInteger(reply.counts[key]) && reply.counts[key] >= 0);
   if (!usable) {
     announce('The extension sent counts this page cannot read. Update it, then try again.', { duration: 8000 });
     return;
   }
 
-  const { imported, merged, excluded, capped, invalid } = reply.counts;
+  const { imported, duplicate, excluded, invalid } = reply.counts;
   setCollectorPrefs({ historyImportedAt: new Date().toISOString() });
   announce(
-    `History: ${imported} addresses brought in, ${merged} merged with rows already there` +
-      (excluded ? `, ${excluded} left out by your rules` : '') +
-      (capped ? `, ${capped} over the list limit` : '') +
+    `History: ${imported} visits brought in` +
+      (duplicate ? `, ${duplicate} already in the list` : '') +
+      (excluded ? `, ${excluded} left out by your exclusions` : '') +
       (invalid ? `, ${invalid} unreadable` : '') +
       '.'
   );
@@ -4672,18 +4620,17 @@ function collectedHeld() {
   return (state.document?.bookmarks ?? []).map((bookmark) => bookmark.url);
 }
 
-/** The extension's rows the vault does not already hold, folded into the level and order this build shows. */
+/** The rows the collected section draws: a read-time query over the local visit log. */
 function collectedRows() {
   if (collectedSnapshot?.policy?.enabled !== true) return [];
 
   const prefs = collectorPrefs();
-  const items = collectedSnapshot.items.filter((item) => collectedMatches(item, searchInput.value));
-
-  return fold(items, {
-    level: prefs.level,
+  return displayRows(collectedVisits, {
+    mode: prefs.level,
     order: collectedOrder(),
     held: collectedHeld(),
-    levels: policyLevels()
+    minVisits: prefs.minVisits,
+    query: searchInput.value
   });
 }
 
@@ -5031,6 +4978,10 @@ collectedBar.addEventListener('click', (event) => {
   }
 });
 
+collectedLevel?.addEventListener('change', () => {
+  setCollectorPrefs({ level: collectedLevel.value });
+});
+
 collectedList.addEventListener('change', (event) => {
   const all = event.target.closest?.('#collected-all');
   if (all) {
@@ -5050,184 +5001,12 @@ collectedList.addEventListener('change', (event) => {
   updateCollectedBar();
 });
 
-/* ---- the rules, where the list is ------------------------------------------------------- */
+/* ---- exclusions, where the list is ------------------------------------------------------- */
 
 const rulesSection = $('rules');
 const rulesList = $('rules-list');
-const ruleAddButton = $('rule-add');
-const ruleExcludeButton = $('rule-exclude');
-
-const LEVEL_TEXT = {
-  hosts: 'one row per hostname',
-  domains: 'one row for the whole site',
-  segments: 'one row per section',
-  addresses: 'every page'
-};
-
-/** How many collected rows and bookmarks a site rule would touch, said before it is saved. */
-function rulePreview(site) {
-  const name = String(site ?? '').toLowerCase();
-  if (name === '') return '';
-  const covers = (host) => host === name || String(host ?? '').endsWith(`.${name}`);
-  const collected = (collectedSnapshot?.items ?? []).filter((item) => covers(item.host)).length;
-  const bookmarks = (state.document?.bookmarks ?? []).filter((bookmark) => covers(bookmark.hostname)).length;
-  return `${collected} collected ${collected === 1 ? 'address' : 'addresses'} · ${bookmarks} ${
-    bookmarks === 1 ? 'bookmark' : 'bookmarks'
-  } match.`;
-}
-
-function openRuleDialog({ mode, value = '', choice = '' }) {
-  return new Promise((resolve) => {
-    const excluding = mode === 'exclude';
-    const field = el('input', { type: 'text', value, placeholder: excluding ? 'bank.example' : 'youtube.com', 'aria-label': excluding ? 'Site, hostname or path' : 'Site' });
-    const options = excluding
-      ? [['site', 'The site and every subdomain'], ['host', 'Exactly this hostname'], ['path', 'This hostname and this path']]
-      : [['hosts', 'One row per hostname'], ['domains', 'One row for the whole site'], ['segments', 'One row per section (a profile, a repository)'], ['addresses', 'Every page']];
-    const select = el('select', { 'aria-label': excluding ? 'What to exclude' : 'How to record this site' }, options.map(([v, t]) => el('option', { value: v, text: t })));
-    if (choice !== '') select.value = choice;
-    const preview = el('p', { class: 'field-hint', text: '' });
-    const effect = el('p', { class: 'field-hint exclusion-effect', hidden: true });
-    const error = el('p', { class: 'form-error', role: 'alert', hidden: true });
-    const placeholders = { site: 'bank.example', host: 'www.bank.example', path: 'bank.example/statements' };
-    const sitePart = (raw) => raw.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/[/?#].*$/, '').replace(/:\d+$/, '');
-    const previewFor = (raw) => rulePreview(excluding ? sitePart(raw) : raw);
-
-    /* The scope decides what the field means, so the example and the effect sentence follow it. A
-       path typed under "the site and every subdomain" is stripped to its host when saved; saying
-       which host that is here keeps the sentence truthful. */
-    const describeExclusion = () => {
-      if (!excluding) return;
-      const typed = field.value.trim().toLowerCase();
-      const shown = typed.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/+$/, '');
-      const host = sitePart(shown);
-      if (host === '') {
-        effect.textContent = '';
-        effect.hidden = true;
-        return;
-      }
-      effect.hidden = false;
-      effect.textContent = select.value === 'site'
-        ? `Never collect ${host} and every subdomain.`
-        : select.value === 'host'
-          ? `Never collect exactly ${host}.`
-          : shown === host
-            ? `Never collect ${host}.`
-            : `Never collect ${shown} and pages under it.`;
-    };
-
-    preview.textContent = previewFor(value);
-    field.addEventListener('input', () => {
-      preview.textContent = previewFor(field.value.trim().toLowerCase());
-      describeExclusion();
-    });
-    select.addEventListener('change', () => {
-      if (excluding) field.placeholder = placeholders[select.value] ?? 'bank.example';
-      describeExclusion();
-    });
-    field.placeholder = excluding ? placeholders[select.value] ?? 'bank.example' : 'youtube.com';
-    describeExclusion();
-
-    const finish = (answer) => {
-      closeModal();
-      resolve(answer);
-    };
-    const save = el('button', { class: 'button button-primary', type: 'button', text: mode === 'exclude' ? 'Stop collecting' : 'Save' });
-    const cancel = el('button', { class: 'button button-quiet', type: 'button', text: 'Cancel' });
-    save.addEventListener('click', () => {
-      const site = field.value.trim().toLowerCase();
-      /* A rule names a host, or a host and a path for an exclusion. Anything else would be stored and never match. */
-      const shaped = mode === 'exclude'
-        ? /^[a-z0-9.-]+(?:\/[^\s]*)?$/.test(site)
-        : /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$|^localhost$/.test(site);
-      if (!shaped) {
-        error.textContent = mode === 'exclude'
-          ? 'Name a hostname, or a hostname and a path — no spaces.'
-          : 'Name a site as a hostname, like youtube.com — no spaces or slashes.';
-        error.hidden = false;
-        field.setAttribute('aria-invalid', 'true');
-        field.focus();
-        return;
-      }
-      finish({ value: site, choice: select.value });
-    });
-    cancel.addEventListener('click', () => finish(null));
-
-    openModal({
-      title: excluding ? 'Never collect this' : 'Record a site differently',
-      body: [
-        el('label', { class: 'field' }, [el('span', { class: 'field-label', text: excluding ? 'Site, hostname or path' : 'Site' }), field]),
-        el('label', { class: 'field' }, [el('span', { class: 'field-label', text: excluding ? 'What to exclude' : 'How to count it' }), select]),
-        effect,
-        preview,
-        error
-      ],
-      actions: [cancel, save]
-    });
-    field.focus();
-  });
-}
-
-function saveRule(mode, answer) {
-  if (answer === null) return;
-  const prefs = collectorPrefs();
-  if (mode === 'exclude') {
-    const entry = { scope: answer.choice, value: answer.value };
-    setCollectorPrefs({ exclude: [...prefs.exclude.filter((rule) => !(rule.scope === entry.scope && rule.value === entry.value)), entry] });
-    announce(`No longer collecting ${entry.value}.`);
-    return;
-  }
-  const rule = { site: answer.value, level: answer.choice };
-  if (answer.choice === 'segments') rule.depth = isRepositoryHost(answer.value) ? 2 : 1;
-  setCollectorPrefs({ sites: [...prefs.sites.filter((entry) => entry.site !== rule.site), rule] });
-  announce(`Recording ${rule.site} as ${LEVEL_TEXT[rule.level] ?? rule.level}.`);
-}
-
-function ruleRemove(label, run) {
-  const button = el('button', { class: 'button button-quiet rule-remove', type: 'button', text: 'Remove' });
-  button.setAttribute('aria-label', label);
-  button.addEventListener('click', run);
-  return button;
-}
-
-function ruleRow({ site, level, depth, note, kind }) {
-  const change = el('button', { class: 'button button-quiet rule-change', type: 'button', text: 'Change' });
-  change.setAttribute('aria-label', `Change how ${site} is recorded`);
-  change.addEventListener('click', async () => {
-    const answer = await openRuleDialog({ mode: 'record', value: site, choice: level });
-    saveRule('record', answer);
-  });
-
-  return el('div', { class: 'settings-item settings-rule' }, [
-    el('strong', { text: site }),
-    el('span', {
-      text: `${LEVEL_TEXT[level] ?? level}${level === 'segments' && depth === 2 ? ' — two parts' : ''}${note ? ` · ${note}` : ''}`
-    }),
-    kind === 'default'
-      ? el('span', { class: 'rule-tools' }, [el('span', { class: 'pill', text: 'Default' }), change])
-      : el('span', { class: 'rule-tools' }, [
-          change,
-          ruleRemove(`Stop recording ${site} differently`, () => {
-            setCollectorPrefs({ sites: collectorPrefs().sites.filter((entry) => entry.site !== site) });
-          })
-        ])
-  ]);
-}
 
 function exclusionRow(rule) {
-  const change = el('button', { class: 'button button-quiet rule-change', type: 'button', text: 'Change' });
-  change.setAttribute('aria-label', `Change what is excluded for ${rule.value}`);
-  change.addEventListener('click', async () => {
-    const answer = await openRuleDialog({ mode: 'exclude', value: rule.value, choice: rule.scope });
-    if (answer === null) return;
-    /* Changing a rule is not a reason to take back — or start deleting — what it already decided about the rows it
-       covers; the keep or delete choice is carried over from the rule being changed. */
-    const next = collectorPrefs()
-      .exclude.filter((entry) => entry !== rule && !(entry.scope === answer.choice && entry.value === answer.value))
-      .concat({ scope: answer.choice, value: answer.value, ...(rule.keepRows ? { keepRows: true } : {}) });
-    setCollectorPrefs({ exclude: next });
-    announce(`Excluding ${answer.value} as ${answer.choice}.`);
-  });
-
   return el('div', { class: 'settings-item settings-rule' }, [
     el('strong', { text: rule.value }),
     el('span', {
@@ -5236,7 +5015,6 @@ function exclusionRow(rule) {
       }`
     }),
     el('span', { class: 'rule-tools' }, [
-      change,
       ruleRemove(`Stop excluding ${rule.value}`, () => {
         setCollectorPrefs({ exclude: collectorPrefs().exclude.filter((entry) => entry !== rule) });
       })
@@ -5246,41 +5024,99 @@ function exclusionRow(rule) {
 
 function renderRules() {
   if (!rulesSection) return;
+  const prefs = collectorPrefs();
   if (!state.document || !collectorPresent || currentView !== 'list') {
     rulesSection.hidden = true;
     return;
   }
-
-  const prefs = collectorPrefs();
-  const defaults = DEFAULT_SITE_RULES.filter((rule) => !prefs.sites.some((mine) => mine.site === rule.site));
-  const rows = [
-    ...defaults.map((rule) => ruleRow({ ...rule, kind: 'default' })),
-    ...prefs.sites.map((rule) => ruleRow({ ...rule, kind: 'user' })),
-    ...prefs.exclude.map(exclusionRow)
-  ];
-
-  rulesList.replaceChildren(...(rows.length > 0 ? rows : [el('p', { class: 'field-hint', text: 'No rules yet. The list below is counted one row per hostname.' })]));
+  rulesList.replaceChildren(
+    ...(prefs.exclude.length > 0
+      ? prefs.exclude.map(exclusionRow)
+      : [el('p', { class: 'field-hint', text: 'Nothing is excluded. Every visit is kept on this device until you clear it.' })])
+  );
   rulesSection.hidden = false;
 }
 
-ruleAddButton?.addEventListener('click', async () => {
-  saveRule('record', await openRuleDialog({ mode: 'record' }));
-});
-ruleExcludeButton?.addEventListener('click', async () => {
-  saveRule('exclude', await openRuleDialog({ mode: 'exclude' }));
-});
+function renderLegacyBlock() {
+  if (!collectedLegacy) return;
+  const legacy = legacyTotal(collectedLegacyRows);
+  if (legacy.visits === 0) {
+    collectedLegacy.hidden = true;
+    collectedLegacy.textContent = '';
+    return;
+  }
+  const addresses = `${legacy.addresses} ${legacy.addresses === 1 ? 'address' : 'addresses'}`;
+  const visits = `${legacy.visits} ${legacy.visits === 1 ? 'visit' : 'visits'}`;
+  collectedLegacy.textContent = `Earlier visits, counted before per-visit history: ${visits} across ${addresses}. They have no per-visit time and are not part of the rows or insights below.`;
+  collectedLegacy.hidden = false;
+}
+
+/** The insights view: the same local visits, counted by site, hour, day and profile. */
+function renderInsights() {
+  if (!collectedInsights) return;
+  const needle = searchInput.value.trim().toLowerCase();
+  const visits = needle === ''
+    ? collectedVisits
+    : collectedVisits.filter((visit) => `${visit.url} ${visit.host}`.toLowerCase().includes(needle));
+  if (visits.length === 0) {
+    collectedInsights.replaceChildren();
+    collectedInsights.hidden = true;
+    return;
+  }
+
+  const summary = summariseVisits(visits);
+  const topSites = foldVisits(visits, { level: 'domains', order: 'visits' }).slice(0, 5);
+  const hours = new Array(24).fill(0);
+  for (const visit of visits) hours[new Date(visit.visitedMs).getHours()] += 1;
+  const busiest = hours
+    .map((count, hour) => ({ hour, count }))
+    .filter((entry) => entry.count > 0)
+    .sort((left, right) => right.count - left.count)
+    .slice(0, 5);
+  const days = timeBuckets(visits, { by: 'day' }).slice(-7);
+  const byProfile = new Map();
+  for (const visit of visits) {
+    const key = visit.profileId || 'this browser';
+    byProfile.set(key, (byProfile.get(key) ?? 0) + 1);
+  }
+
+  const list = (title, entries) =>
+    el('div', { class: 'insight-group' }, [
+      el('h3', { class: 'insight-title', text: title }),
+      el('ul', { class: 'insight-list' }, entries.map(([label, count]) =>
+        el('li', {}, [el('span', { text: label }), el('span', { class: 'clicks', text: String(count) })])
+      ))
+    ]);
+
+  collectedInsights.replaceChildren(
+    el('h2', { class: 'collected-title', text: 'Insights' }),
+    el('p', {
+      class: 'view-hint',
+      text: `${summary.total} ${summary.total === 1 ? 'visit' : 'visits'} · ${summary.addresses} ${
+        summary.addresses === 1 ? 'address' : 'addresses'
+      } · ${summary.sites} ${summary.sites === 1 ? 'site' : 'sites'} · ${summary.profiles || 1} ${
+        (summary.profiles || 1) === 1 ? 'profile' : 'profiles'
+      }`
+    }),
+    list('Top sites', topSites.map((row) => [row.label, row.visits])),
+    list('Busiest hours', busiest.map((entry) => [`${String(entry.hour).padStart(2, '0')}:00`, entry.count])),
+    list('Recent days', days.map((bucket) => [bucket.key, bucket.visits])),
+    list('Profiles', [...byProfile.entries()].sort((left, right) => right[1] - left[1]))
+  );
+  collectedInsights.hidden = false;
+}
 
 function renderCollected() {
   const rows = collectedRows();
   const prefs = collectorPrefs();
-  const totals = summarise(
-    (collectedSnapshot?.items ?? []).filter((item) => collectedMatches(item, searchInput.value)),
-    collectedHeld(),
-    policyLevels()
-  );
+  const legacy = legacyTotal(collectedLegacyRows);
+  if (collectedLevel) collectedLevel.value = prefs.level;
 
   collectedList.dataset.view = currentView;
-  collected.hidden = rows.length === 0;
+  collected.hidden = rows.length === 0 && legacy.visits === 0;
+
+  renderLegacyBlock();
+  renderInsights();
 
   if (rows.length === 0) {
     collectedList.replaceChildren();
@@ -5319,9 +5155,10 @@ function renderCollected() {
   collectedList.replaceChildren(head, ...rows.map((row) => collectedRowFor(row, {
     disambiguate: currentView === 'pills' && repeated.has(pillName(row))
   })));
+  const totals = summariseVisits(collectedVisits);
   collectedCount.textContent = `${totals.addresses} ${totals.addresses === 1 ? 'address' : 'addresses'} · ${
-    totals.visits
-  } ${totals.visits === 1 ? 'visit' : 'visits'}`;
+    totals.total
+  } ${totals.total === 1 ? 'visit' : 'visits'}`;
   updateCollectedBar(rows);
   renderRules();
   applyListRoles();
@@ -7045,34 +6882,6 @@ function openSettings() {
     return { value, choice: select.value };
   };
 
-  async function addSiteRule() {
-    /* The dialog can open over Settings; closing the page first cleared its route, so saving a rule dropped the person
-       on the vault pane (or the list) instead of the pane the rule belongs to. */
-    const answer = await askForRule({
-      title: 'Record a site differently',
-      fieldLabel: 'Site',
-      placeholder: 'youtube.com',
-      options: [
-        ['hosts', 'One row per hostname'],
-        ['domains', 'One row for the whole site'],
-        ['segments', 'One row per section (a profile, a repository)'],
-        ['addresses', 'Every page']
-      ],
-      selectLabel: 'How to record this site',
-      confirmLabel: 'Save'
-    });
-    if (answer === null) return;
-
-    const rule = { site: answer.value, level: answer.choice };
-    /* A repository is the one section that needs two parts; every other slice keeps the first. The site is
-       compared by its labels rather than by a suffix, so a host that merely ends with the name is not it. */
-    if (answer.choice === 'segments') rule.depth = isRepositoryHost(answer.value) ? 2 : 1;
-    setCollectorPrefs({
-      sites: [...collector.sites.filter((entry) => entry.site !== answer.value), rule]
-    });
-    repaintSettings();
-  }
-
   async function addExclusion() {
     const answer = await askForRule({
       title: 'Never collect this',
@@ -7268,8 +7077,16 @@ function openSettings() {
           });
           return row;
         })(),
-        collectorToggle('Group by domain', 'Show a site and its hostnames as a nested list instead of one ranking.', collector.grouped, (checked) =>
-          setCollectorPrefs({ grouped: checked })
+        collectorChoice(
+          'Show collected links as',
+          [
+            ['grouped', 'Sites, subdomains and pages'],
+            ['domains', 'Sites only'],
+            ['hosts', 'Subdomains only'],
+            ['addresses', 'Every page']
+          ],
+          collector.level,
+          (value) => setCollectorPrefs({ level: value })
         ),
         (() => {
           const paused = pausedNow > Date.now();
@@ -7362,27 +7179,8 @@ function openSettings() {
             }
           )
         ]),
-        heading('Recording rules'),
+        heading('Exclusions'),
         el('div', { class: 'settings-list' }, [
-          ...collector.sites.map((rule) => {
-            /* The pane is built once: a row that is removed has to leave the page with its rule, or the list says a
-               rule is there until Settings is closed and opened again. */
-            const row = el('div', { class: 'settings-item settings-rule' }, [
-              el('strong', { text: rule.site }),
-              el('span', {
-                text: rule.level === 'segments'
-                  ? `${RECORD_LABELS.segments} — ${rule.depth === 2 ? 'two parts' : 'one part'}`
-                  : RECORD_LABELS[rule.level] ?? rule.level
-              })
-            ]);
-            row.append(
-              collectorRemove(`Stop recording ${rule.site} differently`, () => {
-                setCollectorPrefs({ sites: collector.sites.filter((entry) => entry.site !== rule.site) });
-                row.remove();
-              })
-            );
-            return row;
-          }),
           ...collector.exclude.map((rule) => {
             const row = el('div', { class: 'settings-item settings-rule' }, [
               el('strong', { text: rule.value }),
@@ -7396,58 +7194,12 @@ function openSettings() {
             );
             return row;
           }),
-          item('Add a site rule', 'Record one site at a level of its own — a video site as hostnames, everything else page by page.', addSiteRule),
-          item('Exclude a site or a page', 'Never collect a site, a hostname, or one path.', addExclusion)
-        ]),
-        heading('Limits'),
-        el('div', { class: 'settings-list' }, [
-          collectorChoice(
-            'Keep collected links for',
-            [
-              ['7', 'A week'],
-              ['30', 'A month'],
-              ['60', 'Two months'],
-              ['365', 'A year'],
-              ['0', 'Until I clear them']
-            ],
-            String(collector.retentionDays),
-            (value) => setCollectorPrefs({ retentionDays: Number(value) })
-          ),
-          collectorChoice(
-            'Keep at most',
-            [
-              ['500', '500 addresses'],
-              ['2000', '2,000 addresses'],
-              ['5000', '5,000 addresses'],
-              /* The default is 20,000 (the extension's own default); without this option the select opened blank on
-                 a fresh vault, as if the limit had never been set. */
-              ['20000', '20,000 addresses'],
-              ['0', 'No limit']
-            ],
-            String(collector.maxEntries),
-            (value) => setCollectorPrefs({ maxEntries: Number(value) })
-          ),
-          collectorChoice(
-            'New addresses a day',
-            [
-              ['0', 'No limit'],
-              ['50', '50 a day'],
-              ['100', '100 a day'],
-              ['250', '250 a day']
-            ],
-            String(collector.dailyCap),
-            (value) => setCollectorPrefs({ dailyCap: Number(value) })
-          ),
-          collectorChoice(
-            'Show rows seen at least',
-            [
-              ['1', 'Once'],
-              ['2', 'Twice'],
-              ['3', 'Three times']
-            ],
-            String(collector.minVisits),
-            (value) => setCollectorPrefs({ minVisits: Number(value) })
-          )
+          item('Exclude a site or a page', 'Never collect a site, a hostname, or one path.', addExclusion),
+          item('Show rows seen at least', `Hide rows under this many visits in the list. It is a view filter: the visits stay on this device. (${collector.minVisits})`, () => {
+            const next = collector.minVisits === 1 ? 2 : collector.minVisits === 2 ? 3 : 1;
+            setCollectorPrefs({ minVisits: next });
+            repaintSettings();
+          })
         ]),
         heading('Danger'),
         el('div', { class: 'settings-list settings-danger' }, [
@@ -7455,7 +7207,7 @@ function openSettings() {
             'Clear collected links',
             (() => {
               const now = collectedRows().length;
-              return `Delete ${now === 0 ? 'every address' : `all ${now} address${now === 1 ? '' : 'es'}`} the extension counted on this device. Bookmarks are untouched, and this cannot be undone.`;
+              return `Delete every visit the extension collected on this device. Bookmarks are untouched, and this cannot be undone.`;
             })(),
             async () => {
             const sure = await askModal({
@@ -7463,7 +7215,7 @@ function openSettings() {
               body: [
                 el('p', {
                   class: 'modal-note',
-                  text: 'Every address the extension counted on this device is deleted, along with the day’s counter. Your bookmarks are untouched, and collection keeps running with the settings above.'
+                  text: 'Every visit and address the extension collected on this device is deleted. Your bookmarks are untouched, and collection keeps running with the settings above.'
                 })
               ],
               confirmLabel: 'Clear',

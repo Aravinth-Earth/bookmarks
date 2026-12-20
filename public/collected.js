@@ -1,9 +1,9 @@
 /**
- * Collected links — folding the extension's rows into what the section shows.
+ * Collected links — folding the extension's per-address rows into the shapes the section shows.
  *
- * The extension stores one row per address. Every view here is a read-time fold of those rows, so changing the
- * level never loses a count: a page belongs to one host and a host to one site, and each level sums to the same
- * total.
+ * This is the pre-visit view model: rows of `{ url, host, visits, lastSeenAt }`, folded by site, host or address.
+ * New visits are stored one row each and drawn by `visits.js`; these helpers remain for the legacy aggregate rows
+ * and for the bookmark counts the vault reads from them.
  *
  * Two orders, and only one of them is a ranking. `visits` ranks the level's own rows against each other with no
  * parent above them — a subdomain with five visits sits where five visits belongs even when its site has
@@ -12,8 +12,6 @@
  */
 
 export const LEVELS = Object.freeze(['domains', 'hosts', 'addresses']);
-/* `visits`, `recent` and `name` rank one level's own rows; `domain` is the only grouped order. The first three are
-   the toolbar's own sort modes, so the section can follow the control that is already on the page. */
 export const ORDERS = Object.freeze(['visits', 'recent', 'name', 'domain']);
 export const DEFAULT_LEVEL = 'addresses';
 export const DEFAULT_ORDER = 'visits';
@@ -97,20 +95,6 @@ export function addressLabel(url) {
 const KIND = Object.freeze({ domains: 'site', hosts: 'host', addresses: 'address' });
 
 /**
- * The recording rule that covers a hostname, or null.
- *
- * The rules are the extension's, mirrored here so an existing list folds the same way a new visit is recorded — a
- * rule added today changes what the section shows today, not only what it collects tomorrow.
- */
-export function levelFor(host, levels = []) {
-  const name = String(host ?? '').toLowerCase();
-  for (const rule of Array.isArray(levels) ? levels : []) {
-    if (name === rule.site || name.endsWith(`.${rule.site}`)) return rule;
-  }
-  return null;
-}
-
-/**
  * The one spelling of an address.
  *
  * A trailing dot is the fully qualified form of the same name: `example.com.` and `example.com` are one site. The
@@ -130,55 +114,6 @@ export function canonicalUrl(url) {
     return parsed.href;
   }
   return url;
-}
-
-/** The address a visit is counted under, given the rules. `address` and no rule both keep the page itself. */
-export function recordedUrl(url, levels = []) {
-  const canonical = canonicalUrl(url);
-  let parsed;
-  try {
-    parsed = new URL(canonical);
-  } catch {
-    return canonical;
-  }
-
-  const rule = levelFor(parsed.hostname, levels);
-  if (rule === null || rule.level === 'address') return canonical;
-
-  /* A section is a bounded slice of the path — a repository, a profile — and it is folded here exactly as the
-     extension folds it, or the section would draw rows the extension never recorded. Without this branch a rule that
-     says "one row per section" fell through to the site root, so every section of github.com was drawn as one row. */
-  if (rule.level === 'segment') {
-    const segments = parsed.pathname.split('/').filter((part) => part !== '').slice(0, rule.depth ?? 1);
-    if (segments.length === 0) return `${parsed.protocol}//${parsed.host}/`;
-    return `${parsed.protocol}//${parsed.host}/${segments.map(encodeURIComponent).join('/')}/`;
-  }
-
-  /* `host` keeps the port, so a local or self-hosted address survives the fold; `site` uses the name the rule was
-     written with. */
-  const name = rule.level === 'host' ? parsed.host : rule.site;
-  return `${parsed.protocol}//${name}/`;
-}
-
-/**
- * The rows as the rules say they should be counted: every address the extension holds, folded to the level its site
- * asked for, with repeats summed.
- */
-function recordedItems(items, levels) {
-  const folded = new Map();
-
-  for (const item of items) {
-    const url = recordedUrl(item.url, levels);
-    const seen = folded.get(url);
-    if (seen) {
-      seen.visits += item.visits;
-      if (item.lastSeenAt > seen.lastSeenAt) seen.lastSeenAt = item.lastSeenAt;
-      continue;
-    }
-    folded.set(url, { url, host: hostOf(url), visits: item.visits, lastSeenAt: item.lastSeenAt });
-  }
-
-  return [...folded.values()];
 }
 
 function hostOf(url) {
@@ -270,17 +205,19 @@ function rowsOf(units, held, depth, order = 'visits') {
 }
 
 /**
- * The rows the section draws.
+ * The rows the section draws from per-address rows.
  *
  * `held` is the addresses the vault already holds — those are dropped here rather than skipped while drawing, so
  * an address can never appear in both sections even when an approval's reply was lost.
  */
-export function fold(items, { level = DEFAULT_LEVEL, order = DEFAULT_ORDER, held = [], levels = [] } = {}) {
+export function fold(items, { level = DEFAULT_LEVEL, order = DEFAULT_ORDER, held = [] } = {}) {
   const heldSet = new Set(held);
-  const stored = (Array.isArray(items) ? items : []).filter(
-    (item) => item && typeof item.url === 'string' && Number.isInteger(item.visits) && item.visits > 0
-  );
-  const usable = recordedItems(stored, levels);
+  const usable = (Array.isArray(items) ? items : [])
+    .filter((item) => item && typeof item.url === 'string' && Number.isInteger(item.visits) && item.visits > 0)
+    .map((item) => {
+      const url = canonicalUrl(item.url);
+      return { ...item, url, host: hostOf(url) || item.host };
+    });
   if (usable.length === 0) return [];
 
   const levelIsKnown = LEVELS.includes(level);
@@ -303,10 +240,6 @@ export function fold(items, { level = DEFAULT_LEVEL, order = DEFAULT_ORDER, held
 
     for (const host of rowsOf(new Map(siteHosts.map((h) => [h.key, h])), heldSet, 1, 'visits')) {
       const pages = usable.filter((item) => item.host === host.key);
-
-      /* A recording rule can leave a host holding nothing but its own root. Drawing that under itself would put two
-         identical rows in the list, so the single child is dropped and the host stands alone. A host with real pages
-         keeps every one of them, including a page at the root when there are others beside it. */
       let children = safeLevel === 'addresses' ? rowsOf(unitsFor(pages, 'addresses'), heldSet, 2, 'visits') : [];
       if (children.length === 1 && children[0].url === host.url) children = [];
 
@@ -364,12 +297,11 @@ export function barState({ picked = [], rows = [], view = 'list' } = {}) {
 }
 
 /** What the heading counts, and what the rows add up to. */
-export function summarise(items, held = [], levels = []) {
+export function summarise(items, held = []) {
   const heldSet = new Set(held);
-  const everywhere = (Array.isArray(items) ? items : []).filter(
+  const fresh = (Array.isArray(items) ? items : []).filter(
     (item) => item && !heldSet.has(item.url) && !heldSet.has(canonicalUrl(item.url))
   );
-  const fresh = recordedItems(everywhere, levels);
 
   return {
     addresses: fresh.length,

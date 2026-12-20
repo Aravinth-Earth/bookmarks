@@ -47,7 +47,15 @@ button.addEventListener('click', async () => {
   /* The range is read after the prompt and sent with the read: it is the window the person chose on this page. */
   const days = Number(range?.value ?? 0);
   button.disabled = true;
-  say('Reading this profile’s history…');
+  say('Reading this profile’s history, visit by visit…');
+
+  const onProgress = (message) => {
+    if (message?.type !== 'import-progress') return;
+    const { done, total } = message.payload ?? {};
+    if (Number.isInteger(done) && Number.isInteger(total)) say(`Reading this profile’s history… ${done} of ${total} addresses`);
+  };
+  chrome.runtime.onMessage.addListener(onProgress);
+
   try {
     const reply = await chrome.runtime.sendMessage({ type: 'import-history', payload: { days } });
     const counts = reply?.counts;
@@ -55,10 +63,9 @@ button.addEventListener('click', async () => {
       say('The import did not answer. Close this tab and try again from the vault.', 'refused');
       return;
     }
-    const parts = [`${counts.imported} addresses brought in`];
-    if (counts.merged) parts.push(`${counts.merged} merged with rows already there`);
-    if (counts.excluded) parts.push(`${counts.excluded} left out by your rules`);
-    if (counts.capped) parts.push(`${counts.capped} over the list limit`);
+    const parts = [`${counts.imported} visits brought in`];
+    if (counts.duplicate) parts.push(`${counts.duplicate} already in the list`);
+    if (counts.excluded) parts.push(`${counts.excluded} left out by your exclusions`);
     if (counts.invalid) parts.push(`${counts.invalid} unreadable`);
     say(
       `${parts.join(', ')}. Anything already in your vault is left out of its list. You can close this tab; the vault fills itself. The history permission has been handed back.`,
@@ -68,6 +75,7 @@ button.addEventListener('click', async () => {
   } catch {
     say('The import did not answer. Close this tab and try again from the vault.', 'refused');
   } finally {
+    chrome.runtime.onMessage.removeListener(onProgress);
     /* The single read is over, whether it answered or not: the standing grant goes with it. */
     await giveBackHistoryPermission();
     button.disabled = false;

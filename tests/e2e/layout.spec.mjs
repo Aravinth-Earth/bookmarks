@@ -96,18 +96,32 @@ async function fillCollected(page) {
   await page.evaluate((items) => {
     const BRIDGE_SOURCE = 'bookmarks-collector';
     const PAGE_SOURCE = 'bookmarks-page';
-    const BRIDGE_VERSION = 1;
+    const BRIDGE_VERSION = 3;
+    /* The mock snapshot carries the visits each item's count stands for, one row per visit. */
+    let seq = 0;
+    const visits = [];
+    for (const item of items) {
+      for (let index = 0; index < item.visits; index += 1) {
+        seq += 1;
+        visits.push({
+          seq,
+          url: item.url,
+          host: item.host,
+          visitedMs: Date.parse(item.lastSeenAt ?? '2026-01-01T00:00:00.000Z') + index,
+          private: false,
+          source: 'capture'
+        });
+      }
+    }
     const snapshot = {
       ok: true,
       items,
+      visits,
+      seq,
       policy: {
         enabled: true,
         includeIncognito: false,
-        levels: [],
         exclude: [],
-        retentionDays: 60,
-        maxEntries: 2000,
-        dailyCap: 0,
         minVisits: 1
       }
     };
@@ -139,6 +153,9 @@ async function seed(page) {
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(BOOKMARKS.length);
 
   await fillCollected(page);
+  /* The table is measured one row per address, so choose the flat rollup after the section appears. */
+  await expect(page.locator('#collected')).toBeVisible({ timeout: 20_000 });
+  await page.locator('#collected-level').selectOption('addresses');
   await expectCollectedCount(page, COLLECTED.length);
   await settle(page);
 }

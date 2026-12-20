@@ -9,6 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import * as visitsModule from '../public/visits.js';
 import {
   DEFAULT_LEVEL,
   LEVELS,
@@ -135,4 +136,45 @@ test('orders are visits, recent and name', () => {
   assert.equal(recent[0].key, 'kaviya.in');
   const named = foldVisits(visits, { level: 'domains', order: 'name' });
   assert.deepEqual(named.map((row) => row.key), ['kaviya.in', 'pikto.app']);
+});
+
+test('grouped rows nest site → host → page, with the counts the visits give', () => {
+  const { displayRows } = visitsModule;
+  const rows = displayRows(visits, { mode: 'grouped' });
+  assert.deepEqual(
+    rows.map((row) => [row.kind, row.key, row.depth, row.visits, row.isParent]),
+    [
+      ['site', 'pikto.app', 0, 4, true],
+      ['host', 'pikto.app', 1, 3, true],
+      ['address', 'https://pikto.app/pricing', 2, 2, false],
+      ['address', 'https://pikto.app/', 2, 1, false],
+      ['host', 'cdn.pikto.app', 1, 1, true],
+      ['address', 'https://cdn.pikto.app/assets', 2, 1, false],
+      ['site', 'kaviya.in', 0, 1, true],
+      ['host', 'kaviya.in', 1, 1, true],
+      ['address', 'https://kaviya.in/shop', 2, 1, false]
+    ]
+  );
+  assert.equal(rows[0].url, 'https://pikto.app/');
+  assert.equal(rows[2].label, 'pikto.app/pricing');
+  assert.equal(typeof rows[0].lastSeenAt, 'string');
+});
+
+test('the flat rollups show one level each and hold every visit', () => {
+  const { displayRows } = visitsModule;
+  for (const mode of ['addresses', 'hosts', 'domains']) {
+    const total = displayRows(visits, { mode }).reduce((sum, row) => sum + row.visits, 0);
+    assert.equal(total, visits.length, mode);
+  }
+  assert.deepEqual(displayRows(visits, { mode: 'addresses' }).map((row) => row.kind), ['address', 'address', 'address', 'address']);
+  assert.deepEqual(displayRows(visits, { mode: 'hosts' }).map((row) => row.kind), ['host', 'host', 'host']);
+  assert.deepEqual(displayRows(visits, { mode: 'domains' }).map((row) => row.kind), ['site', 'site']);
+});
+
+test('held addresses, the visit floor and the search box are view filters', () => {
+  const { displayRows } = visitsModule;
+  assert.equal(displayRows(visits, { mode: 'addresses', held: ['https://pikto.app/pricing'] }).reduce((sum, row) => sum + row.visits, 0), 3);
+  assert.equal(displayRows(visits, { mode: 'addresses', minVisits: 2 }).length, 1, 'only the twice-visited page survives the floor');
+  assert.equal(displayRows(visits, { mode: 'domains', query: 'kaviya' }).length, 1);
+  assert.deepEqual(displayRows(visits, { mode: 'grouped', query: 'nothing-matches' }), []);
 });

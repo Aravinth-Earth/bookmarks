@@ -275,14 +275,10 @@
 
             <details id="rules" class="rules" aria-labelledby="rules-title" hidden>
                 <summary id="rules-title" class="collected-title">
-                    Rules
-                    <span class="view-hint">What is counted, and what is not.</span>
+                    Exclusions
+                    <span class="view-hint">What is never collected.</span>
                 </summary>
                 <div class="rules-body">
-                    <div class="rules-actions">
-                        <button id="rule-add" class="button button-quiet" type="button">Record a site differently</button>
-                        <button id="rule-exclude" class="button button-quiet" type="button">Never collect a site</button>
-                    </div>
                     <div id="rules-list" class="settings-list"></div>
                 </div>
             </details>
@@ -292,7 +288,16 @@
                     Collected on this device
                     <span id="collected-count" class="collected-count"></span>
                 </h2>
-                <p class="view-hint">Kept by the browser extension. Nothing here is in your vault until you add it; the <strong>⋯</strong> menu on a row can stop its site or remove it.</p>
+                <p class="view-hint">Kept by the browser extension: one row per visit with its address and time. Nothing here is in your vault until you add it; the <strong>⋯</strong> menu on a row can stop its site or remove it.</p>
+                <label class="collected-scope collected-level">
+                    <span class="collected-scope-label">Show</span>
+                    <select id="collected-level">
+                        <option value="grouped">Sites, subdomains and pages</option>
+                        <option value="domains">Sites only</option>
+                        <option value="hosts">Subdomains only</option>
+                        <option value="addresses">Every page</option>
+                    </select>
+                </label>
 
                 <div id="collected-bar" class="collected-bar" role="group" aria-label="Selected collected links" hidden>
                     <span id="collected-bar-count" class="collected-bar-count"></span>
@@ -312,6 +317,8 @@
                 </div>
 
                 <ul id="collected-list" class="list collected-list" data-view="pills" aria-label="Collected links"></ul>
+                <p id="collected-legacy" class="view-hint" hidden></p>
+                <section id="collected-insights" class="collected-insights" hidden aria-label="Insights"></section>
             </section>
         </section>
 

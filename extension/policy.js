@@ -6,48 +6,28 @@
  * here, so a hand-edited `chrome.storage` value cannot widen what is kept — a value that is not a number is not a
  * number, and undefined must not become "unlimited" — and a `0` means "no limit" only when it was written as one.
  *
+ * Nothing here decides how a visit is grouped. Every visit keeps its own address and time; a site, a host and a
+ * page are answers computed when the list is read, never a rule that folds or drops what was captured.
+ *
  * Nothing in this file touches `chrome.*`: it is imported by the service worker and by `node --test` alike.
  */
 
 export const MAX_URL_LENGTH = 2048;
 export const MAX_EXCLUSIONS = 200;
 
-/* The same three words the vault's tracking levels use: a site, a host, a path. `subdomain` was the word before
-   the levels existed and is still accepted, because a stored policy must keep working unedited. */
+/* The same three words the vault's exclusion scopes use: a site, a host, a path. `subdomain` was the word before
+   the scopes existed and is still accepted, because a stored policy must keep working unedited. */
 export const SCOPES = Object.freeze(['site', 'host', 'path']);
-
-/* How a site is recorded, chosen per site: every page (`address`), one row per hostname (`host`), or one row for the
-   site and everything under it (`site`). A person who reads YouTube all day does not want a row per video, and the
-   same person still wants every page of a documentation site. */
-export const RECORD_LEVELS = Object.freeze(['site', 'host', 'address', 'segment']);
-
-/* The built-in slices the settings page offers beside the generic rule. They are the sites whose addresses
-   multiply without meaning — a repository, a profile — and they are written here so the page and the extension
-   agree on one list. Nothing is recorded this way unless the person adds the rule. */
-export const BUILTIN_LEVELS = Object.freeze([
-  { site: 'github.com', level: 'segment', depth: 2 },
-  { site: 'x.com', level: 'segment', depth: 1 },
-  { site: 'twitter.com', level: 'segment', depth: 1 }
-]);
-export const MAX_LEVELS = 200;
 
 export const DEFAULT_POLICY = Object.freeze({
   enabled: false,
-  levels: Object.freeze([]),
   includeIncognito: false,
   minVisits: 1,
-  dailyCap: 0,
   /* A moment after which capture resumes. Zero means not paused; the app sets it, the collector reads it. */
   pausedUntil: 0,
-  maxEntries: 20000,
-  retentionDays: 365,
   exclude: Object.freeze([])
 });
 
-/* A query string carries secrets as often as it carries state: an OAuth code, a reset token, a presigned-URL
-   signature, a session id. The list is stored in plain text on disk, so a parameter whose name says it is a
-   credential is dropped before the address is ever written. It is a denylist, not a filter that can be right —
-   the honest description is "the ones that are always secret", and the README says so. */
 /* A name that says it is a credential, whoever wrote it: `token`, `access_token`, `X-Amz-Security-Token`,
    `X-Amz-Signature`, `sentry_key`. Exact names cover the common ones; the fragments cover the prefixed forms a
    cloud storage or a single sign-on provider invents, which is where signed URLs live. */
@@ -149,72 +129,6 @@ export function normalizeExclude(entry) {
   return { scope, value: host, ...(entry.keepRows === true ? { keepRows: true } : {}) };
 }
 
-/**
- * One recording rule, normalised, or null when it does not name something that can be matched.
- *
- * The rule names a site and what to keep from it. A rule is matched on the host and its subdomains, the same
- * boundary the `site` exclusion uses, so `youtube.com` covers `www.youtube.com` and not `notyoutube.com`.
- */
-export function normalizeLevel(entry) {
-  if (!entry || typeof entry !== 'object') return null;
-  if (!RECORD_LEVELS.includes(entry.level)) return null;
-
-  const raw = typeof entry.site === 'string' ? entry.site.trim() : '';
-  if (raw === '') return null;
-
-  const host = raw
-    .toLowerCase()
-    .replace(/^[a-z][a-z0-9+.-]*:\/\//, '')
-    .replace(/[/?#].*$/, '')
-    .replace(/:\d+$/, '');
-
-  if (!host.includes('.') && host !== 'localhost') return null;
-
-  /* A segment rule keeps one or two leading path segments; anything else is a host rule with a longer word. */
-  if (entry.level === 'segment') {
-    const depth = Number(entry.depth);
-    return { site: host, level: 'segment', depth: depth === 2 ? 2 : 1 };
-  }
-  return { site: host, level: entry.level };
-}
-
-/** The rule that covers this hostname, or null. */
-export function levelFor(host, levels = []) {
-  const name = String(host ?? '').toLowerCase();
-  for (const rule of levels) {
-    if (name === rule.site || name.endsWith(`.${rule.site}`)) return rule;
-  }
-  return null;
-}
-
-/**
- * The address a visit is recorded under.
- *
- * With no rule, or a rule that says `address`, the page itself is kept. `host` records the hostname's root and
- * `site` records the name the rule was written with — so `www.youtube.com` and `m.youtube.com` stay separate under
- * `host`, while `site` folds both into one row.
- */
-export function recordedUrl(url, levels = []) {
-  const canonical = canonicalUrl(url);
-  if (canonical === null) return null;
-
-  const parsed = new URL(canonical);
-  const rule = levelFor(parsed.hostname, levels);
-
-  /* The default is the hostname, not the page: a domain and each of its subdomains are their own row, and the
-     path is not part of it. Two shapes of exception exist, both opt-in: `site` folds a site's subdomains into one
-     row, and `segment` keeps a bounded slice of the path (a repository, a profile). `address` keeps the page
-     itself, which is the only way a specific page can reach the collected list. */
-  if (rule === null || rule.level === 'host') return `${parsed.protocol}//${parsed.host}/`;
-  if (rule.level === 'site') return `${parsed.protocol}//${rule.site}/`;
-  if (rule.level === 'segment') {
-    const segments = parsed.pathname.split('/').filter((part) => part !== '').slice(0, rule.depth ?? 1);
-    if (segments.length === 0) return `${parsed.protocol}//${parsed.host}/`;
-    return `${parsed.protocol}//${parsed.host}/${segments.map(encodeURIComponent).join('/')}/`;
-  }
-  return canonical;
-}
-
 /** A policy as the extension will hold it. Unknown fields are dropped, not carried forward. */
 export function normalizePolicy(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
@@ -231,24 +145,10 @@ export function normalizePolicy(raw) {
     kept.push(normalized);
   }
 
-  const levels = Array.isArray(source.levels) ? source.levels : [];
-  const seenSites = new Set();
-  const keptLevels = [];
-  for (const entry of levels) {
-    const normalized = normalizeLevel(entry);
-    if (normalized === null || seenSites.has(normalized.site)) continue;
-    seenSites.add(normalized.site);
-    keptLevels.push(normalized);
-  }
-
   return {
     enabled: source.enabled === true,
-    levels: keptLevels.slice(0, MAX_LEVELS),
     includeIncognito: source.includeIncognito === true,
     minVisits: whole(source.minVisits, DEFAULT_POLICY.minVisits, 1),
-    dailyCap: whole(source.dailyCap, DEFAULT_POLICY.dailyCap, 0),
-    maxEntries: whole(source.maxEntries, DEFAULT_POLICY.maxEntries, 0),
-    retentionDays: whole(source.retentionDays, DEFAULT_POLICY.retentionDays, 0),
     pausedUntil: whole(source.pausedUntil, 0, 0),
     exclude: kept.slice(0, MAX_EXCLUSIONS)
   };

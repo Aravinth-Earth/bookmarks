@@ -12,7 +12,7 @@
 
 const BRIDGE_SOURCE = 'bookmarks-collector';
 const PAGE_SOURCE = 'bookmarks-page';
-const BRIDGE_VERSION = 2;
+const BRIDGE_VERSION = 3;
 
 const CHANGED = 'collected-changed';
 

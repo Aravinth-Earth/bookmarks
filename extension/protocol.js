@@ -8,7 +8,7 @@
 
 export const BRIDGE_SOURCE = 'bookmarks-collector';
 export const PAGE_SOURCE = 'bookmarks-page';
-export const BRIDGE_VERSION = 2;
+export const BRIDGE_VERSION = 3;
 
 export const TYPES = Object.freeze({
   hello: 'hello',

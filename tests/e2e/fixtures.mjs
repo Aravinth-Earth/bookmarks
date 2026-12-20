@@ -292,6 +292,17 @@ export async function openVault(page) {
 }
 
 /** Make a vault and return the phrase it was sealed with, which the screen shows once. */
+
+/** A new vault or a fresh unlock asks the first-run usage question a moment later; tests that do not test it answer it. */
+async function dismissUsage(page) {
+  const dialog = page.getByRole('dialog', { name: 'Help improve Bookmarks?' });
+  const seen = await dialog
+    .waitFor({ state: 'visible', timeout: 3000 })
+    .then(() => true)
+    .catch(() => false);
+  if (seen) await dialog.getByRole('button', { name: 'Keep private' }).click();
+}
+
 export async function createVault(page) {
   /* A device with nothing on it gets the welcome door; a device showing the unlock form gets the quiet button.
      Both open the same create sheet, so press whichever this device actually offers. */
@@ -310,6 +321,7 @@ export async function createVault(page) {
   await page.locator('#modal-root').getByRole('button', { name: /create vault/i }).click();
 
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await dismissUsage(page);
   return phrase;
 }
 
@@ -318,6 +330,7 @@ export async function unlockVault(page, phrase) {
   await page.locator('#phrase').fill(phrase);
   await page.locator('#unlock-button').click();
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await dismissUsage(page);
 }
 
 /**
@@ -378,6 +391,13 @@ export async function enableCollection(page) {
 export async function chooseSetting(page, label, value) {
   const modal = await openSettings(page);
   await (await settingsItem(modal, label)).locator('select').selectOption(value);
+  await closeSettings(page);
+}
+
+/** Choose the rollup the collected section shows: grouped, domains, hosts or addresses. */
+export async function showCollectedAs(page, value) {
+  const modal = await openSettings(page);
+  await (await settingsItem(modal, /show collected links as/i)).locator('select').selectOption(value);
   await closeSettings(page);
 }
 

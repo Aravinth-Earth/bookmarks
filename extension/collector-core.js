@@ -1,18 +1,17 @@
 /**
- * The collector — a count of the addresses this browser opened, and the ways a row leaves it.
+ * The collector — every visit this browser opened, kept as it happened.
  *
- * Nothing here measures time. A visit is one navigation to one address; how long the page stayed open, and which
- * tab was in front, are not asked and not stored. That is why there is no dwell state, no timer and no session
- * store: the only question this module answers is "which addresses, and how many times".
+ * One navigation is one visit: `{ seq, url, host, visitedMs, private, source }`. Nothing is folded, capped or
+ * counted into another row at capture time. A site, a host, a page, a day or an hour is a question asked when the
+ * list is read, so changing how the list is drawn never rewrites what is stored and never loses a visit.
  *
- * Every address is its own key. One capture is one read and one write of one row, so the cost of a visit does not
- * grow with the size of the list. That is not a tidiness preference: the list was one object that had to be
- * rewritten whole on every visit, and a measured 2200-address day in one profile kept only 1192 of them because the
- * rewrite fell behind the navigations and Chrome dropped the events. The list is now a set of independent rows,
- * which is also what it always was.
+ * Nothing here measures time spent on a page. A visit is the moment a document finished loading and the address it
+ * loaded; how long it stayed open and which tab was in front are not asked and not stored.
  *
- * The list is bounded by `tidy`, by the vault reading it, and by any policy push — not by the visit itself. A visit
- * writes one row and stops; a cap enforced during capture was the other half of the same slow rewrite.
+ * The visits live in their own append-only store (IndexedDB in the browser), keyed `v:<seq>`. The small policy and
+ * the pre-visit aggregate rows stay in the ordinary key-value store beside it. Old rows (`u:<url>`, one per address
+ * with a count) are kept once and marked `legacy: true`: they are a count with no per-visit times and are never
+ * expanded into visits.
  *
  * Every function is over an injected store and an injected clock, so `node --test` runs the whole thing without a
  * browser. Every mutation runs through one promise chain, so a tab event and a restore of ten tabs cannot land on
@@ -22,35 +21,32 @@
  * makes "collected links are local only" true without a single conditional about sync.
  */
 
-import { canonicalUrl, DEFAULT_POLICY, isExcluded, normalizePolicy, recordedUrl } from './policy.js';
+import { canonicalUrl, DEFAULT_POLICY, isExcluded, normalizePolicy } from './policy.js';
 
-/** One address per key. The prefix keeps these apart from `policy` and `day` on the same store. */
-export const ITEM_PREFIX = 'u:';
-/** The map this module used to keep every row in. Read once, then gone. */
-export const ITEMS_KEY = 'items';
+export const LEGACY_PREFIX = 'u:';
+export const LEGACY_MAP_KEY = 'items';
 export const POLICY_KEY = 'policy';
-export const DAY_KEY = 'day';
+export const VISIT_PREFIX = 'v:';
+export const VISIT_SEQ_KEY = 'seq';
+export const IMPORT_PREFIX = 'i:';
+export const PROMOTED_KEY = 'promoted';
 
-const DAY_MS = 86_400_000;
+const legacyKey = (url) => `${LEGACY_PREFIX}${url}`;
 
-const itemKey = (url) => `${ITEM_PREFIX}${url}`;
-
-/**
- * The calendar day of a moment, in the machine's own timezone: a UTC day would roll the daily cap over at 05:30
- * for a user in India, five and a half hours into their day.
- */
-function dayOf(at) {
-  const when = new Date(at);
-  const pad = (value) => String(value).padStart(2, '0');
-  return `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}`;
+function stamp(ms) {
+  return new Date(ms).toISOString();
 }
 
-function stamp(at) {
-  return new Date(at).toISOString();
+function hostOf(url) {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return '';
+  }
 }
 
-export function createCollector({ persistent, now = Date.now, skipOrigins = [], skipHosts = [] }) {
-  /* The vault's own pages are never a row. The app is a public address like any other, so every reload of it was a
+export function createCollector({ persistent, visits = persistent, now = Date.now, skipOrigins = [], skipHosts = [] }) {
+  /* The vault's own pages are never a visit. The app is a public address like any other, so every reload of it was a
      visit the person never meant to count; the origins come from the manifest, not from a second list. A local vault
      runs on whichever port the developer's server picked, and a match pattern cannot name a port, so the host is
      compared without one for the loopback entries. */
@@ -82,99 +78,119 @@ export function createCollector({ persistent, now = Date.now, skipOrigins = [], 
     return normalized;
   }
 
-  /**
-   * Every row on the store, keyed by address.
-   *
-   * A build before this one kept the whole list in one `items` object; it is split into rows on the first read and
-   * the old key is removed, so an installed copy upgrades itself instead of showing an empty section.
-   */
-  async function readAll() {
+  /** The pre-visit aggregate rows, keyed by address. A build before rows split one map; it is split once here. */
+  async function readLegacy() {
     const stored = (await persistent.all()) ?? {};
-    const legacy = stored[ITEMS_KEY];
     const rows = {};
 
     for (const [key, value] of Object.entries(stored)) {
-      if (key.startsWith(ITEM_PREFIX) && value && typeof value === 'object' && value.url) rows[value.url] = value;
+      if (key.startsWith(LEGACY_PREFIX) && value && typeof value === 'object' && value.url) rows[value.url] = value;
     }
 
-    if (legacy && typeof legacy === 'object') {
-      const carried = Object.values(legacy).filter((row) => row && typeof row === 'object' && row.url);
+    const map = stored[LEGACY_MAP_KEY];
+    if (map && typeof map === 'object') {
+      const carried = Object.values(map).filter((row) => row && typeof row === 'object' && row.url);
       if (carried.length > 0) {
         const entries = {};
-        for (const row of carried) if (!rows[row.url]) entries[itemKey(row.url)] = row;
+        for (const row of carried) if (!rows[row.url]) entries[legacyKey(row.url)] = row;
         if (Object.keys(entries).length > 0) await persistent.putMany(entries);
         for (const row of carried) rows[row.url] ??= row;
       }
-      await persistent.remove(ITEMS_KEY);
+      await persistent.remove(LEGACY_MAP_KEY);
     }
 
     return rows;
   }
 
-  /**
-   * What survives one policy: what the exclusions cover, then the retention window, then the entry cap, both
-   * counted from `lastSeenAt` so the rows kept are the ones seen most recently. A zero is unlimited, not a wipe.
-   */
-  function survived(items, policy, at) {
-    /* A rule that was told to keep its rows does not drop them here either: this is the sweep a tidy and a policy push
-       run, and it would take back what the person asked to keep. */
-    const blocking = (policy.exclude ?? []).filter((entry) => entry?.keepRows !== true);
-    let kept = Object.values(items).filter((item) => !isExcluded(item.url, blocking));
-
-    if (policy.retentionDays > 0) {
-      const cutoff = at - policy.retentionDays * DAY_MS;
-      kept = kept.filter((item) => Date.parse(item.lastSeenAt) >= cutoff);
-    }
-
-    if (policy.maxEntries > 0 && kept.length > policy.maxEntries) {
-      /* Rows the person is allowed to see go first. A visit floor hides rows without deleting them, and a cap that
-         spent itself on hidden rows could empty the section while the history it hid sits underneath. */
-      const visible = (item) => (Number.isInteger(item.visits) ? item.visits : 0) >= policy.minVisits;
-      kept = [...kept]
-        .sort(
-          (left, right) =>
-            Number(visible(right)) - Number(visible(left)) ||
-            right.lastSeenAt.localeCompare(left.lastSeenAt)
-        )
-        .slice(0, policy.maxEntries);
-    }
-
-    const next = {};
-    for (const item of kept) next[item.url] = item;
-    return next;
+  /** Every visit on the store, oldest first. */
+  async function readVisits() {
+    const stored = (await visits.all()) ?? {};
+    return Object.values(stored)
+      .filter((value) => value && typeof value === 'object' && typeof value.seq === 'number' && typeof value.url === 'string')
+      .sort((left, right) => left.seq - right.seq);
   }
 
-  /** Delete the rows a policy no longer keeps, and leave every kept row alone. */
-  async function dropUnkept(kept) {
-    const rows = await readAll();
-    const gone = Object.keys(rows).filter((url) => !kept[url]).map(itemKey);
-    if (gone.length > 0) await persistent.removeMany(gone);
+  async function headSeq() {
+    const value = await visits.get(VISIT_SEQ_KEY);
+    return Number.isInteger(value) && value >= 0 ? value : 0;
+  }
+
+  async function readPromoted() {
+    const value = await persistent.get(PROMOTED_KEY);
+    return value && typeof value === 'object' ? value : {};
+  }
+
+  /**
+   * The per-address view the rest of the app reads: counts and first/last sighting derived from the visit rows,
+   * plus the legacy rows marked as such. Nothing here is stored; it is recomputed from the visits each time.
+   */
+  function deriveItems(visitList, legacyRows, promoted) {
+    const byUrl = new Map();
+
+    for (const visit of visitList) {
+      const seen = byUrl.get(visit.url);
+      if (seen === undefined) {
+        byUrl.set(visit.url, {
+          url: visit.url,
+          host: visit.host || hostOf(visit.url),
+          visits: 1,
+          firstSeenAt: stamp(visit.visitedMs),
+          lastSeenAt: stamp(visit.visitedMs),
+          private: visit.private === true
+        });
+        continue;
+      }
+      seen.visits += 1;
+      const at = stamp(visit.visitedMs);
+      if (at < seen.firstSeenAt) seen.firstSeenAt = at;
+      if (at > seen.lastSeenAt) seen.lastSeenAt = at;
+      if (visit.private === true) seen.private = true;
+    }
+
+    for (const [url, row] of Object.entries(legacyRows)) {
+      if (!byUrl.has(url)) {
+        byUrl.set(url, { ...row, legacy: true });
+      } else {
+        /* A legacy row and live visits for the same address are two things: the count stays a legacy total and
+           the visits stay visits. They are kept apart so nothing adds a fabricated timestamp to the legacy count. */
+        byUrl.set(url, { ...byUrl.get(url) });
+      }
+    }
+
+    for (const [url, item] of byUrl) {
+      const mark = promoted[url];
+      if (mark) byUrl.set(url, { ...item, promotedAt: mark.promotedAt, promotedVisits: mark.promotedVisits });
+    }
+
+    return byUrl;
+  }
+
+  /** Delete the visits and legacy rows an exclusion covers, unless the exclusion said to keep what is there. */
+  async function sweepExclusions(policy) {
+    const blocking = (policy.exclude ?? []).filter((entry) => entry?.keepRows !== true);
+    if (blocking.length === 0) return 0;
+
+    const gone = [];
+    for (const visit of await readVisits()) {
+      if (isExcluded(visit.url, blocking)) gone.push(`${VISIT_PREFIX}${visit.seq}`);
+    }
+    const legacy = await readLegacy();
+    for (const url of Object.keys(legacy)) {
+      if (isExcluded(url, blocking)) gone.push(legacyKey(url));
+    }
+
+    if (gone.length > 0) {
+      const visitKeys = gone.filter((key) => key.startsWith(VISIT_PREFIX));
+      const legacyKeys = gone.filter((key) => key.startsWith(LEGACY_PREFIX));
+      if (visitKeys.length > 0) await visits.removeMany(visitKeys);
+      if (legacyKeys.length > 0) await persistent.removeMany(legacyKeys);
+    }
     return gone.length;
   }
 
   /**
-   * One visit, folded into the row for that address.
-   *
-   * An open is an open: a reload, a duplicated tab and a new window are three opens of the same address and the
-   * count says three. Nothing here compares times — the event that calls this fires once per finished page load,
-   * so a count can only be raised by a page actually being opened again.
-   */
-  function counted(canonical, existing, incognito, at) {
-    return existing
-      ? { ...existing, visits: existing.visits + 1, lastSeenAt: stamp(at), private: incognito }
-      : {
-          url: canonical,
-          host: new URL(canonical).hostname,
-          visits: 1,
-          firstSeenAt: stamp(at),
-          lastSeenAt: stamp(at),
-          private: incognito
-        };
-  }
-
-  /**
-   * Count one visit. Returns a word, never throws: a tab event handler that throws is a tab the person cannot use,
-   * and a refusal here is an answer, not an error.
+   * One visit. Returns a word, never throws: a tab event handler that throws is a tab the person cannot use, and a
+   * refusal here is an answer, not an error.
    */
   async function captureInner(url, { incognito = false, at = now() } = {}) {
     const policy = await readPolicy();
@@ -187,43 +203,53 @@ export function createCollector({ persistent, now = Date.now, skipOrigins = [], 
     if (incognito && !policy.includeIncognito) return 'incognito';
     if (isExcluded(seen, policy.exclude)) return 'excluded';
 
-    /* A rule can say that this site is recorded as a hostname or as one row, so a video page and the video page
-       opened twice are the same row as the site's front door. */
-    const canonical = recordedUrl(seen, policy.levels);
-    const existing = await persistent.get(itemKey(canonical));
-
-    const stored = (await persistent.get(DAY_KEY)) ?? null;
-    const today = dayOf(at);
-    const used = stored && stored.date === today ? stored.count : 0;
-
-    /* The cap bounds how many new addresses a day may add. A row that is already held is not a new address, so
-       re-opening one page must not spend the day's budget. */
-    if (policy.dailyCap > 0 && used >= policy.dailyCap && !existing) return 'capped';
-
-    await persistent.put(itemKey(canonical), counted(canonical, existing, incognito, at));
-    if (!existing) await persistent.put(DAY_KEY, { date: today, count: used + 1 });
+    const seq = (await headSeq()) + 1;
+    await visits.putMany({
+      [`${VISIT_PREFIX}${seq}`]: {
+        seq,
+        url: seen,
+        host: hostOf(seen),
+        visitedMs: at,
+        private: incognito === true,
+        source: 'capture'
+      },
+      [VISIT_SEQ_KEY]: seq
+    });
     return 'captured';
   }
 
-  /**
-   * What the page shows. A visit floor is a view filter, not a capture gate: the row is kept and hidden, so raising
-   * the floor later finds the history instead of losing it.
-   */
+  /** What the page shows: the derived per-address rows at or above the visit floor. */
   async function listInner() {
     const policy = await readPolicy();
-    const kept = survived(await readAll(), policy, now());
-    return {
-      policy,
-      items: Object.values(kept)
-        .filter((item) => (Number.isInteger(item.visits) ? item.visits : 0) >= policy.minVisits)
-        .map((item) => ({ ...item }))
-    };
+    const legacy = await readLegacy();
+    const blocking = (policy.exclude ?? []).filter((entry) => entry?.keepRows !== true);
+    const visitList = (await readVisits()).filter((visit) => !isExcluded(visit.url, blocking));
+    const promoted = await readPromoted();
+    const items = [...deriveItems(visitList, legacy, promoted).values()]
+      .filter((item) => !isExcluded(item.url, blocking))
+      .filter((item) => (Number.isInteger(item.visits) ? item.visits : 0) >= policy.minVisits)
+      .map((item) => ({ ...item }));
+
+    return { policy, items, visits: visitList, seq: await headSeq() };
   }
 
   /**
-   * Forget these addresses. Promotion is this call, made after the bookmark exists: it is what makes "the same
-   * entry in both sections" impossible, and it is idempotent so a lost reply can be retried.
+   * A snapshot for the vault page: the policy, the derived rows, and only the visits newer than `since`.
+   * A `since` past the head means the extension's store was cleared; `reset: true` tells the page to start over.
    */
+  async function snapshotInner({ since = 0 } = {}) {
+    const { policy, items, visits: all, seq } = await listInner();
+    const floor = Number.isInteger(since) && since > 0 ? since : 0;
+    const reset = floor > seq;
+    return {
+      policy,
+      items,
+      visits: reset || floor === 0 ? all : all.filter((visit) => visit.seq > floor),
+      seq,
+      ...(reset ? { reset: true } : {})
+    };
+  }
+
   /**
    * Mark rows the vault now holds, and keep them.
    *
@@ -233,316 +259,169 @@ export function createCollector({ persistent, now = Date.now, skipOrigins = [], 
    */
   async function markPromotedInner(urls) {
     const list = Array.isArray(urls) ? urls : [];
+    const { items } = await listInner();
+    const counts = new Map(items.map((item) => [item.url, item.visits]));
+    const promoted = { ...(await readPromoted()) };
     let marked = 0;
     const at = stamp(now());
-    for (const url of list) {
-      const seen = canonicalUrl(url);
-      if (seen === null) continue;
-      const key = itemKey(recordedUrl(seen, (await readPolicy()).levels));
-      const row = await persistent.get(key);
-      if (!row || row.promotedAt) continue;
-      await persistent.put(key, { ...row, promotedAt: at, promotedVisits: row.visits });
+    for (const raw of list) {
+      const url = canonicalUrl(raw);
+      if (url === null || promoted[url]) continue;
+      promoted[url] = { promotedAt: at, promotedVisits: counts.get(url) ?? 0 };
       marked += 1;
     }
+    if (marked > 0) await persistent.put(PROMOTED_KEY, promoted);
     return marked;
   }
 
-  /**
-   * Fold a browser history into the rows this collector already holds.
-   *
-   * The fold itself is `importHistory`, which is pure; this is the store side of it: read the rows, hand them
-   * over, and write back only the ones that moved. A policy that is off imports nothing, because a person who
-   * has not turned collection on has not agreed to a list.
-   */
-  async function importRowsInner(entries) {
-    const policy = await readPolicy();
-    if (!policy.enabled) return { counts: { imported: 0, merged: 0, excluded: 0, capped: 0, invalid: 0 } };
-
-    /* A history import is many captures at once, so the same origins are left out of it. */
-    const kept = (Array.isArray(entries) ? entries : []).filter((entry) => {
-      const seen = canonicalUrl(entry?.url);
-      return seen !== null && !isSkipped(seen);
-    });
-
-    const rows = await readAll();
-    const { items, counts } = importHistory({ entries: kept, policy, items: rows, at: now() });
-
-    const writes = {};
-    for (const [url, row] of Object.entries(items)) {
-      const before = rows[url];
-      if (before && before.visits === row.visits && before.lastSeenAt === row.lastSeenAt && before.firstSeenAt === row.firstSeenAt) continue;
-      writes[itemKey(url)] = row;
-    }
-    if (Object.keys(writes).length > 0) await persistent.putMany(writes);
-
-    return { counts };
-  }
-
+  /** Forget these addresses: every visit to them and any legacy row. */
   async function forgetInner(urls) {
-    const wanted = new Set(
-      (Array.isArray(urls) ? urls : []).map(canonicalUrl).filter((url) => url !== null)
-    );
+    const wanted = new Set((Array.isArray(urls) ? urls : []).map(canonicalUrl).filter((url) => url !== null));
     if (wanted.size === 0) return 0;
 
-    const keys = [];
-    for (const url of wanted) if ((await persistent.get(itemKey(url))) !== undefined) keys.push(itemKey(url));
-    if (keys.length > 0) await persistent.removeMany(keys);
-    return keys.length;
+    const visitKeys = (await readVisits())
+      .filter((visit) => wanted.has(visit.url))
+      .map((visit) => `${VISIT_PREFIX}${visit.seq}`);
+    if (visitKeys.length > 0) await visits.removeMany(visitKeys);
+
+    const legacy = await readLegacy();
+    const legacyKeys = [...wanted].filter((url) => legacy[url] !== undefined).map(legacyKey);
+    if (legacyKeys.length > 0) await persistent.removeMany(legacyKeys);
+
+    const promoted = { ...(await readPromoted()) };
+    let dropped = false;
+    for (const url of wanted) {
+      if (promoted[url]) {
+        delete promoted[url];
+        dropped = true;
+      }
+    }
+    if (dropped) await persistent.put(PROMOTED_KEY, promoted);
+
+    return visitKeys.length + legacyKeys.length;
   }
 
   /**
-   * Fold every row into the key the new policy gives it.
-   *
-   * A rule used to shape the store only at capture, so pages, sections and hosts each kept their own rows and a site
-   * moved to "one row per hostname" still held the pages underneath: the section drew one row, but moving the rule back
-   * brought the pages with it, counts and all. Changing the rule now rewrites what is held — the visits of every row
-   * under a site are added into the new key and the old rows are removed. That is deliberate and one-way: the person
-   * asked for a count, and a path that was never kept cannot come back.
+   * Append imported history visits. Each entry is `{ url, visitedMs, visitId? }`; a browser visit id makes the
+   * import idempotent, so re-running a history import adds only what is new. Returns counts, never throws.
    */
-  async function foldStored(policy) {
-    const rows = await readAll();
-    const merged = new Map();
+  async function importVisitsInner(entries) {
+    const counts = { imported: 0, duplicate: 0, excluded: 0, invalid: 0 };
+    const policy = await readPolicy();
+    if (!policy.enabled) return { counts };
 
-    for (const row of Object.values(rows)) {
-      const key = recordedUrl(row.url, policy.levels) ?? row.url;
-      const seen = merged.get(key);
+    const list = Array.isArray(entries) ? entries : [];
+    const writes = {};
+    const markers = {};
+    let seq = await headSeq();
+    const seenInBatch = new Set();
 
-      if (seen === undefined) {
-        let host = row.host;
-        try {
-          host = new URL(key).hostname;
-        } catch {
-          /* A row with no parsable address keeps the host it was stored with. */
-        }
-        merged.set(key, { ...row, url: key, host });
+    for (const raw of list) {
+      const entry = raw && typeof raw === 'object' ? raw : null;
+      const seen = canonicalUrl(entry?.url);
+      if (seen === null) {
+        counts.invalid += 1;
+        continue;
+      }
+      if (isSkipped(seen)) {
+        counts.excluded += 1;
+        continue;
+      }
+      if (isExcluded(seen, policy.exclude)) {
+        counts.excluded += 1;
         continue;
       }
 
-      seen.visits += Number.isInteger(row.visits) ? row.visits : 0;
-      if (String(row.firstSeenAt) < String(seen.firstSeenAt)) seen.firstSeenAt = row.firstSeenAt;
-      if (String(row.lastSeenAt) > String(seen.lastSeenAt)) seen.lastSeenAt = row.lastSeenAt;
-      seen.private = seen.private === true || row.private === true;
-      if (row.promotedAt && (!seen.promotedAt || String(row.promotedAt) < String(seen.promotedAt))) {
-        seen.promotedAt = row.promotedAt;
-        seen.promotedVisits = Math.max(seen.promotedVisits ?? 0, row.promotedVisits ?? 0);
+      const when = Number.isFinite(entry.visitedMs) ? entry.visitedMs : entry.visitTime;
+      if (!Number.isFinite(when) || when < 0) {
+        counts.invalid += 1;
+        continue;
       }
+
+      const visitId = typeof entry.visitId === 'string' || typeof entry.visitId === 'number' ? String(entry.visitId) : null;
+      if (visitId !== null) {
+        if (seenInBatch.has(visitId) || (await visits.get(`${IMPORT_PREFIX}${visitId}`)) !== undefined) {
+          counts.duplicate += 1;
+          continue;
+        }
+        seenInBatch.add(visitId);
+      }
+
+      seq += 1;
+      writes[`${VISIT_PREFIX}${seq}`] = {
+        seq,
+        url: seen,
+        host: hostOf(seen),
+        visitedMs: Math.trunc(when),
+        private: false,
+        source: 'import',
+        ...(visitId !== null ? { visitId } : {})
+      };
+      if (visitId !== null) markers[`${IMPORT_PREFIX}${visitId}`] = seq;
+      counts.imported += 1;
     }
 
-    const writes = {};
-    for (const [key, row] of merged) {
-      const before = rows[key];
-      if (before && before.visits === row.visits && before.url === row.url) continue;
-      writes[itemKey(key)] = row;
+    if (counts.imported > 0) {
+      await visits.putMany({ ...writes, ...markers, [VISIT_SEQ_KEY]: seq });
     }
-    const gone = Object.keys(rows)
-      .filter((url) => !merged.has(url))
-      .map(itemKey);
-
-    if (Object.keys(writes).length > 0) await persistent.putMany(writes);
-    if (gone.length > 0) await persistent.removeMany(gone);
-    return { written: Object.keys(writes).length, removed: gone.length };
+    return { counts };
   }
 
   /**
-   * Change the policy, then apply it to what is already held: a policy push carries the exclusion list, and an
-   * exclusion that only stopped future captures would leave the rows the person just decided to hide in the section.
-   * The held rows are folded first, so a move to "one row per hostname" is a merge and not only a new way to draw.
+   * Change the policy and apply its exclusions to what is already held: an exclusion that only stopped future
+   * visits would leave the visits the person just decided to hide in the list. A change of grouping is not a
+   * policy change at all — nothing is stored per rule.
    */
   async function setPolicyInner(patch) {
     const current = await readPolicy();
     const next = await writePolicy({ ...current, ...(patch && typeof patch === 'object' ? patch : {}) });
-
-    /* Only a change to the recording levels folds what is held: the page pushes the whole policy on every preference
-       (grouping, a visit floor), and rewriting the store for a display toggle would merge rows nobody asked to merge. */
-    const moved = JSON.stringify(current.levels) !== JSON.stringify(next.levels);
-    if (moved) await foldStored(next);
-
-    /* A rule that was told to keep its rows keeps them, here as well as at the moment it was made: the page pushes the
-       whole policy on every preference, and a sweep that ignored the flag would delete them a minute later. */
-    const droppable = next.exclude.filter((entry) => entry.keepRows !== true);
-    await dropUnkept(survived(await readAll(), { ...next, exclude: droppable }, now()));
+    await sweepExclusions(next);
     return next;
   }
 
-  /**
-   * Exclude these scopes and drop every row they cover. The sweep runs against the policy as it was persisted, not
-   * against the entries handed in: past the exclusion cap a rule can be dropped, and deleting rows for a rule that
-   * does not exist would lose data to nothing.
-   */
   async function excludeInner(entries, { keep = false } = {}) {
     const current = await readPolicy();
     const added = Array.isArray(entries) ? entries : [];
     const next = await writePolicy({
       ...current,
-      exclude: [
-        ...current.exclude,
-        ...added.map((entry) => (keep ? { ...entry, keepRows: true } : entry))
-      ]
+      exclude: [...current.exclude, ...added.map((entry) => (keep ? { ...entry, keepRows: true } : entry))]
     });
-
-    /* "Keep what is there" is the person saying: stop counting it, do not take back what was counted. The rule stays in
-       the policy (so capture refuses it) with a flag that says its rows are not to be dropped — and every other kept rule
-       is read the same way, or adding a second rule would take back the first one's visit. */
-    const blocking = next.exclude.filter((entry) => entry.keepRows !== true);
-    const kept = {};
-    for (const item of Object.values(await readAll())) {
-      if (!isExcluded(item.url, blocking)) kept[item.url] = item;
-    }
-    await dropUnkept(kept);
-
+    await sweepExclusions(next);
     return next;
   }
 
-  /**
-   * Delete everything collected: the rows, the day's counter and the policy's exclusion list. The policy itself
-   * stays, so collection keeps the shape the vault gave it — clearing is "forget what you have", not "stop".
-   */
+  /** Delete everything collected: the visits, the legacy rows and the promotion marks. The policy stays. */
   async function clearInner() {
-    const rows = await readAll();
-    const keys = Object.keys(rows).map(itemKey);
-    if (keys.length > 0) await persistent.removeMany(keys);
-    await persistent.remove(DAY_KEY);
+    const stored = (await visits.all()) ?? {};
+    const visitKeys = Object.keys(stored).filter((key) => key.startsWith(VISIT_PREFIX) || key.startsWith(IMPORT_PREFIX));
+    if (visitKeys.length > 0) await visits.removeMany(visitKeys);
+    await visits.remove(VISIT_SEQ_KEY);
+
+    const legacy = await readLegacy();
+    const legacyKeys = Object.keys(legacy).map(legacyKey);
+    if (legacyKeys.length > 0) await persistent.removeMany(legacyKeys);
+    await persistent.remove(PROMOTED_KEY);
     return 0;
   }
 
-  /** The place a cap or a retention window is applied to the store, on a timer and not on the visit. */
-  async function tidyInner(at = now()) {
+  /** Sweep what the current exclusions cover; no retention window and no row cap exists to apply. */
+  async function tidyInner() {
     const policy = await readPolicy();
-    const kept = survived(await readAll(), policy, at);
-    await dropUnkept(kept);
-    return Object.keys(kept).length;
+    await sweepExclusions(policy);
+    return (await readVisits()).length;
   }
 
   return {
     capture: (url, options) => exclusive(() => captureInner(url, options)),
     list: () => exclusive(() => listInner()),
+    snapshot: (options) => exclusive(() => snapshotInner(options)),
     forget: (urls) => exclusive(() => forgetInner(urls)),
     promote: (urls) => exclusive(() => markPromotedInner(urls)),
-    importRows: (entries) => exclusive(() => importRowsInner(entries)),
+    importVisits: (entries) => exclusive(() => importVisitsInner(entries)),
     dismiss: (urls) => exclusive(() => forgetInner(urls)),
     setPolicy: (patch) => exclusive(() => setPolicyInner(patch)),
     exclude: (entries, options) => exclusive(() => excludeInner(entries, options)),
     clear: () => exclusive(() => clearInner()),
-    tidy: (at) => exclusive(() => tidyInner(at))
+    tidy: () => exclusive(() => tidyInner())
   };
-}
-
-/**
- * Fold a browser history into the rows the collector already holds.
- *
- * `entries` is what a history API gives for one range: `{ url, visitCount, lastVisitTime }` per address, with
- * `lastVisitTime` in epoch milliseconds. `policy` is a stored policy — read through `normalizePolicy`, so a partly
- * filled object reads as its defaults — and `at` is the moment the import is applied. Nothing here reads a store, a
- * clock or a browser: the rows come in as `items`, keyed by address, and the answer is `{ items, counts }`, where
- * `items` is a new object and the rows handed in are left as they were.
- *
- * An address folds the way a capture folds it: canonicalised, refused when an exclusion covers it, then recorded
- * under whatever key a `site` or `host` rule names, so an imported page lands in exactly the row a live visit to it
- * would have landed in. An address with no row yet is written as `{ url, host, visits, firstSeenAt, lastSeenAt,
- * private: false }` and keeps the visit count and the last visit time the history gave it — the history is the
- * count, not a visit happening now. An address that already has a row keeps the larger of the two counts, the later
- * of the two times and the earlier of the two first sightings; a row this same import already wrote adds instead,
- * because two pages of one host folded into one row are two sets of visits.
- *
- * `counts` is `{ imported, merged, excluded, capped, invalid }`. `excluded` and `invalid` wrote nothing: an excluded
- * site, an address that is not a link anyone can open again, a count that is not a whole number of visits.
- * `capped` counts every row a bound drops after the fold — both the retention window and the entry cap, applied in
- * the order the collector applies them, so the import keeps the set a tidy would keep. The daily cap is not
- * consulted: it bounds how many new addresses a day of browsing adds, and a one-off import is not a day of browsing.
- */
-export function importHistory({ entries = [], policy, items = {}, at = Date.now() } = {}) {
-  const counts = { imported: 0, merged: 0, excluded: 0, capped: 0, invalid: 0 };
-  const active = normalizePolicy(policy ?? DEFAULT_POLICY);
-  const history = Array.isArray(entries) ? entries : [];
-
-  if (!active.enabled || history.length === 0) return { items, counts };
-
-  const rows = {};
-  for (const [key, row] of Object.entries(items && typeof items === 'object' ? items : {})) rows[key] = row;
-
-  /* Keys this import has already written, with the addresses that wrote them. Two different pages of one host fold
-     into one row, and their counts add: they are two sets of visits. The same address arriving twice is one set
-     read twice, so it takes the larger count. Against a row that was already on the store the rule is the larger
-     count too, because the history is cumulative and a second import must not double it. */
-  const touched = new Map();
-
-  for (const raw of history) {
-    const entry = raw && typeof raw === 'object' ? raw : null;
-
-    const seen = canonicalUrl(entry?.url);
-    if (seen === null) {
-      counts.invalid += 1;
-      continue;
-    }
-    if (isExcluded(seen, active.exclude)) {
-      counts.excluded += 1;
-      continue;
-    }
-
-    const url = recordedUrl(seen, active.levels);
-    const visits = entry.visitCount;
-    const when = entry.lastVisitTime;
-    /* A row with no visits is not a count, and a row with no time cannot be placed in the retention window. */
-    if (!Number.isInteger(visits) || visits < 1 || typeof when !== 'number' || !Number.isFinite(when)) {
-      counts.invalid += 1;
-      continue;
-    }
-
-    const lastSeenAt = stamp(when);
-    const existing = rows[url];
-
-    if (!existing) {
-      rows[url] = {
-        url,
-        host: new URL(url).hostname,
-        visits,
-        firstSeenAt: lastSeenAt,
-        lastSeenAt,
-        private: false
-      };
-      counts.imported += 1;
-      touched.set(url, new Set([seen]));
-      continue;
-    }
-
-    const before = Number.isInteger(existing.visits) ? existing.visits : 0;
-    const inBatch = touched.has(url);
-    const written = touched.get(url) ?? new Set();
-    const sameAddress = written.has(seen);
-    written.add(seen);
-    touched.set(url, written);
-    rows[url] = {
-      ...existing,
-      visits: inBatch && !sameAddress ? before + visits : Math.max(before, visits),
-      firstSeenAt:
-        Date.parse(lastSeenAt) < Date.parse(existing.firstSeenAt) ? lastSeenAt : existing.firstSeenAt,
-      lastSeenAt: Date.parse(lastSeenAt) > Date.parse(existing.lastSeenAt) ? lastSeenAt : existing.lastSeenAt,
-      private: existing.private
-    };
-    counts.merged += 1;
-  }
-
-  const folded = Object.values(rows);
-  let kept = folded;
-
-  if (active.retentionDays > 0) {
-    const cutoff = at - active.retentionDays * DAY_MS;
-    kept = kept.filter((item) => Date.parse(item.lastSeenAt) >= cutoff);
-  }
-
-  if (active.maxEntries > 0 && kept.length > active.maxEntries) {
-    const visible = (item) => (Number.isInteger(item.visits) ? item.visits : 0) >= active.minVisits;
-    kept = [...kept]
-      .sort(
-        (left, right) =>
-          Number(visible(right)) - Number(visible(left)) || right.lastSeenAt.localeCompare(left.lastSeenAt)
-      )
-      .slice(0, active.maxEntries);
-  }
-
-  counts.capped = folded.length - kept.length;
-
-  const next = {};
-  for (const item of kept) next[item.url] = item;
-  return { items: next, counts };
 }

@@ -5,11 +5,12 @@ With it, the addresses you open are listed on this device, so you can add the on
 
 ## What it keeps
 
-Each address you open, as plain text in `chrome.storage.local`, on this device. Not encrypted, not in the sealed
-vault, and never sent anywhere: the extension makes no network request, and `npm run check` fails if that stops
-being true.
+Each page you open, as one row with its address and the moment it loaded, as plain text in the extension's own
+IndexedDB (with settings and any earlier counted rows in `chrome.storage.local`), on this device. Not encrypted,
+not in the sealed vault, and never sent anywhere: the extension makes no network request, and `npm run check` fails
+if that stops being true.
 
-Only the address — not the page, not the title, not what you typed. The `#fragment` is dropped, embedded
+Only the address and the time — not the page, not the title, not what you typed. The `#fragment` is dropped, embedded
 credentials (`user:pass@`) are removed, and query parameters whose name says they are a credential (`token`,
 `code`, `signature`, `session`, `password`, and the rest of a short list) are stripped before anything is written.
 That list is not complete; a secret in a parameter nobody would guess is still stored, which is one more reason
@@ -19,8 +20,8 @@ the file stays on the device.
 
 - `tabs` — described by Brave and Chrome as "read your browsing history". There is no narrower permission that
   lets an extension see a tab's address.
-- `storage` — the list itself.
-- `alarms` — the tidy that runs every six hours and applies the retention you set.
+- `storage` — the settings and any earlier counted rows.
+- `alarms` — the tidy that runs every six hours and applies the exclusions you set.
 - `unlimitedStorage` — removes the browser's 10 MB ceiling on that local list, so a long list is not silently cut
   off. It grants no access to a file or another site.
 
@@ -30,8 +31,8 @@ the permission and then does the single read. The permission is handed back when
 asks for it again. Refusing leaves the collected list as it was.
 
 The policy the store asks for is one page on the vault's own origin:
-<https://bookmarks.332321.xyz/privacy/>. It is the section above written out — the address, the count, the
-settings and the daily counter, beside what is *not* read — with the justification for `tabs` in full. That
+<https://bookmarks.332321.xyz/privacy/>. It is the section above written out — the visit rows, the settings and any earlier counted rows, beside what is
+*not* read — with the justification for `tabs` in full. That
 address is the one for the listing's privacy-policy field.
 
 ## Install from a release zip

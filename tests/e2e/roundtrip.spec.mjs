@@ -16,6 +16,7 @@ import {
   expectCollectedCount,
   openSettings,
   settingsItem,
+  showCollectedAs,
   test,
   vaultRows,
   visit
@@ -27,6 +28,7 @@ test('a vault, a collected page, a backup, a wiped device, and the same vault ba
   await addBookmark(page, { url: 'https://e2e.local/hand-added', name: 'Hand added' });
 
   await enableCollection(page);
+  await showCollectedAs(page, 'addresses');
   await visit(context, '/journey');
   await visit(context, '/journey');
   await expectCollectedCount(page, 1);

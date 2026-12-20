@@ -48,12 +48,10 @@ test('answering the question turns collection on and asks for the defaults', asy
   await unlockVault(page, phrase);
   await page.getByRole('button', { name: 'Collect on this device' }).click();
 
-  const defaults = page.getByRole('dialog', { name: 'How much should it keep?' });
+  const defaults = page.getByRole('dialog', { name: 'What will it keep?' });
   await expect(defaults).toBeVisible();
-  /* The dialog asks how long to keep collected links; a year is the default. The per-site slice is
-     chosen later, in Settings, so there is no scope field here. */
-  await expect(defaults.getByText('Keep collected links for')).toBeVisible();
-  await expect(defaults.getByRole('combobox').first()).toHaveValue('365');
+  /* The dialog says what a visit keeps and asks whether private windows count; grouping is chosen later. */
+  await expect(defaults.getByText('Include private windows')).toBeVisible();
 
   await defaults.getByRole('button', { name: 'Done' }).click();
   await expect(defaults).toBeHidden();
@@ -62,9 +60,11 @@ test('answering the question turns collection on and asks for the defaults', asy
   await expect.poll(async () => (await extensionPolicy(context))?.enabled).toBe(true);
 
   await visit(context, '/after-setup');
-  await expect(page.locator('#collected-list .row:not(.row-head)')).toHaveCount(1, { timeout: 30_000 });
-  /* The default slice is the hostname, so one visit to a page is recorded under the site root. */
-  expect((await collectedRows(page))[0].url).toBe('https://e2e.local/');
+  await expect(page.locator('#collected-count')).toContainText(/1 address . 1 visit/, { timeout: 30_000 });
+  /* The default view groups the visit into its site, host and page. */
+  const rows = await collectedRows(page);
+  expect(rows[0].url).toBe('https://e2e.local/');
+  expect(rows.at(-1).url).toBe('https://e2e.local/after-setup');
 });
 
 test('"Keep it off" leaves collection off, and nothing is collected', async ({ page, context }) => {

@@ -12,6 +12,7 @@
 import { BRIDGE_VERSION, TYPES } from './protocol.js';
 import { createCollector } from './collector-core.js';
 import { sameLoad } from './loads.js';
+import { createIdbPersistent, createStoragePersistent } from './visit-store.js';
 
 const TIDY_ALARM = 'collector-tidy';
 const TIDY_MINUTES = 360;
@@ -76,32 +77,14 @@ async function clearSetupHint() {
   await chrome.action.setTitle({ title: 'Bookmarks — collected links' });
 }
 
-const persistent = {
-  async get(key) {
-    const all = await chrome.storage.local.get(key);
-    return all[key];
-  },
-  async put(key, value) {
-    await chrome.storage.local.set({ [key]: value });
-  },
-  /* A whole object in one call, which is what makes splitting an old list into rows a single write per batch. */
-  async putMany(entries) {
-    await chrome.storage.local.set(entries);
-  },
-  async remove(key) {
-    await chrome.storage.local.remove(key);
-  },
-  async removeMany(keys) {
-    await chrome.storage.local.remove(keys);
-  },
-  /* Everything on the store, rows and bookkeeping alike: the collector asks for it and picks the `u:` keys. */
-  async all() {
-    return chrome.storage.local.get(null);
-  }
-};
+/* The policy and the pre-visit rows stay in `chrome.storage.local`; the visit log itself is an IndexedDB store so
+   one visit is one write. A worker without IndexedDB (the Node test harness) keeps both in the key-value store. */
+const persistent = createStoragePersistent(chrome.storage.local);
+const visits = createIdbPersistent() ?? persistent;
 
 const collector = createCollector({
   persistent,
+  visits,
   skipOrigins: [...VAULT_ORIGINS],
   skipHosts: [...VAULT_HOSTS]
 });
@@ -215,42 +198,67 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 /**
- * This profile's history, as rows the collector's own fold understands.
+ * This profile's history, one visit at a time.
  *
- * `chrome.history.search` wants a window, and a window with no end bound answers the most recent matches only,
- * so the read walks backwards in fixed windows until it reaches the start of the profile. Each address arrives
- * once, with the visit count the history already gave it.
+ * `chrome.history.search` gives one entry per address with a count, not the individual visits; `getVisits` gives
+ * the visit list for one address with its own `visitTime` and browser `visitId`. So the read walks the address
+ * list in fixed windows, then asks each address for its visits, and hands them over in batches. The browser's
+ * `visitId` is the idempotency key, so a re-run — including one after the worker stopped midway — adds only what
+ * is new.
  */
 const HISTORY_WINDOW_MS = 30 * 86_400_000;
-const HISTORY_MAX_ROWS = 200_000;
+const HISTORY_BATCH = 500;
 
-async function readHistory({ maxRows = HISTORY_MAX_ROWS, days = 0 } = {}) {
+async function listHistoryUrls({ days = 0 } = {}) {
   if (!chrome.history?.search) return [];
 
   /* The range is chosen on the import page before the prompt: zero means the whole profile, a positive number is that
      many days back. Nothing is read outside it. */
   const floor = Number.isInteger(days) && days > 0 ? Date.now() - days * 86_400_000 : 0;
-  const seen = new Map();
+  const urls = new Set();
   let end = Date.now();
-  while (end > floor && seen.size < maxRows) {
+  while (end > floor) {
     const start = Math.max(floor, end - HISTORY_WINDOW_MS);
     const chunk = await chrome.history.search({ text: '', startTime: start, endTime: end, maxResults: 100_000 });
     for (const entry of chunk) {
-      if (!entry || typeof entry.url !== 'string') continue;
-      const previous = seen.get(entry.url);
-      const visits = Number.isInteger(entry.visitCount) ? entry.visitCount : 1;
-      const when = Number.isFinite(entry.lastVisitTime) ? entry.lastVisitTime : 0;
-      if (previous === undefined) seen.set(entry.url, { url: entry.url, visitCount: visits, lastVisitTime: when });
-      else seen.set(entry.url, {
-        url: entry.url,
-        visitCount: previous.visitCount + visits,
-        lastVisitTime: Math.max(previous.lastVisitTime, when)
-      });
+      if (entry && typeof entry.url === 'string') urls.add(entry.url);
     }
     if (start <= floor) break;
     end = start;
   }
-  return [...seen.values()].slice(0, maxRows);
+  return [...urls];
+}
+
+async function readHistoryVisits({ days = 0, onProgress = null } = {}) {
+  const urls = await listHistoryUrls({ days });
+  const totals = { imported: 0, duplicate: 0, excluded: 0, invalid: 0 };
+  let batch = [];
+  let done = 0;
+
+  async function flush() {
+    if (batch.length === 0) return;
+    const { counts } = await collector.importVisits(batch);
+    for (const key of Object.keys(totals)) totals[key] += counts[key] ?? 0;
+    batch = [];
+    if (onProgress) onProgress({ done, total: urls.length });
+  }
+
+  for (const url of urls) {
+    done += 1;
+    let visits = [];
+    try {
+      visits = typeof chrome.history?.getVisits === 'function' ? await chrome.history.getVisits({ url }) : [];
+    } catch {
+      visits = [];
+    }
+    for (const visit of visits) {
+      if (!visit || !Number.isFinite(visit.visitTime)) continue;
+      batch.push({ url, visitedMs: visit.visitTime, visitId: visit.visitId });
+      if (batch.length >= HISTORY_BATCH) await flush();
+    }
+  }
+  await flush();
+  return { urls: urls.length, counts: totals };
 }
 
 /** Whether the person has allowed this extension in Incognito. The toggle is theirs; this only reports it. */
@@ -336,8 +344,8 @@ async function handle(message) {
   switch (message.type) {
     case TYPES.hello:
     case TYPES.request: {
-      const { policy, items } = await collector.list();
-      return { ok: true, version: BRIDGE_VERSION, policy, items };
+      const snapshot = await collector.snapshot(message.payload ?? {});
+      return { ok: true, version: BRIDGE_VERSION, ...snapshot };
     }
 
     case TYPES.policy: {
@@ -392,9 +400,16 @@ async function handle(message) {
       /* The grant belongs to this one read. It is taken back here, after the read and before the fold, so a page
          closed mid-import cannot leave the extension holding history access. The import page removes it too; a
          second removal is a no-op. */
-      let entries;
+      let result;
       try {
-        entries = await readHistory(message.payload ?? {});
+        result = await readHistoryVisits({
+          days: message.payload?.days ?? 0,
+          onProgress: (progress) => {
+            if (typeof chrome.runtime.sendMessage === 'function') {
+              chrome.runtime.sendMessage({ type: 'import-progress', payload: progress }).catch(() => {});
+            }
+          }
+        });
       } finally {
         try {
           await chrome.permissions.remove({ permissions: ['history'] });
@@ -402,8 +417,7 @@ async function handle(message) {
           /* A browser that cannot remove it still has the one read this call made. */
         }
       }
-      const { counts } = await collector.importRows(entries);
-      return { ok: true, entries: entries.length, counts };
+      return { ok: true, entries: result.urls, counts: result.counts };
     }
 
     case TYPES.incognito:

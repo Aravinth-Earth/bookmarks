@@ -210,6 +210,123 @@ export function summariseVisits(visits) {
   };
 }
 
+function iso(ms) {
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+function searchMatch(visit, needle) {
+  if (needle === '') return true;
+  return `${visit.url} ${visit.host}`.toLowerCase().includes(needle);
+}
+
+/**
+ * The rows the collected section draws.
+ *
+ * `mode` is the rollup the person chose: `grouped` nests site → host → page, and the three flat modes show one
+ * level each. `held` is the vault's own addresses, dropped here so an address never appears in both sections.
+ * The visit floor is a view filter: rows under it are hidden, not deleted.
+ */
+export function displayRows(
+  visits,
+  { mode = 'grouped', order = 'visits', held = [], minVisits = 1, from = null, to = null, profileId = null, query = '' } = {}
+) {
+  const heldSet = new Set((Array.isArray(held) ? held : []).map((url) => canonicalUrl(url)));
+  const needle = String(query ?? '').trim().toLowerCase();
+  const safeOrder = ORDERS.includes(order) ? order : DEFAULT_ORDER;
+
+  const usable = inRange(visits, { from, to, profileId }).filter(
+    (visit) => !heldSet.has(visit.url) && searchMatch(visit, needle)
+  );
+  if (usable.length === 0) return [];
+
+  /* The visit floor is per address: a site keeps every visit of the addresses that passed the floor. */
+  const perAddress = new Map();
+  for (const visit of usable) perAddress.set(visit.url, (perAddress.get(visit.url) ?? 0) + 1);
+  const kept = usable.filter((visit) => perAddress.get(visit.url) >= Math.max(1, Number(minVisits) || 1));
+  if (kept.length === 0) return [];
+
+  function unitOf(key, kind, parent, rows) {
+    let visitsCount = 0;
+    let firstMs = null;
+    let lastMs = null;
+    let url = null;
+    for (const visit of rows) {
+      visitsCount += 1;
+      if (firstMs === null || visit.visitedMs < firstMs) firstMs = visit.visitedMs;
+      if (lastMs === null || visit.visitedMs > lastMs) lastMs = visit.visitedMs;
+      if (kind === 'address') url = visit.url;
+    }
+    if (url === null) url = kind === 'host' ? `https://${key}/` : `https://${key}/`;
+    return {
+      key,
+      kind,
+      label: kind === 'address' ? addressLabel(key) : key,
+      url,
+      host: kind === 'address' ? hostOf(key) : key,
+      parent,
+      visits: visitsCount,
+      firstVisitedMs: firstMs,
+      lastVisitedMs: lastMs,
+      lastSeenAt: iso(lastMs),
+      depth: 0,
+      isParent: false,
+      addable: true
+    };
+  }
+
+  function group(rows, level) {
+    const map = new Map();
+    for (const visit of rows) {
+      const key = unitKey(visit, level);
+      const bucket = map.get(key);
+      if (bucket === undefined) map.set(key, [visit]);
+      else bucket.push(visit);
+    }
+    return map;
+  }
+
+  function flat(rows, level) {
+    const groups = group(rows, level);
+    const out = [];
+    for (const [key, list] of groups) {
+      const host = list[0].host || hostOf(list[0].url);
+      const parent = level === 'hosts' ? siteOf(host) : level === 'addresses' ? host : null;
+      const kind = level === 'domains' ? 'site' : level === 'hosts' ? 'host' : 'address';
+      out.push(unitOf(key, kind, parent, list));
+    }
+    return out.sort(compareUnits(safeOrder));
+  }
+
+  if (mode === 'addresses') return flat(kept, 'addresses');
+  if (mode === 'hosts') return flat(kept, 'hosts');
+  if (mode === 'domains') return flat(kept, 'domains');
+
+  /* Grouped: a site holds its hosts, a host holds its pages. */
+  const sites = group(kept, 'domains');
+  const rows = [];
+  const siteRows = [...sites.entries()]
+    .map(([siteKey, siteVisits]) => ({ site: unitOf(siteKey, 'site', null, siteVisits), siteVisits }))
+    .sort((left, right) => compareUnits(safeOrder)(left.site, right.site));
+  for (const { site, siteVisits } of siteRows) {
+    site.isParent = true;
+    site.depth = 0;
+    rows.push(site);
+    const hostRows = [...group(siteVisits, 'hosts').entries()]
+      .map(([hostKey, hostVisits]) => ({ host: unitOf(hostKey, 'host', site.key, hostVisits), hostVisits }))
+      .sort((left, right) => compareUnits(safeOrder)(left.host, right.host));
+    for (const { host, hostVisits } of hostRows) {
+      host.depth = 1;
+      const pages = flat(hostVisits, 'addresses').map((page) => ({ ...page, depth: 2 }));
+      /* A host with one page at its own root is the host row itself; drawing it twice is noise. */
+      const children = pages.length === 1 && pages[0].key === `https://${host.key}/` ? [] : pages;
+      host.isParent = children.length > 0;
+      rows.push(host);
+      for (const page of children) rows.push(page);
+    }
+  }
+  return rows;
+}
+
 /**
  * Fold the pre-visit aggregate rows for the one legacy block.
  *

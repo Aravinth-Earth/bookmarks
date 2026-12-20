@@ -17,6 +17,7 @@ import {
   expect,
   lockVault,
   openSettings,
+  showCollectedAs,
   settingsItem,
   test,
   unlockVault,
@@ -416,16 +417,16 @@ test('a collection setting regroups the section without a reload', async ({ page
   await createVault(page);
   await enableCollection(page);
 
-  /* Two pages on one host, counted one address at a time at the default level. */
+  /* Two pages on one host. The default view groups them under the site, the host and each page. */
   await visit(context, '/one');
   await visit(context, '/two');
-  await expectCollected(page, 2);
-  await expect(page.locator('#collected-count')).toContainText(/2 addresses/);
+  await expect(page.locator('#collected-count')).toContainText(/2 addresses . 2 visits/, { timeout: 30_000 });
+  await expectCollected(page, 4);
 
   await page.evaluate(() => {
     window.__uxNoReload = true;
   });
-  await chooseSetting(page, /record each site as/i, 'hosts');
+  await chooseSetting(page, /show collected links as/i, 'hosts');
 
   await expectCollected(page, 1);
   const [row] = await collectedRows(page);
@@ -439,6 +440,7 @@ test('a collection setting regroups the section without a reload', async ({ page
 test('a collected row is approved with a message, and the bar counts what is selected', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
+  await showCollectedAs(page, 'addresses');
   await visit(context, '/approve-me');
   await visit(context, '/keep-me');
   await expectCollected(page, 2);
@@ -475,6 +477,7 @@ test('a collected row is approved with a message, and the bar counts what is sel
 test('switching views keeps the collected selection and the bar consistent', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
+  await showCollectedAs(page, 'addresses');
   await visit(context, '/first-choice');
   await visit(context, '/second-choice');
   await expectCollected(page, 2);

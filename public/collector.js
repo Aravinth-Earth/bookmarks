@@ -13,7 +13,7 @@
 
 export const BRIDGE_SOURCE = 'bookmarks-collector';
 export const PAGE_SOURCE = 'bookmarks-page';
-export const BRIDGE_VERSION = 2;
+export const BRIDGE_VERSION = 3;
 
 /* Long enough for a waking service worker, short enough that a page with no extension does not sit waiting. */
 export const REPLY_TIMEOUT_MS = 1200;
@@ -97,7 +97,8 @@ export function createBridge({ window: host = window, timeout = REPLY_TIMEOUT_MS
 
   return {
     hello: () => send('hello'),
-    request: () => send('request'),
+    /* `since` is the last visit sequence this page already holds; the extension answers with only what is newer. */
+    request: (since = 0) => send('request', { since }),
     promote: (urls) => send('promote', urls),
     dismiss: (urls) => send('dismiss', urls),
     exclude: (entries, { keep = false } = {}) => send('exclude', { entries, keep }),
