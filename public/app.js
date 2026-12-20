@@ -4506,6 +4506,8 @@ function setCollectorPrefs(patch) {
   render();
   /* The pane is built once; a switch that changes its own status line has to repaint that line. */
   refreshCollectorStatus();
+  /* Product usage only: the chosen rollup is one of four fixed words, never a site, a URL or a visit. */
+  if (typeof patch?.level === 'string' && COLLECTOR_LEVELS.includes(patch.level)) track('bm:collected_level', patch.level);
 }
 
 /** Tell the extension what to count and what to leave out. Grouping is a view preference and is not sent. */
@@ -4605,6 +4607,7 @@ async function importProfileHistory() {
   }
 
   const { imported, duplicate, excluded, invalid } = reply.counts;
+  track('bm:history_import', 'done');
   setCollectorPrefs({ historyImportedAt: new Date().toISOString() });
   announce(
     `History: ${imported} visits brought in` +
@@ -5051,6 +5054,9 @@ function renderLegacyBlock() {
   collectedLegacy.hidden = false;
 }
 
+/* Counted once per page load, so the insights view is known to be used without counting every repaint. */
+let insightsSeen = false;
+
 /** The insights view: the same local visits, counted by site, hour, day and profile. */
 function renderInsights() {
   if (!collectedInsights) return;
@@ -5104,6 +5110,10 @@ function renderInsights() {
     list('Profiles', [...byProfile.entries()].sort((left, right) => right[1] - left[1]))
   );
   collectedInsights.hidden = false;
+  if (!insightsSeen) {
+    insightsSeen = true;
+    track('bm:insights_view');
+  }
 }
 
 function renderCollected() {
