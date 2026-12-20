@@ -3,6 +3,9 @@
 Updated: 2026-12-21
 Status: **research complete; design draft with decisions recorded; nothing implemented.**
 
+> **Local only.** This file and `data-layer-2026.md` are planning notes. They stay on the local
+> branch and are never part of a PR to `main` or `dev`. A PR carries implementation only.
+
 This is the handoff for the data-layer redesign. The proposal is
 [`data-layer-2026.md`](./data-layer-2026.md). It is a draft, not an approved specification.
 
