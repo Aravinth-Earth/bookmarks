@@ -178,3 +178,41 @@ test('held addresses, the visit floor and the search box are view filters', () =
   assert.equal(displayRows(visits, { mode: 'domains', query: 'kaviya' }).length, 1);
   assert.deepEqual(displayRows(visits, { mode: 'grouped', query: 'nothing-matches' }), []);
 });
+
+test('the insights range is a UTC floor, and all time has none', () => {
+  const { RANGES, rangeStart } = visitsModule;
+  assert.deepEqual([...RANGES], ['7', '30', '90', '365', 'all']);
+  const now = at('2026-12-20T12:00:00Z');
+  assert.equal(rangeStart('7', now), now - 7 * 86_400_000);
+  assert.equal(rangeStart('30', now), now - 30 * 86_400_000);
+  assert.equal(rangeStart('all', now), null);
+  assert.equal(rangeStart('nonsense', now), null);
+});
+
+test('the hour and weekday histograms keep a fixed axis and count the same visits', () => {
+  const { histogram } = visitsModule;
+  const hours = histogram(visits, { by: 'hour' });
+  assert.equal(hours.length, 24);
+  assert.equal(hours.reduce((sum, entry) => sum + entry.visits, 0), visits.length);
+  assert.equal(hours.reduce((sum, entry) => sum + entry.visits, 0), 5);
+
+  const weekdays = histogram(visits, { by: 'weekday' });
+  assert.equal(weekdays.length, 7);
+  assert.deepEqual(weekdays.map((entry) => entry.key), ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+  assert.equal(weekdays.reduce((sum, entry) => sum + entry.visits, 0), visits.length);
+  const active = weekdays.find((entry) => entry.index === new Date(at('2026-12-01T08:00:00Z')).getDay());
+  assert.ok(active.visits >= 1);
+});
+
+test('the site-by-time-of-day matrix has the top sites and their four day parts', () => {
+  const { siteTimeMatrix } = visitsModule;
+  const matrix = siteTimeMatrix(visits, { limit: 5 });
+  assert.equal(matrix.length, 2);
+  assert.equal(matrix[0].site, 'pikto.app');
+  assert.equal(matrix[0].total, 4);
+  const parts = matrix[0].parts;
+  assert.equal(Object.keys(parts).length, 4);
+  assert.equal(Object.values(parts).reduce((sum, count) => sum + count, 0), 4);
+  assert.equal(matrix[1].site, 'kaviya.in');
+  assert.equal(siteTimeMatrix(visits, { limit: 1 }).length, 1);
+});

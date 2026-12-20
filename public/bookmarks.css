@@ -3911,3 +3911,88 @@ body.settings-open .masthead {
         grid-column: auto;
     }
 }
+
+/* ---------------------------------------------------------- collected insights */
+
+.collected-insights {
+    margin-top: 1.5rem;
+    padding-top: 1rem;
+    border-top: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border, #21262d));
+}
+
+.insights-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.insight-group {
+    margin-top: 1rem;
+}
+
+.insight-title {
+    font-size: 0.8rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted, #9198a1);
+    margin: 0 0 0.4rem;
+}
+
+.insight-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.25rem;
+}
+
+.insight-row {
+    display: grid;
+    grid-template-columns: minmax(6rem, 1fr) minmax(4rem, 2fr) auto;
+    align-items: center;
+    gap: 0.6rem;
+    font-size: 0.85rem;
+}
+
+.insight-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.insight-bar {
+    display: block;
+    height: 0.5rem;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    overflow: hidden;
+}
+
+.insight-fill {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--accent, #58a6ff);
+}
+
+.insight-matrix {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+}
+
+.insight-matrix th,
+.insight-matrix td {
+    padding: 0.25rem 0.4rem;
+    text-align: left;
+    border-bottom: 1px solid color-mix(in srgb, var(--border, #21262d) 60%, transparent);
+}
+
+.insight-matrix td.clicks,
+.insight-matrix th.clicks {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}

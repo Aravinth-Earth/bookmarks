@@ -213,7 +213,7 @@ test('a tab whose vault was cleared by another tab asks to create, not to unlock
 });
 
 test('the collector defaults carry no cap and default to the grouped view', () => {
-  assert.match(APP, /const COLLECTOR_DEFAULTS = \{ minVisits: 1, level: 'grouped' \}/);
+  assert.match(APP, /const COLLECTOR_DEFAULTS = \{ minVisits: 1, level: 'grouped', insightsRange: 'all' \}/);
   assert.doesNotMatch(APP, /maxEntries|retentionDays|dailyCap/, 'no cap or retention control is left');
 });
 
@@ -520,6 +520,8 @@ test('the new collected views report product use only, with fixed words and no n
   assert.match(APP, /track\('bm:collected_level', patch\.level\)/, 'the rollup choice is counted');
   assert.match(APP, /COLLECTOR_LEVELS\.includes\(patch\.level\)/, 'only the four fixed level words are counted');
   assert.match(APP, /track\('bm:insights_view'\)/, 'the insights view is counted once');
+  assert.match(APP, /track\('bm:insights_range', select\.value\)/, 'the insights range is counted');
+  assert.match(APP, /RANGES\.includes\(prefs\.insightsRange\)/, 'only the five fixed range words are stored');
   assert.match(APP, /track\('bm:history_import', 'done'\)/, 'a finished history import is counted');
   for (const file of ['public/visits.js', 'public/visit-store.js']) {
     const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');

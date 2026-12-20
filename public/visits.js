@@ -347,3 +347,60 @@ export function legacyTotal(items) {
   }
   return { visits, addresses: rows.length, firstMs, lastMs, legacy: true };
 }
+
+/** The ranges the insights view offers, and the UTC start of each. `all` has no floor. */
+export const RANGES = Object.freeze(['7', '30', '90', '365', 'all']);
+const RANGE_DAYS = Object.freeze({ 7: 7, 30: 30, 90: 90, 365: 365 });
+
+export function rangeStart(range, now = Date.now()) {
+  const days = RANGE_DAYS[String(range)];
+  return Number.isInteger(days) ? now - days * 86_400_000 : null;
+}
+
+const WEEKDAYS = Object.freeze(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+
+/**
+ * Visits counted by local hour of day (0–23) or by local weekday (0 = Sunday).
+ * Empty slots are present with a zero so a chart has a fixed axis.
+ */
+export function histogram(visits, { by = 'hour', from = null, to = null, profileId = null } = {}) {
+  const size = by === 'weekday' ? 7 : 24;
+  const counts = new Array(size).fill(0);
+  for (const visit of inRange(visits, { from, to, profileId })) {
+    const when = new Date(visit.visitedMs);
+    const index = by === 'weekday' ? when.getDay() : when.getHours();
+    counts[index] += 1;
+  }
+  if (by === 'weekday') {
+    return counts.map((count, index) => ({ key: WEEKDAYS[index], index, visits: count }));
+  }
+  return counts.map((count, index) => ({ key: `${String(index).padStart(2, '0')}:00`, index, visits: count }));
+}
+
+export const DAY_PARTS = Object.freeze([
+  { key: 'night', label: 'Night (0–6)', from: 0, to: 6 },
+  { key: 'morning', label: 'Morning (6–12)', from: 6, to: 12 },
+  { key: 'afternoon', label: 'Afternoon (12–18)', from: 12, to: 18 },
+  { key: 'evening', label: 'Evening (18–24)', from: 18, to: 24 }
+]);
+
+/**
+ * Which sites are used at which part of the day: the top `limit` sites by visits, each split into the four
+ * day parts. Answers "what time do I use which site" without storing anything new.
+ */
+export function siteTimeMatrix(visits, { from = null, to = null, profileId = null, limit = 5 } = {}) {
+  const list = inRange(visits, { from, to, profileId });
+  const top = foldVisits(list, { level: 'domains', order: 'visits' }).slice(0, limit);
+  const topKeys = new Set(top.map((row) => row.key));
+  const matrix = new Map(top.map((row) => [row.key, { site: row.key, total: row.visits, parts: Object.fromEntries(DAY_PARTS.map((part) => [part.key, 0])) }]));
+
+  for (const visit of list) {
+    const site = siteOf(visit.host || hostOf(visit.url));
+    if (!topKeys.has(site)) continue;
+    const hour = new Date(visit.visitedMs).getHours();
+    const part = DAY_PARTS.find((entry) => hour >= entry.from && hour < entry.to);
+    if (part) matrix.get(site).parts[part.key] += 1;
+  }
+
+  return top.map((row) => matrix.get(row.key));
+}

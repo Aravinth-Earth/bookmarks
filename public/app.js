@@ -105,7 +105,7 @@ import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp
 import { createBridge, isSnapshot } from './collector.js';
 import { DEFAULT_ORDER, ORDERS, barState, exclusionValue, openCounts, siteOf } from './collected.js';
 import { createVisitStore } from './visit-store.js';
-import { displayRows, foldVisits, legacyTotal, summariseVisits, timeBuckets } from './visits.js';
+import { DAY_PARTS, RANGES, displayRows, foldVisits, histogram, legacyTotal, rangeStart, siteTimeMatrix, summariseVisits, timeBuckets } from './visits.js';
 
 /* Domain events: what a click cannot describe. One funnel per page module; the guard stays here so
    no call site has to repeat it and no call site can name a bookmark, a phrase or a file. */
@@ -4437,7 +4437,7 @@ collectorBridge.onChange(() => {
 /* Everything about collection is a vault preference: whether it runs, whether private windows count, which sites
    are excluded, and how the list is rolled up. It is sealed with the vault, travels with the phrase, and is pushed
    to the extension whenever it changes — the page is the only writer of that policy. */
-const COLLECTOR_DEFAULTS = { minVisits: 1, level: 'grouped' };
+const COLLECTOR_DEFAULTS = { minVisits: 1, level: 'grouped', insightsRange: 'all' };
 const COLLECTOR_LEVELS = ['grouped', 'addresses', 'hosts', 'domains'];
 
 function collectorPrefs() {
@@ -4449,6 +4449,7 @@ function collectorPrefs() {
     includeIncognito: prefs.includeIncognito === true,
     grouped: prefs.grouped === true,
     level: COLLECTOR_LEVELS.includes(prefs.level) ? prefs.level : COLLECTOR_DEFAULTS.level,
+    insightsRange: RANGES.includes(prefs.insightsRange) ? prefs.insightsRange : COLLECTOR_DEFAULTS.insightsRange,
     exclude: Array.isArray(prefs.exclude) ? prefs.exclude : [],
     minVisits: Number.isInteger(prefs.minVisits) && prefs.minVisits >= 1 ? prefs.minVisits : COLLECTOR_DEFAULTS.minVisits,
     historyImportedAt: typeof prefs.historyImportedAt === 'string' ? prefs.historyImportedAt : null
@@ -5057,57 +5058,121 @@ function renderLegacyBlock() {
 /* Counted once per page load, so the insights view is known to be used without counting every repaint. */
 let insightsSeen = false;
 
-/** The insights view: the same local visits, counted by site, hour, day and profile. */
+const RANGE_LABELS = Object.freeze({
+  '7': 'Last 7 days',
+  '30': 'Last month',
+  '90': 'Last 3 months',
+  '365': 'Last year',
+  all: 'All time'
+});
+
+function shortDate(ms) {
+  return Number.isFinite(ms) ? formatShortDate(new Date(ms).toISOString()) : '—';
+}
+
+/**
+ * The insights view: the same local visits, counted by site, page, hour, weekday, day part and profile over the
+ * chosen range. Every number is computed here from `collectedVisits`; nothing is stored or sent.
+ */
 function renderInsights() {
   if (!collectedInsights) return;
   const needle = searchInput.value.trim().toLowerCase();
-  const visits = needle === ''
+  const range = collectorPrefs().insightsRange;
+  const from = rangeStart(range, Date.now());
+  const visits = (needle === ''
     ? collectedVisits
-    : collectedVisits.filter((visit) => `${visit.url} ${visit.host}`.toLowerCase().includes(needle));
+    : collectedVisits.filter((visit) => `${visit.url} ${visit.host}`.toLowerCase().includes(needle))
+  ).filter((visit) => from === null || visit.visitedMs >= from);
+
+  const select = el('select', { id: 'insights-range', 'aria-label': 'Insights range' }, RANGES.map((key) =>
+    el('option', { value: key, text: RANGE_LABELS[key] })
+  ));
+  select.value = range;
+  select.addEventListener('change', () => {
+    setCollectorPrefs({ insightsRange: select.value });
+    track('bm:insights_range', select.value);
+  });
+
+  const head = el('div', { class: 'insights-head' }, [
+    el('h2', { class: 'collected-title', text: 'Insights' }),
+    el('label', { class: 'collected-scope' }, [el('span', { class: 'collected-scope-label', text: 'Range' }), select])
+  ]);
+
   if (visits.length === 0) {
-    collectedInsights.replaceChildren();
-    collectedInsights.hidden = true;
+    collectedInsights.replaceChildren(head, el('p', { class: 'view-hint', text: 'No visits in this range.' }));
+    collectedInsights.hidden = false;
     return;
   }
 
   const summary = summariseVisits(visits);
-  const topSites = foldVisits(visits, { level: 'domains', order: 'visits' }).slice(0, 5);
-  const hours = new Array(24).fill(0);
-  for (const visit of visits) hours[new Date(visit.visitedMs).getHours()] += 1;
-  const busiest = hours
-    .map((count, hour) => ({ hour, count }))
-    .filter((entry) => entry.count > 0)
-    .sort((left, right) => right.count - left.count)
-    .slice(0, 5);
-  const days = timeBuckets(visits, { by: 'day' }).slice(-7);
+  const topSites = foldVisits(visits, { level: 'domains', order: 'visits' }).slice(0, 10);
+  const topPages = foldVisits(visits, { level: 'addresses', order: 'visits' }).slice(0, 10);
+  const hours = histogram(visits, { by: 'hour' });
+  const weekdays = histogram(visits, { by: 'weekday' });
+  const busiestHours = [...hours].filter((entry) => entry.visits > 0).sort((a, b) => b.visits - a.visits).slice(0, 5);
+  const busiestDays = [...weekdays].sort((a, b) => b.visits - a.visits);
+  const days = timeBuckets(visits, { by: 'day' }).slice(-30);
+  const matrix = siteTimeMatrix(visits, { limit: 5 });
   const byProfile = new Map();
   for (const visit of visits) {
     const key = visit.profileId || 'this browser';
     byProfile.set(key, (byProfile.get(key) ?? 0) + 1);
   }
+  const maxDay = Math.max(1, ...days.map((bucket) => bucket.visits));
+  const maxSite = Math.max(1, ...topSites.map((row) => row.visits));
+  const maxPage = Math.max(1, ...topPages.map((row) => row.visits));
+  const maxHour = Math.max(1, ...busiestHours.map((entry) => entry.visits));
+  const maxWeekday = Math.max(1, ...busiestDays.map((entry) => entry.visits));
 
-  const list = (title, entries) =>
-    el('div', { class: 'insight-group' }, [
-      el('h3', { class: 'insight-title', text: title }),
-      el('ul', { class: 'insight-list' }, entries.map(([label, count]) =>
-        el('li', {}, [el('span', { text: label }), el('span', { class: 'clicks', text: String(count) })])
-      ))
+  const bar = (label, count, max, title) =>
+    el('li', { class: 'insight-row', title }, [
+      el('span', { class: 'insight-label', text: label }),
+      el('span', { class: 'insight-bar', 'aria-hidden': 'true' }, [
+        el('span', { class: 'insight-fill', style: `width:${Math.max(2, Math.round((count / max) * 100))}%` })
+      ]),
+      el('span', { class: 'clicks', text: String(count) })
     ]);
 
+  const group = (title, entries, max, hint = '') =>
+    el('div', { class: 'insight-group' }, [
+      el('h3', { class: 'insight-title', text: title }),
+      ...(hint ? [el('p', { class: 'view-hint', text: hint })] : []),
+      el('ul', { class: 'insight-list' }, entries.map((entry) => bar(...entry, max)))
+    ]);
+
+  const matrixTable = el('table', { class: 'insight-matrix' }, [
+    el('thead', {}, [el('tr', {}, [
+      el('th', { text: 'Site' }),
+      ...DAY_PARTS.map((part) => el('th', { text: part.label })),
+      el('th', { class: 'clicks', text: 'Total' })
+    ])]),
+    el('tbody', {}, matrix.map((row) => el('tr', {}, [
+      el('td', { text: row.site }),
+      ...DAY_PARTS.map((part) => el('td', { class: 'clicks', text: String(row.parts[part.key]) })),
+      el('td', { class: 'clicks', text: String(row.total) })
+    ])))
+  ]);
+
   collectedInsights.replaceChildren(
-    el('h2', { class: 'collected-title', text: 'Insights' }),
+    head,
     el('p', {
       class: 'view-hint',
       text: `${summary.total} ${summary.total === 1 ? 'visit' : 'visits'} · ${summary.addresses} ${
         summary.addresses === 1 ? 'address' : 'addresses'
       } · ${summary.sites} ${summary.sites === 1 ? 'site' : 'sites'} · ${summary.profiles || 1} ${
         (summary.profiles || 1) === 1 ? 'profile' : 'profiles'
-      }`
+      } · first ${shortDate(summary.firstMs)} · last ${shortDate(summary.lastMs)}`
     }),
-    list('Top sites', topSites.map((row) => [row.label, row.visits])),
-    list('Busiest hours', busiest.map((entry) => [`${String(entry.hour).padStart(2, '0')}:00`, entry.count])),
-    list('Recent days', days.map((bucket) => [bucket.key, bucket.visits])),
-    list('Profiles', [...byProfile.entries()].sort((left, right) => right[1] - left[1]))
+    group('Top sites', topSites.map((row) => [row.label, row.visits, `${row.label}: ${row.visits} visits`]), maxSite),
+    group('Top pages', topPages.map((row) => [row.label, row.visits, `${row.label}: ${row.visits} visits`]), maxPage),
+    group('Recent days', days.map((bucket) => [bucket.key, bucket.visits, `${bucket.key}: ${bucket.visits} visits`]), maxDay),
+    group('Busiest hours', busiestHours.map((entry) => [entry.key, entry.visits, `${entry.key}: ${entry.visits} visits`]), maxHour),
+    group('Busiest weekdays', busiestDays.map((entry) => [entry.key, entry.visits, `${entry.key}: ${entry.visits} visits`]), maxWeekday),
+    el('div', { class: 'insight-group' }, [
+      el('h3', { class: 'insight-title', text: 'Sites by time of day' }),
+      matrixTable
+    ]),
+    group('Profiles', [...byProfile.entries()].sort((left, right) => right[1] - left[1]).map(([key, count]) => [key, count, `${key}: ${count} visits`]), Math.max(1, ...byProfile.values()))
   );
   collectedInsights.hidden = false;
   if (!insightsSeen) {
