@@ -185,7 +185,7 @@ test('the grouped view nests site, host and page, and the rollup switches withou
   await expectCollectedCount(page, 3);
 });
 
-test('the insights block counts the same visits by site, hour, day and profile', async ({ page, context }) => {
+test('the insights page draws the visits as charts and returns to the vault', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
 
@@ -193,13 +193,13 @@ test('the insights block counts the same visits by site, hour, day and profile',
   await visit(context, '/insight-two');
   await expect(page.locator('#collected-count')).toContainText(/2 addresses . 2 visits/, { timeout: 30_000 });
 
-  const insights = page.locator('#collected-insights');
-  await expect(insights).toBeVisible();
-  await expect(insights).toContainText('Top sites');
-  await expect(insights).toContainText('e2e.local');
-  await expect(insights).toContainText('Busiest hours');
-  await expect(insights).toContainText('Recent days');
-  await expect(insights).toContainText('Profiles');
+  /* Insights are a page of their own, opened from the toolbar, drawn with charts on this device. */
+  await page.locator('#insights-button').click();
+  await expect(page.locator('#insights-view')).toBeVisible();
+  await expect(page.locator('#insights-view canvas').first()).toBeVisible();
+  await expect(page.locator('#insights-view')).toContainText(/visits this week/);
+  await page.locator('#insights-back').click();
+  await expect(page.locator('#app-view')).toBeVisible();
 });
 
 test('turning collection back on fills the section without a reload', async ({ page, context }) => {

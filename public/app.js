@@ -103,9 +103,9 @@ import { SyncClient, SyncError, describeSyncFailure } from './sync.js';
 import { DEFAULT_VIEW, VIEW_NAMES, isView, nextView, viewToggleState } from './views.js';
 import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp } from './stamps.js';
 import { createBridge, isSnapshot } from './collector.js';
-import { DEFAULT_ORDER, ORDERS, barState, exclusionValue, openCounts, siteOf } from './collected.js';
+import { DEFAULT_ORDER, ORDERS, addressLabel, barState, exclusionValue, openCounts, siteOf } from './collected.js';
 import { createVisitStore } from './visit-store.js';
-import { DAY_PARTS, RANGES, displayRows, foldVisits, histogram, legacyTotal, rangeStart, siteTimeMatrix, summariseVisits, timeBuckets } from './visits.js';
+import { DAY_PARTS, deltaSummary, displayRows, findSurprise, foldVisits, inRange, legacyTotal, movers, profileSplit, rediscover, rhythmHeatmap, routines, saveWorthy, siteTimeMatrix, summariseVisits } from './visits.js';
 
 /* Domain events: what a click cannot describe. One funnel per page module; the guard stays here so
    no call site has to repeat it and no call site can name a bookmark, a phrase or a file. */
@@ -381,7 +381,10 @@ const collectedDismissButton = $('collected-dismiss');
 const collectedExcludeButton = $('collected-exclude');
 const collectedLevel = $('collected-level');
 const collectedLegacy = $('collected-legacy');
-const collectedInsights = $('collected-insights');
+const insightsButton = $('insights-button');
+const insightsView = $('insights-view');
+const insightsBody = $('insights-body');
+const insightsBack = $('insights-back');
 const vaultStatus = $('vault-status');
 const status = $('status');
 const syncRefusal = $('sync-refusal');
@@ -2512,6 +2515,7 @@ function openPhraseForm() {
  * screen is the same; the sentence under the field is not.
  */
 function showLock(message = '', { hasVault = null } = {}) {
+  if (typeof closeInsights === 'function') closeInsights();
   appView.hidden = true;
   settingsPageOpen = false;
   settingsView.hidden = true;
@@ -4398,6 +4402,7 @@ async function loadCollected() {
     render();
     saveNow();
     collectedFingerprint = key;
+    if (insightsPageOpen) drawInsights();
     return;
   }
 
@@ -4408,6 +4413,7 @@ async function loadCollected() {
   renderCollected();
   /* A snapshot can arrive while the collected pane is open: its selected count moves with the list. */
   if (settingsOpen()) refreshCollectorStatus();
+  if (insightsPageOpen) drawInsights();
   collectedFingerprint = key;
 }
 
@@ -4437,7 +4443,7 @@ collectorBridge.onChange(() => {
 /* Everything about collection is a vault preference: whether it runs, whether private windows count, which sites
    are excluded, and how the list is rolled up. It is sealed with the vault, travels with the phrase, and is pushed
    to the extension whenever it changes — the page is the only writer of that policy. */
-const COLLECTOR_DEFAULTS = { minVisits: 1, level: 'grouped', insightsRange: 'all' };
+const COLLECTOR_DEFAULTS = { minVisits: 1, level: 'grouped' };
 const COLLECTOR_LEVELS = ['grouped', 'addresses', 'hosts', 'domains'];
 
 function collectorPrefs() {
@@ -4449,7 +4455,6 @@ function collectorPrefs() {
     includeIncognito: prefs.includeIncognito === true,
     grouped: prefs.grouped === true,
     level: COLLECTOR_LEVELS.includes(prefs.level) ? prefs.level : COLLECTOR_DEFAULTS.level,
-    insightsRange: RANGES.includes(prefs.insightsRange) ? prefs.insightsRange : COLLECTOR_DEFAULTS.insightsRange,
     exclude: Array.isArray(prefs.exclude) ? prefs.exclude : [],
     minVisits: Number.isInteger(prefs.minVisits) && prefs.minVisits >= 1 ? prefs.minVisits : COLLECTOR_DEFAULTS.minVisits,
     historyImportedAt: typeof prefs.historyImportedAt === 'string' ? prefs.historyImportedAt : null
@@ -5055,130 +5060,373 @@ function renderLegacyBlock() {
   collectedLegacy.hidden = false;
 }
 
-/* Counted once per page load, so the insights view is known to be used without counting every repaint. */
-let insightsSeen = false;
+/* ---------------------------------------------------------- insights page */
 
-const RANGE_LABELS = Object.freeze({
-  '7': 'Last 7 days',
-  '30': 'Last month',
-  '90': 'Last 3 months',
-  '365': 'Last year',
-  all: 'All time'
-});
+let insightsPageOpen = false;
+let insightsCharts = [];
+let insightsTracked = false;
 
-function shortDate(ms) {
-  return Number.isFinite(ms) ? formatShortDate(new Date(ms).toISOString()) : '—';
+function insightsTheme() {
+  const styles = getComputedStyle(document.documentElement);
+  const read = (name, fallback) => styles.getPropertyValue(name).trim() || fallback;
+  return {
+    accent: read('--accent', '#58a6ff'),
+    alt: read('--accent-alt', '#a371f7'),
+    text: read('--text-muted', '#9198a1'),
+    border: read('--border', '#30363d'),
+    bg: read('--bg-inset', '#0d1117'),
+    font: getComputedStyle(document.body).fontFamily
+  };
 }
 
-/**
- * The insights view: the same local visits, counted by site, page, hour, weekday, day part and profile over the
- * chosen range. Every number is computed here from `collectedVisits`; nothing is stored or sent.
- */
-function renderInsights() {
-  if (!collectedInsights) return;
-  const needle = searchInput.value.trim().toLowerCase();
-  const range = collectorPrefs().insightsRange;
-  const from = rangeStart(range, Date.now());
-  const visits = (needle === ''
-    ? collectedVisits
-    : collectedVisits.filter((visit) => `${visit.url} ${visit.host}`.toLowerCase().includes(needle))
-  ).filter((visit) => from === null || visit.visitedMs >= from);
+const SERIES_COLORS = ['#58a6ff', '#a371f7', '#3fb950', '#f0883e', '#f85149', '#39c5cf', '#d2a8ff', '#7ee787', '#ffa657', '#79c0ff'];
 
-  const select = el('select', { id: 'insights-range', 'aria-label': 'Insights range' }, RANGES.map((key) =>
-    el('option', { value: key, text: RANGE_LABELS[key] })
-  ));
-  select.value = range;
-  select.addEventListener('change', () => {
-    setCollectorPrefs({ insightsRange: select.value });
-    track('bm:insights_range', select.value);
-  });
+function withAlpha(color, alpha) {
+  const match = /^#([0-9a-f]{6})$/i.exec(String(color).trim());
+  if (!match) return color;
+  const value = parseInt(match[1], 16);
+  return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${alpha})`;
+}
 
-  const head = el('div', { class: 'insights-head' }, [
-    el('h2', { class: 'collected-title', text: 'Insights' }),
-    el('label', { class: 'collected-scope' }, [el('span', { class: 'collected-scope-label', text: 'Range' }), select])
+function prepareCharts() {
+  if (typeof Chart === 'undefined') return false;
+  const theme = insightsTheme();
+  Chart.defaults.color = theme.text;
+  Chart.defaults.borderColor = theme.border;
+  Chart.defaults.font.family = theme.font;
+  Chart.defaults.font.size = 11;
+  Chart.defaults.maintainAspectRatio = false;
+  Chart.defaults.plugins.legend.labels.boxWidth = 10;
+  Chart.defaults.plugins.legend.labels.usePointStyle = true;
+  Chart.defaults.plugins.tooltip.backgroundColor = theme.bg;
+  Chart.defaults.plugins.tooltip.titleColor = theme.text;
+  Chart.defaults.plugins.tooltip.bodyColor = theme.text;
+  Chart.defaults.plugins.tooltip.borderColor = theme.border;
+  Chart.defaults.plugins.tooltip.borderWidth = 1;
+  return true;
+}
+
+function destroyInsights() {
+  for (const chart of insightsCharts) chart.destroy();
+  insightsCharts = [];
+}
+
+function insightPanel(title, { size = 'is-4', note = '', height = 220, chart = true } = {}) {
+  const canvas = chart ? el('canvas') : null;
+  const node = el('section', { class: `insight-panel ${size}`.trim() }, [
+    el('h2', { class: 'insight-panel-title', text: title }),
+    ...(note === '' ? [] : [el('p', { class: 'insight-panel-note', text: note })]),
+    ...(chart ? [el('div', { class: 'insight-canvas', style: `height:${height}px` }, [canvas])] : [])
   ]);
+  return { node, canvas };
+}
 
-  if (visits.length === 0) {
-    collectedInsights.replaceChildren(head, el('p', { class: 'view-hint', text: 'No visits in this range.' }));
-    collectedInsights.hidden = false;
+function addChart(canvas, config) {
+  const chart = new Chart(canvas, config);
+  insightsCharts.push(chart);
+  return chart;
+}
+
+function addToVaultButton(url, visits) {
+  const button = el('button', { class: 'button button-quiet insight-add', type: 'button', text: 'Add' });
+  button.addEventListener('click', () => approveCollected(url, visits, nameForCollected({ url })));
+  return button;
+}
+
+function insightRow(label, meta, url, visits) {
+  const button = el('button', { class: 'button button-quiet insight-add', type: 'button', text: 'Add' });
+  button.addEventListener('click', () => approveCollected(url, visits, nameForCollected({ url })));
+  return el('li', { class: 'insight-action-row' }, [
+    el('span', { class: 'insight-action-label', text: label }),
+    el('span', { class: 'insight-action-meta', text: meta }),
+    button
+  ]);
+}
+
+function openInsights() {
+  if (!state.document) return;
+  if (settingsOpen()) closeSettings();
+  insightsPageOpen = true;
+  insightsView.hidden = false;
+  appView.hidden = true;
+  document.body.classList.add('insights-open');
+  drawInsights();
+  if (!insightsTracked) {
+    insightsTracked = true;
+    track('bm:insights_view');
+  }
+  insightsBack?.focus();
+}
+
+function closeInsights() {
+  if (!insightsPageOpen) return;
+  insightsPageOpen = false;
+  document.body.classList.remove('insights-open');
+  destroyInsights();
+  insightsView.hidden = true;
+  insightsBody.replaceChildren();
+  if (state.document) appView.hidden = false;
+}
+
+/** The insights page: charts drawn on this device from the local visit log. No request leaves the page. */
+function drawInsights() {
+  if (!insightsBody) return;
+  destroyInsights();
+  insightsBody.replaceChildren();
+
+  const all = collectedVisits;
+  if (!prepareCharts()) {
+    insightsBody.append(el('section', { class: 'insight-panel is-full' }, [el('p', { class: 'view-hint', text: 'The chart renderer did not load. Reload the page.' })]));
+    return;
+  }
+  if (all.length === 0) {
+    insightsBody.append(el('section', { class: 'insight-panel is-full' }, [
+      el('p', { class: 'view-hint', text: 'No visits yet. Charts appear here once the extension records a page load; everything stays on this device.' })
+    ]));
     return;
   }
 
-  const summary = summariseVisits(visits);
-  const topSites = foldVisits(visits, { level: 'domains', order: 'visits' }).slice(0, 10);
-  const topPages = foldVisits(visits, { level: 'addresses', order: 'visits' }).slice(0, 10);
-  const hours = histogram(visits, { by: 'hour' });
-  const weekdays = histogram(visits, { by: 'weekday' });
-  const busiestHours = [...hours].filter((entry) => entry.visits > 0).sort((a, b) => b.visits - a.visits).slice(0, 5);
-  const busiestDays = [...weekdays].sort((a, b) => b.visits - a.visits);
-  const days = timeBuckets(visits, { by: 'day' }).slice(-30);
-  const matrix = siteTimeMatrix(visits, { limit: 5 });
-  const byProfile = new Map();
-  for (const visit of visits) {
-    const key = visit.profileId || 'this browser';
-    byProfile.set(key, (byProfile.get(key) ?? 0) + 1);
-  }
-  const maxDay = Math.max(1, ...days.map((bucket) => bucket.visits));
-  const maxSite = Math.max(1, ...topSites.map((row) => row.visits));
-  const maxPage = Math.max(1, ...topPages.map((row) => row.visits));
-  const maxHour = Math.max(1, ...busiestHours.map((entry) => entry.visits));
-  const maxWeekday = Math.max(1, ...busiestDays.map((entry) => entry.visits));
+  const theme = insightsTheme();
+  const now = Date.now();
+  const nodes = [];
+  const delta = deltaSummary(all, { now });
+  const activeDays28 = new Set(inRange(all, { from: now - 28 * 86_400_000 }).map((visit) => new Date(visit.visitedMs).toDateString())).size;
 
-  const bar = (label, count, max, title) =>
-    el('li', { class: 'insight-row', title }, [
-      el('span', { class: 'insight-label', text: label }),
-      el('span', { class: 'insight-bar', 'aria-hidden': 'true' }, [
-        el('span', { class: 'insight-fill', style: `width:${Math.max(2, Math.round((count / max) * 100))}%` })
-      ]),
-      el('span', { class: 'clicks', text: String(count) })
-    ]);
-
-  const group = (title, entries, max, hint = '') =>
-    el('div', { class: 'insight-group' }, [
-      el('h3', { class: 'insight-title', text: title }),
-      ...(hint ? [el('p', { class: 'view-hint', text: hint })] : []),
-      el('ul', { class: 'insight-list' }, entries.map((entry) => bar(...entry, max)))
-    ]);
-
-  const matrixTable = el('table', { class: 'insight-matrix' }, [
-    el('thead', {}, [el('tr', {}, [
-      el('th', { text: 'Site' }),
-      ...DAY_PARTS.map((part) => el('th', { text: part.label })),
-      el('th', { class: 'clicks', text: 'Total' })
-    ])]),
-    el('tbody', {}, matrix.map((row) => el('tr', {}, [
-      el('td', { text: row.site }),
-      ...DAY_PARTS.map((part) => el('td', { class: 'clicks', text: String(row.parts[part.key]) })),
-      el('td', { class: 'clicks', text: String(row.total) })
-    ])))
-  ]);
-
-  collectedInsights.replaceChildren(
-    head,
-    el('p', {
-      class: 'view-hint',
-      text: `${summary.total} ${summary.total === 1 ? 'visit' : 'visits'} · ${summary.addresses} ${
-        summary.addresses === 1 ? 'address' : 'addresses'
-      } · ${summary.sites} ${summary.sites === 1 ? 'site' : 'sites'} · ${summary.profiles || 1} ${
-        (summary.profiles || 1) === 1 ? 'profile' : 'profiles'
-      } · first ${shortDate(summary.firstMs)} · last ${shortDate(summary.lastMs)}`
-    }),
-    group('Top sites', topSites.map((row) => [row.label, row.visits, `${row.label}: ${row.visits} visits`]), maxSite),
-    group('Top pages', topPages.map((row) => [row.label, row.visits, `${row.label}: ${row.visits} visits`]), maxPage),
-    group('Recent days', days.map((bucket) => [bucket.key, bucket.visits, `${bucket.key}: ${bucket.visits} visits`]), maxDay),
-    group('Busiest hours', busiestHours.map((entry) => [entry.key, entry.visits, `${entry.key}: ${entry.visits} visits`]), maxHour),
-    group('Busiest weekdays', busiestDays.map((entry) => [entry.key, entry.visits, `${entry.key}: ${entry.visits} visits`]), maxWeekday),
-    el('div', { class: 'insight-group' }, [
-      el('h3', { class: 'insight-title', text: 'Sites by time of day' }),
-      matrixTable
+  /* Hero: the week against the usual, as a bar chart with the usual line. */
+  const heroCanvas = el('canvas');
+  const heroVerdict = delta.usual > 0
+    ? `${delta.verdict} · ${delta.change >= 0 ? '+' : '−'}${Math.abs(delta.change)}% vs usual (${delta.low}–${delta.high})`
+    : 'your first week';
+  nodes.push(el('section', { class: 'insight-panel insight-hero is-8' }, [
+    el('div', { class: 'insight-hero-kpi' }, [
+      el('span', { class: 'insight-big', text: String(delta.current.visits) }),
+      el('span', { class: 'insight-unit', text: 'visits this week' }),
+      el('span', { class: 'insight-verdict', text: heroVerdict })
     ]),
-    group('Profiles', [...byProfile.entries()].sort((left, right) => right[1] - left[1]).map(([key, count]) => [key, count, `${key}: ${count} visits`]), Math.max(1, ...byProfile.values()))
-  );
-  collectedInsights.hidden = false;
-  if (!insightsSeen) {
-    insightsSeen = true;
-    track('bm:insights_view');
+    el('div', { class: 'insight-hero-chart' }, [heroCanvas])
+  ]));
+  addChart(heroCanvas, {
+    type: 'bar',
+    data: {
+      labels: ['-4w', '-3w', '-2w', 'last week', 'this week'],
+      datasets: [
+        {
+          label: 'visits',
+          data: delta.series.map((week) => week.visits),
+          backgroundColor: delta.series.map((_, index) => (index === delta.series.length - 1 ? theme.accent : withAlpha(theme.accent, 0.45))),
+          borderRadius: 5,
+          barPercentage: 0.7
+        },
+        {
+          type: 'line',
+          label: 'usual',
+          data: delta.series.map(() => delta.usual),
+          borderColor: theme.text,
+          borderDash: [5, 4],
+          borderWidth: 1.5,
+          pointRadius: 0,
+          fill: false
+        }
+      ]
+    },
+    options: {
+      plugins: { legend: { position: 'bottom' } },
+      scales: { x: { grid: { display: false } }, y: { beginAtZero: true, grid: { color: theme.border }, ticks: { precision: 0 } } }
+    }
+  });
+
+  /* Top sites this week as a doughnut. */
+  const weekVisits = inRange(all, { from: now - 7 * 86_400_000, to: now });
+  const siteCounts = new Map();
+  for (const visit of weekVisits) {
+    const site = siteOf(visit.host || hostOf(visit.url));
+    siteCounts.set(site, (siteCounts.get(site) ?? 0) + 1);
   }
+  const orderedSites = [...siteCounts.entries()].sort((left, right) => right[1] - left[1]);
+  const topSites = orderedSites.slice(0, 6);
+  const restSites = orderedSites.slice(6).reduce((sum, entry) => sum + entry[1], 0);
+  const sitesPanel = insightPanel('Top sites this week', { size: 'is-4', height: 220 });
+  nodes.push(sitesPanel.node);
+  addChart(sitesPanel.canvas, {
+    type: 'doughnut',
+    data: {
+      labels: [...topSites.map(([site]) => site), ...(restSites > 0 ? ['other'] : [])],
+      datasets: [{ data: [...topSites.map(([, count]) => count), ...(restSites > 0 ? [restSites] : [])], backgroundColor: SERIES_COLORS, borderWidth: 0, hoverOffset: 4 }]
+    },
+    options: { cutout: '62%', plugins: { legend: { position: 'right' } } }
+  });
+
+  /* One thing that stands out, when there is one. */
+  const surprise = findSurprise(all, { now });
+  if (surprise !== null) {
+    nodes.push(el('section', { class: 'insight-panel insight-banner is-full' }, [
+      el('span', { class: 'insight-banner-mark', text: '!' }),
+      el('span', { class: 'insight-banner-text', text: surprise.text })
+    ]));
+  }
+
+  /* Movers: diverging horizontal bars. */
+  const moved = movers(all, { now, limit: 4 });
+  const moversPanel = insightPanel('Movers vs usual', { size: 'is-4', height: 220 });
+  nodes.push(moversPanel.node);
+  if (moved.length === 0) {
+    moversPanel.node.querySelector('.insight-canvas').replaceChildren(el('p', { class: 'view-hint', text: 'Nothing moved much this week.' }));
+  } else {
+    addChart(moversPanel.canvas, {
+      type: 'bar',
+      data: {
+        labels: moved.map((row) => row.site),
+        datasets: [{
+          data: moved.map((row) => row.delta),
+          backgroundColor: moved.map((row) => (row.delta > 0 ? '#3fb950' : '#f0883e')),
+          borderRadius: 4
+        }]
+      },
+      options: {
+        indexAxis: 'y',
+        plugins: {
+          legend: { display: false },
+          tooltip: { callbacks: { label: (context) => `${context.raw > 0 ? '+' : ''}${context.raw} vs usual · ${moved[context.dataIndex].current} now` } }
+        },
+        scales: { x: { grid: { color: theme.border }, ticks: { precision: 0 } }, y: { grid: { display: false } } }
+      }
+    });
+  }
+
+  /* Rhythm: weekday × hour bubble heatmap. */
+  const heat = rhythmHeatmap(all, { now });
+  const rhythmPanel = insightPanel('When you browse', { size: 'is-8', height: 230, note: '' });
+  nodes.push(rhythmPanel.node);
+  const points = [];
+  heat.cells.forEach((row, rowIndex) => row.forEach((count, hour) => {
+    if (count > 0) points.push({ x: hour, y: 6 - rowIndex, r: 3 + Math.round((count / Math.max(1, heat.max)) * 11), visits: count });
+  }));
+  addChart(rhythmPanel.canvas, {
+    type: 'bubble',
+    data: { datasets: [{ data: points, backgroundColor: withAlpha(theme.accent, 0.65), borderColor: theme.accent, borderWidth: 0 }] },
+    options: {
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: {
+          title: (items) => `${heat.rows[6 - Math.round(items[0].raw.y)]} ${String(items[0].raw.x).padStart(2, '0')}:00`,
+          label: (item) => `${item.raw.visits} visits`
+        } }
+      },
+      scales: {
+        x: { min: 0, max: 23, offset: true, grid: { display: false }, ticks: { stepSize: 3, autoSkip: false, callback: (value) => `${Math.round(value)}:00` } },
+        y: { min: 0, max: 6, offset: true, grid: { display: false }, ticks: { stepSize: 1, autoSkip: false, callback: (value) => heat.rows[6 - Math.round(value)] ?? '' } }
+      }
+    }
+  });
+
+  /* Sites by time of day as stacked bars. */
+  const matrix = siteTimeMatrix(all, { limit: 5 });
+  const daypartPanel = insightPanel('Sites by time of day', { size: 'is-6', height: 230 });
+  nodes.push(daypartPanel.node);
+  addChart(daypartPanel.canvas, {
+    type: 'bar',
+    data: {
+      labels: matrix.map((row) => row.site),
+      datasets: DAY_PARTS.map((part, index) => ({
+        label: part.label,
+        data: matrix.map((row) => row.parts[part.key]),
+        backgroundColor: SERIES_COLORS[index],
+        borderRadius: 3
+      }))
+    },
+    options: {
+      plugins: { legend: { position: 'bottom' } },
+      scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, beginAtZero: true, grid: { color: theme.border }, ticks: { precision: 0 } } }
+    }
+  });
+
+  /* Daily visits over the last month. */
+  const dayCounts = new Map();
+  for (const visit of inRange(all, { from: now - 30 * 86_400_000 })) {
+    const day = new Date(visit.visitedMs);
+    dayCounts.set(day.toDateString(), (dayCounts.get(day.toDateString()) ?? 0) + 1);
+  }
+  const dailyLabels = [];
+  const dailyData = [];
+  for (let index = 29; index >= 0; index -= 1) {
+    const day = new Date(now - index * 86_400_000);
+    dailyLabels.push(`${day.getDate()}/${day.getMonth() + 1}`);
+    dailyData.push(dayCounts.get(day.toDateString()) ?? 0);
+  }
+  const dailyPanel = insightPanel('Daily visits · last month', { size: 'is-6', height: 230 });
+  nodes.push(dailyPanel.node);
+  addChart(dailyPanel.canvas, {
+    type: 'bar',
+    data: { labels: dailyLabels, datasets: [{ data: dailyData, backgroundColor: withAlpha(theme.accent, 0.7), borderRadius: 3, barPercentage: 0.8 }] },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 10, autoSkip: true } }, y: { beginAtZero: true, grid: { color: theme.border }, ticks: { precision: 0 } } }
+    }
+  });
+
+  /* Profiles as a doughnut over the last month. */
+  const split = profileSplit(all, { now });
+  const profilePanel = insightPanel('Profiles · last month', { size: 'is-4', height: 220 });
+  nodes.push(profilePanel.node);
+  if (split.profiles.length === 0) {
+    profilePanel.node.querySelector('.insight-canvas').replaceChildren(el('p', { class: 'view-hint', text: 'No visits in the last month.' }));
+  } else {
+    addChart(profilePanel.canvas, {
+      type: 'doughnut',
+      data: {
+        labels: split.profiles.map((row) => row.id),
+        datasets: [{ data: split.profiles.map((row) => row.visits), backgroundColor: SERIES_COLORS, borderWidth: 0, hoverOffset: 4 }]
+      },
+      options: {
+        cutout: '62%',
+        plugins: {
+          legend: { position: 'bottom' },
+          tooltip: { callbacks: { label: (context) => `${context.label}: ${Math.round(split.profiles[context.dataIndex].share * 100)}% (${context.raw} visits)` } }
+        }
+      }
+    });
+  }
+
+  /* Action cards: worth saving and rediscover, compact rows with one Add button each. */
+  const held = collectedHeld();
+  const worth = saveWorthy(all, { held, now, limit: 3 });
+  const worthPanel = insightPanel('Worth saving', { size: 'is-4', chart: false });
+  worthPanel.node.append(worth.length === 0
+    ? el('p', { class: 'view-hint', text: 'Nothing unsaved is reopened often enough yet.' })
+    : el('ul', { class: 'insight-action-list' }, worth.map((row) =>
+        insightRow(addressLabel(row.url), `${row.visits}× · ${row.days} days`, row.url, row.visits)
+      )));
+  nodes.push(worthPanel.node);
+
+  const found = rediscover(all, { held, now, limit: 3 });
+  const rediscoverPanel = insightPanel('Rediscover', { size: 'is-4', chart: false });
+  rediscoverPanel.node.append(found.gems.length === 0 && found.onThisDay.length === 0
+    ? el('p', { class: 'view-hint', text: 'Nothing old enough to resurface yet.' })
+    : el('ul', { class: 'insight-action-list' }, [
+        ...found.gems.map((row) =>
+          el('li', { class: 'insight-action-row' }, [
+            el('span', { class: 'insight-action-label', text: addressLabel(row.url) }),
+            el('span', { class: 'insight-action-meta', text: `${row.visits}× · ${row.daysAgo}d ago` }),
+            addToVaultButton(row.url, row.visits)
+          ])
+        ),
+        ...found.onThisDay.map((row) =>
+          el('li', { class: 'insight-action-row' }, [
+            el('span', { class: 'insight-action-label', text: addressLabel(row.url) }),
+            el('span', { class: 'insight-action-meta', text: shortDate(row.visitedMs) }),
+            addToVaultButton(row.url, 1)
+          ])
+        )
+      ]));
+  nodes.push(rediscoverPanel.node);
+
+  if (activeDays28 < 14) {
+    nodes.push(el('section', { class: 'insight-panel is-full' }, [
+      el('p', { class: 'view-hint', text: `Early days — ${activeDays28} of 14 active days of history. Deltas and routines sharpen as more visits accumulate.` })
+    ]));
+  }
+
+  insightsBody.append(...nodes);
 }
 
 function renderCollected() {
@@ -5191,7 +5439,6 @@ function renderCollected() {
   collected.hidden = rows.length === 0 && legacy.visits === 0;
 
   renderLegacyBlock();
-  renderInsights();
 
   if (rows.length === 0) {
     collectedList.replaceChildren();
@@ -8171,9 +8418,23 @@ function bindEvents() {
 
   viewToggle.addEventListener('click', switchView);
 
+  insightsButton?.addEventListener('click', () => openInsights());
+  insightsBack?.addEventListener('click', () => {
+    closeInsights();
+    insightsButton?.focus();
+  });
+
   document.addEventListener('keydown', (event) => {
     /* The list's shortcuts are the list's: while settings is the view, `/` and `n` would act on a page nobody can
        see, and Escape means "back to the bookmarks", the same thing the Back button says. */
+    if (insightsPageOpen && !activeModal) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeInsights();
+        insightsButton?.focus();
+      }
+      return;
+    }
     if (settingsPageOpen && !activeModal) {
       if (event.key === 'Escape') {
         event.preventDefault();

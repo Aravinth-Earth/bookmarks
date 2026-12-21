@@ -404,3 +404,389 @@ export function siteTimeMatrix(visits, { from = null, to = null, profileId = nul
 
   return top.map((row) => matrix.get(row.key));
 }
+
+/* ---------------------------------------------------------- insight signals */
+
+export const WEEK_MS = 7 * 86_400_000;
+export const SESSION_GAP_MS = 30 * 60_000;
+const DAY_PARTS_LOOKUP = [
+  { key: 'night', from: 0, to: 6, phrase: 'late nights' },
+  { key: 'morning', from: 6, to: 12, phrase: 'mornings' },
+  { key: 'afternoon', from: 12, to: 18, phrase: 'afternoons' },
+  { key: 'evening', from: 18, to: 24, phrase: 'evenings' }
+];
+
+function localDay(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+function median(values) {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
+function domainOf(visit) {
+  return siteOf(visit.host || hostOf(visit.url));
+}
+function peakPhrase(visits) {
+  const counts = [0, 0, 0, 0];
+  for (const visit of visits) {
+    const hour = new Date(visit.visitedMs).getHours();
+    const index = hour < 6 ? 0 : hour < 12 ? 1 : hour < 18 ? 2 : 3;
+    counts[index] += 1;
+  }
+  const best = counts.indexOf(Math.max(...counts));
+  return DAY_PARTS_LOOKUP[best].phrase;
+}
+
+/** Continuous browsing per profile: a new session starts after a gap longer than `gapMs` (default 30 min). */
+export function sessions(visits, { gapMs = SESSION_GAP_MS, from = null, to = null, profileId = null } = {}) {
+  const list = inRange(visits, { from, to, profileId }).sort((left, right) => left.visitedMs - right.visitedMs);
+  const out = [];
+  const open = new Map();
+  for (const visit of list) {
+    const profile = visit.profileId || '';
+    const current = open.get(profile);
+    if (!current || visit.visitedMs - current.endMs > gapMs) {
+      const site = domainOf(visit);
+      const session = { profileId: profile, startMs: visit.visitedMs, endMs: visit.visitedMs, visits: 1, sites: new Set([site]), siteCounts: new Map([[site, 1]]) };
+      out.push(session);
+      open.set(profile, session);
+    } else {
+      const site = domainOf(visit);
+      current.endMs = visit.visitedMs;
+      current.visits += 1;
+      current.sites.add(site);
+      current.siteCounts.set(site, (current.siteCounts.get(site) ?? 0) + 1);
+    }
+  }
+  return out;
+}
+
+/** Rolling seven-day windows ending now, oldest first: the last is "this week", the rest are history. */
+export function weekSeries(visits, { now = Date.now(), weeks = 8 } = {}) {
+  const series = [];
+  for (let index = weeks - 1; index >= 0; index -= 1) {
+    const to = now - index * WEEK_MS;
+    const from = to - WEEK_MS;
+    const list = inRange(visits, { from, to: to - 1 });
+    series.push({ from, to, visits: list.length, addresses: new Set(list.map((visit) => visit.url)).size });
+  }
+  return series;
+}
+
+/** This week against the usual: the median of the four weeks before it, with the usual range. */
+export function deltaSummary(visits, { now = Date.now() } = {}) {
+  const series = weekSeries(visits, { now, weeks: 5 });
+  const current = series[series.length - 1];
+  const history = series.slice(0, -1).map((week) => week.visits);
+  const usual = Math.round(median(history));
+  const low = Math.min(...history);
+  const high = Math.max(...history);
+  const change = usual > 0 ? Math.round(((current.visits - usual) / usual) * 100) : 0;
+  const weekVisits = inRange(visits, { from: current.from, to: current.to - 1 });
+  const activeDays = new Set(weekVisits.map((visit) => localDay(visit.visitedMs))).size;
+
+  let verdict = 'about usual';
+  if (usual > 0 && high > 0) {
+    if (current.visits > high * 1.05) verdict = 'busier than usual';
+    else if (current.visits < low * 0.95) verdict = 'quieter than usual';
+  } else if (current.visits > 0) verdict = 'your first week';
+
+  return { series, current: { ...current, addresses: weekVisits.length ? new Set(weekVisits.map((v) => v.url)).size : 0 }, usual, low, high, change, activeDays, verdict };
+}
+
+/** Domains whose weekly visits moved the most against the usual per-week count. */
+export function movers(visits, { now = Date.now(), limit = 3 } = {}) {
+  const weekStart = now - WEEK_MS;
+  const historyStart = now - 5 * WEEK_MS;
+  const current = inRange(visits, { from: weekStart, to: now });
+  const history = inRange(visits, { from: historyStart, to: weekStart - 1 });
+
+  const currentBy = new Map();
+  for (const visit of current) {
+    const site = domainOf(visit);
+    currentBy.set(site, (currentBy.get(site) ?? 0) + 1);
+  }
+  const historyBy = new Map();
+  for (const visit of history) {
+    const site = domainOf(visit);
+    historyBy.set(site, (historyBy.get(site) ?? 0) + 1);
+  }
+
+  const rows = [];
+  for (const site of new Set([...currentBy.keys(), ...historyBy.keys()])) {
+    const cur = currentBy.get(site) ?? 0;
+    const usual = (historyBy.get(site) ?? 0) / 4;
+    const delta = Math.round(cur - usual);
+    const noise = Math.max(4, Math.round(0.25 * Math.max(cur, usual)));
+    if (Math.abs(delta) < noise) continue;
+    rows.push({
+      site,
+      current: cur,
+      usual: Math.round(usual * 10) / 10,
+      delta,
+      when: peakPhrase(current.filter((visit) => domainOf(visit) === site))
+    });
+  }
+  return rows.sort((left, right) => Math.abs(right.delta) - Math.abs(left.delta)).slice(0, limit);
+}
+
+/** One anomaly worth a sentence, only when it actually stands out. */
+export function findSurprise(visits, { now = Date.now() } = {}) {
+  const weekStart = now - WEEK_MS;
+  const current = inRange(visits, { from: weekStart, to: now });
+  if (current.length < 10) return null;
+  const history = inRange(visits, { from: now - 5 * WEEK_MS, to: weekStart - 1 });
+
+  /* A single domain taking a much larger share than it usually does. */
+  const shareOf = (list) => {
+    const map = new Map();
+    for (const visit of list) {
+      const site = domainOf(visit);
+      map.set(site, (map.get(site) ?? 0) + 1);
+    }
+    return map;
+  };
+  const curShare = shareOf(current);
+  const histShare = shareOf(history);
+  const top = [...curShare.entries()].sort((left, right) => right[1] - left[1])[0];
+  if (top) {
+    const curPct = top[1] / current.length;
+    const usualPct = history.length === 0 ? 0 : (histShare.get(top[0]) ?? 0) / history.length;
+    if (curPct >= 0.42 && usualPct < 0.28) {
+      return { kind: 'share', text: `${top[0]} is ${Math.round(curPct * 100)}% of your visits this week (usually ${Math.round(usualPct * 100)}%).` };
+    }
+  }
+
+  /* A new domain that already matters. */
+  const seenBefore = new Set(history.map((visit) => domainOf(visit)));
+  const fresh = [...curShare.entries()].filter(([site, count]) => !seenBefore.has(site) && count >= 5 && count >= 0.12 * current.length);
+  if (fresh.length > 0) {
+    const [site, count] = fresh.sort((left, right) => right[1] - left[1])[0];
+    return { kind: 'new', text: `${site} is new this week — ${count} visits.` };
+  }
+
+  /* A late-night cluster much larger than the usual late-night share. */
+  const lateNight = (list) => list.filter((visit) => {
+    const hour = new Date(visit.visitedMs).getHours();
+    return hour >= 0 && hour < 4;
+  });
+  const nightNow = lateNight(current);
+  const nightBefore = lateNight(history);
+  const nightShare = nightNow.length / current.length;
+  const nightUsual = history.length === 0 ? 0 : nightBefore.length / history.length;
+  if (nightNow.length >= 8 && nightShare >= 0.22 && nightUsual < 0.12) {
+    return { kind: 'night', text: `${nightNow.length} visits between midnight and 04:00 this week (usually ${Math.round(nightUsual * 100)}% of visits).` };
+  }
+
+  /* One session returning to the same site again and again, over a span long enough to call a session. */
+  let worst = null;
+  for (const session of sessions(current)) {
+    const minutes = Math.round((session.endMs - session.startMs) / 60_000);
+    if (minutes < 5) continue;
+    for (const [site, count] of session.siteCounts) {
+      if (count >= 8 && (!worst || count > worst.count)) worst = { site, count, minutes };
+    }
+  }
+  if (worst) return { kind: 'burst', text: `${worst.count} visits to ${worst.site} inside one session of about ${worst.minutes} minutes.` };
+
+  return null;
+}
+
+/** Routines: when your browsing day starts and stops, your busiest windows, and pages in 3 of the last 4 weeks. */
+export function routines(visits, { now = Date.now() } = {}) {
+  const list = inRange(visits, { from: now - 28 * 86_400_000, to: now });
+  const days = [...new Set(list.map((visit) => localDay(visit.visitedMs)))].sort();
+  if (days.length < 7) return { activeDays: days.length, dayEdges: null, peakWindows: [], weeklyPages: [] };
+
+  /* First and last visit per day, summarised by the median minutes-of-day. */
+  const edges = new Map();
+  for (const visit of list) {
+    const key = localDay(visit.visitedMs);
+    const when = new Date(visit.visitedMs);
+    const minutes = when.getHours() * 60 + when.getMinutes();
+    const row = edges.get(key) ?? { first: minutes, last: minutes };
+    if (minutes < row.first) row.first = minutes;
+    if (minutes > row.last) row.last = minutes;
+    edges.set(key, row);
+  }
+  const rows = [...edges.values()];
+  const fmt = (minutes) => `${pad(Math.floor(minutes / 60))}:${pad(Math.round(minutes % 60))}`;
+  const dayEdges = {
+    first: fmt(median(rows.map((row) => row.first))),
+    last: fmt(median(rows.map((row) => row.last)))
+  };
+
+  /* Busiest windows: contiguous hours whose visit count is well above the hourly average, top two. */
+  const hourTotals = new Array(24).fill(0);
+  for (const visit of list) hourTotals[new Date(visit.visitedMs).getHours()] += 1;
+  const mean = list.length / 24;
+  const windows = [];
+  let run = null;
+  for (let hour = 0; hour <= 24; hour += 1) {
+    const strong = hour < 24 && hourTotals[hour] >= mean * 1.35 && hourTotals[hour] >= 8;
+    if (strong && run === null) run = { start: hour, end: hour, visits: hourTotals[hour] };
+    else if (strong) {
+      run.end = hour;
+      run.visits += hourTotals[hour];
+    } else if (run !== null) {
+      windows.push(run);
+      run = null;
+    }
+  }
+  const peakWindows = windows
+    .sort((left, right) => right.visits - left.visits)
+    .slice(0, 2)
+    .map((window) => ({
+      startHour: window.start,
+      endHour: window.end,
+      label: `${pad(window.start)}:00–${pad(window.end)}:59`,
+      visits: window.visits
+    }));
+
+  const weeks = [0, 1, 2, 3].map((index) => [now - (index + 1) * WEEK_MS, now - index * WEEK_MS]);
+  const seenWeeks = new Map();
+  for (const visit of list) {
+    const index = weeks.findIndex(([from, to]) => visit.visitedMs >= from && visit.visitedMs <= to);
+    if (index === -1) continue;
+    const row = seenWeeks.get(visit.url) ?? { url: visit.url, host: visit.host || hostOf(visit.url), weeks: new Set(), visits: 0, lastMs: 0 };
+    row.weeks.add(index);
+    row.visits += 1;
+    if (visit.visitedMs > row.lastMs) row.lastMs = visit.visitedMs;
+    seenWeeks.set(visit.url, row);
+  }
+  const weeklyPages = [...seenWeeks.values()]
+    .filter((row) => row.weeks.size >= 3)
+    .sort((left, right) => right.weeks.size - left.weeks.size || right.visits - left.visits)
+    .slice(0, 5)
+    .map((row) => ({ url: row.url, host: row.host, weeks: row.weeks.size, visits: row.visits, lastMs: row.lastMs }));
+
+  return { activeDays: days.length, dayEdges, peakWindows, weeklyPages };
+}
+
+const SKIP_HOSTS = new Set([
+  'localhost', '127.0.0.1',
+  'www.google.com', 'google.com', 'www.bing.com', 'bing.com', 'duckduckgo.com', 'search.brave.com',
+  'mail.google.com', 'outlook.live.com', 'mail.yahoo.com', 'mail.proton.me'
+]);
+
+function isEverydayHost(host) {
+  return SKIP_HOSTS.has(host) || host.endsWith('.google.com');
+}
+
+/** Pages worth saving: opened often across several days and not yet in the vault. */
+export function saveWorthy(visits, { held = [], now = Date.now(), limit = 5 } = {}) {
+  const heldSet = new Set((Array.isArray(held) ? held : []).map((url) => canonicalUrl(url)));
+  const map = new Map();
+  for (const visit of visits) {
+    if (visit.legacy === true) continue;
+    const host = visit.host || hostOf(visit.url);
+    if (isEverydayHost(host) || heldSet.has(visit.url)) continue;
+    const row = map.get(visit.url) ?? { url: visit.url, host, visits: 0, days: new Set(), firstMs: visit.visitedMs, lastMs: visit.visitedMs };
+    row.visits += 1;
+    row.days.add(localDay(visit.visitedMs));
+    if (visit.visitedMs < row.firstMs) row.firstMs = visit.visitedMs;
+    if (visit.visitedMs > row.lastMs) row.lastMs = visit.visitedMs;
+    map.set(visit.url, row);
+  }
+  return [...map.values()]
+    .filter((row) => row.visits >= 4 && row.days.size >= 3)
+    .sort((left, right) => right.visits - left.visits)
+    .slice(0, limit)
+    .map((row) => ({ url: row.url, host: row.host, visits: row.visits, days: row.days.size, lastMs: row.lastMs }));
+}
+
+/** Forgotten repeats, plus pages that carry today's date from a year or more ago. */
+export function rediscover(visits, { held = [], now = Date.now(), limit = 4 } = {}) {
+  const heldSet = new Set((Array.isArray(held) ? held : []).map((url) => canonicalUrl(url)));
+  const map = new Map();
+  for (const visit of visits) {
+    if (visit.legacy === true) continue;
+    const host = visit.host || hostOf(visit.url);
+    if (isEverydayHost(host) || heldSet.has(visit.url)) continue;
+    const row = map.get(visit.url) ?? { url: visit.url, host, visits: 0, days: new Set(), lastMs: visit.visitedMs };
+    row.visits += 1;
+    row.days.add(localDay(visit.visitedMs));
+    if (visit.visitedMs > row.lastMs) row.lastMs = visit.visitedMs;
+    map.set(visit.url, row);
+  }
+  const gems = [...map.values()]
+    .filter((row) => row.visits >= 5 && row.days.size >= 3 && now - row.lastMs >= 60 * 86_400_000)
+    .sort((left, right) => right.visits - left.visits)
+    .slice(0, limit)
+    .map((row) => ({ url: row.url, host: row.host, visits: row.visits, days: row.days.size, lastMs: row.lastMs, daysAgo: Math.round((now - row.lastMs) / 86_400_000) }));
+
+  const today = new Date(now);
+  const onThisDay = inRange(visits)
+    .filter((visit) => {
+      if (visit.legacy === true) return false;
+      const when = new Date(visit.visitedMs);
+      return now - visit.visitedMs >= 335 * 86_400_000 && when.getMonth() === today.getMonth() && when.getDate() === today.getDate();
+    })
+    .slice(0, 3)
+    .map((visit) => ({ url: visit.url, host: visit.host || hostOf(visit.url), visitedMs: visit.visitedMs }));
+
+  return { gems, onThisDay };
+}
+
+/** The profile dimension, compare-only: share, peak window and sites seen in one profile alone. */
+export function profileSplit(visits, { now = Date.now(), from = null, to = null } = {}) {
+  const list = inRange(visits, { from: from ?? now - 30 * 86_400_000, to: to ?? now });
+  const total = list.length;
+  const byProfile = new Map();
+  const siteProfiles = new Map();
+  for (const visit of list) {
+    const key = visit.profileId || 'this browser';
+    const row = byProfile.get(key) ?? { id: key, visits: 0, list: [] };
+    row.visits += 1;
+    row.list.push(visit);
+    byProfile.set(key, row);
+    const site = domainOf(visit);
+    const set = siteProfiles.get(site) ?? new Set();
+    set.add(key);
+    siteProfiles.set(site, set);
+  }
+  const profiles = [...byProfile.values()]
+    .sort((left, right) => right.visits - left.visits)
+    .map((row) => ({ id: row.id, visits: row.visits, share: total === 0 ? 0 : row.visits / total, when: peakPhrase(row.list) }));
+  const sitesByCount = new Map();
+  for (const visit of list) {
+    const site = domainOf(visit);
+    sitesByCount.set(site, (sitesByCount.get(site) ?? 0) + 1);
+  }
+  const singleProfileSites = [...siteProfiles.entries()].filter(([site, set]) => set.size === 1 && (sitesByCount.get(site) ?? 0) >= 5);
+  return { total, profiles, singleProfileCount: singleProfileSites.length, singleProfileExamples: singleProfileSites.slice(0, 3).map(([site, set]) => ({ site, profile: [...set][0] })) };
+}
+
+/** Weekday × local hour counts over the last `weeks`, Monday first. */
+export function rhythmHeatmap(visits, { now = Date.now(), weeks = 8 } = {}) {
+  const from = now - weeks * WEEK_MS;
+  const cells = Array.from({ length: 7 }, () => new Array(24).fill(0));
+  const order = [1, 2, 3, 4, 5, 6, 0];
+  let max = 0;
+  for (const visit of inRange(visits, { from, to: now })) {
+    const when = new Date(visit.visitedMs);
+    const row = order.indexOf(when.getDay());
+    cells[row][when.getHours()] += 1;
+    if (cells[row][when.getHours()] > max) max = cells[row][when.getHours()];
+  }
+  return { rows: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], cells, max };
+}
+
+/** Search your own visits: distinct URLs matching, most visited first. */
+export function recall(visits, query, { limit = 8 } = {}) {
+  const needle = String(query ?? '').trim().toLowerCase();
+  if (needle === '') return [];
+  const map = new Map();
+  for (const visit of visits) {
+    if (visit.legacy === true) continue;
+    if (!`${visit.url} ${visit.host}`.toLowerCase().includes(needle)) continue;
+    const row = map.get(visit.url) ?? { url: visit.url, host: visit.host || hostOf(visit.url), visits: 0, lastMs: visit.visitedMs };
+    row.visits += 1;
+    if (visit.visitedMs > row.lastMs) row.lastMs = visit.visitedMs;
+    map.set(visit.url, row);
+  }
+  return [...map.values()].sort((left, right) => right.visits - left.visits).slice(0, limit);
+}

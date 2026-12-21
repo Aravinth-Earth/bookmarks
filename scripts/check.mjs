@@ -313,6 +313,7 @@ const pageReferences = new Map([
   ['/e.js', 'the first-party usage counter, same origin'],
   ['/usage/', 'the page that explains what the counter records'],
   ['/theme.js', 'applies the stored theme before the first paint'],
+  ['/vendor/chart.umd.min.js', 'vendored Chart.js build that draws the insights page, served from this origin'],
   ['/app.js', 'the page module the shell boots'],
   ['/bookmarks.css', 'the app\'s own stylesheet'],
   ['/docs/docs.css', 'the guide\'s own stylesheet'],

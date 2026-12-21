@@ -180,6 +180,11 @@
                     <span class="button-label">Lock</span>
                 </button>
 
+                <button id="insights-button" class="button button-quiet" type="button" aria-label="Insights" title="Insights — computed on this device">
+                    <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 19V5M4 19h16M8 16v-5M12 16V8M16 16v-3M20 16V6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                    <span class="button-label">Insights</span>
+                </button>
+
                 <button id="settings-button" class="button button-quiet" type="button" aria-label="Settings">
                     <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 8h9M19 8h1M4 16h3M13 16h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="15" cy="8" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="16" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
                     <span class="button-label">Settings</span>
@@ -318,7 +323,6 @@
 
                 <ul id="collected-list" class="list collected-list" data-view="pills" aria-label="Collected links"></ul>
                 <p id="collected-legacy" class="view-hint" hidden></p>
-                <section id="collected-insights" class="collected-insights" hidden aria-label="Insights"></section>
             </section>
         </section>
 
@@ -332,6 +336,18 @@
             </div>
             <div id="settings-body" class="settings-page-body"></div>
         </section>
+
+        <section id="insights-view" class="insights-page" hidden aria-label="Insights">
+            <div class="insights-page-head">
+                <button id="insights-back" class="button button-quiet settings-page-back" type="button">
+                    <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <span class="button-label">Back</span>
+                </button>
+                <h1 class="settings-page-title">Insights</h1>
+                <span class="view-hint">Computed on this device from your visits</span>
+            </div>
+            <div id="insights-body" class="insights-page-body"></div>
+        </section>
     </main>
 
     <div id="modal-root"></div>
@@ -339,6 +355,7 @@
     <p id="status" class="status" role="status" aria-live="polite"></p>
 
     <script src="/e.js" defer></script>
+    <script src="/vendor/chart.umd.min.js" defer></script>
     <script type="module" src="/app.js"></script>
 </body>
 </html>
