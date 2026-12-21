@@ -8,6 +8,7 @@
  * HMAC and one request, which is cheaper than leaving a bearer token at rest on a device.
  */
 
+import { t } from './i18n.js';
 import { proveAuth } from './crypto.js';
 import { formatShortDate } from './stamps.js';
 
@@ -62,7 +63,7 @@ function describeDetail(error) {
   const name = typeof error?.name === 'string' ? error.name : '';
   const message = typeof error?.message === 'string' ? error.message.trim() : '';
   const status = Number(error?.status) || 0;
-  const bits = [code || name || 'unknown error'];
+  const bits = [code || name || t('unknown error')];
   if (status) bits.push(`HTTP ${status}`);
   if (message) bits.push(message);
   return bits.join(' · ');
@@ -86,22 +87,22 @@ export function describeSyncFailure(error) {
     case 'NETWORK':
       return {
         kind: 'network',
-        label: 'Offline',
-        message: 'No connection to the server. The vault still works on this device.'
+        label: t('Offline'),
+        message: t('No connection to the server. The vault still works on this device.')
       };
     case 'REMOTE_UNREADABLE':
       return {
         kind: 'unreadable',
-        label: 'Copy not opened',
+        label: t('Copy not opened'),
         message:
-          'The copy on the server could not be opened with this phrase. It may have been saved by an older version of the app.'
+          t('The copy on the server could not be opened with this phrase. It may have been saved by an older version of the app.')
       };
     case 'ACCOUNT_DISABLED':
       return {
         kind: 'disabled',
-        label: 'Vault disabled',
+        label: t('Vault disabled'),
         message:
-          'This vault has been disabled by the administrator. Sync is refused until it is enabled again. Contact aravinth@332321.xyz. The local vault still works on this device.'
+          t('This vault has been disabled by the administrator. Sync is refused until it is enabled again. Contact aravinth@332321.xyz. The local vault still works on this device.')
       };
     /* Deletion is not a missing account. The sentence says what happened, that the local copy
        is still here, and that a new account needs a new code — the three things a person needs
@@ -111,28 +112,28 @@ export function describeSyncFailure(error) {
       const day = at ? formatShortDate(at, { year: true }) : '';
       return {
         kind: 'removed',
-        label: 'Ended by the operator',
+        label: t('Ended by the operator'),
         message:
-          (day ? `This vault was ended by the operator on ${day}. ` : 'This vault was ended by the operator. ') +
-          'The server no longer holds a copy; this device keeps its own sealed vault. A new account needs a new invite code.'
+          (day ? t("This vault was ended by the operator on ${day}.", ['This vault was ended by the operator on ', '. '], [day]) : t('This vault was ended by the operator. ')) +
+          t('The server no longer holds a copy; this device keeps its own sealed vault. A new account needs a new invite code.')
       };
     }
     case 'ACCOUNT_DELETED':
       return {
         kind: 'deleted',
-        label: 'Account deleted',
+        label: t('Account deleted'),
         message:
-          'This account was deleted, and the server no longer holds a copy. This device keeps its own local vault. A new account needs a new invite code.'
+          t('This account was deleted, and the server no longer holds a copy. This device keeps its own local vault. A new account needs a new invite code.')
       };
     case 'FULL':
-      return { kind: 'cap', label: 'No new accounts' };
+      return { kind: 'cap', label: t('No new accounts') };
     /* A limiter is not a closed server: the same 429 means "not this second" here and "never
        again" under FULL. It keeps its own kind so the page does not paint the cap's persistent
        notice, and its own sentence so the person knows a wait is the whole remedy. */
     case 'THROTTLED':
       return {
         kind: 'throttled',
-        label: 'Not now',
+        label: t('Not now'),
         message: throttledMessage(Number(error?.retryAfter) || 0),
         retryAfter: Number(error?.retryAfter) || 0
       };
@@ -140,65 +141,65 @@ export function describeSyncFailure(error) {
       return status === 401
         ? {
             kind: 'phrase',
-            label: 'Not signed in',
-            message: 'The phrase did not match this account.'
+            label: t('Not signed in'),
+            message: t('The phrase did not match this account.')
           }
         : {
             kind: 'server',
             label: 'Not synced',
-            message: 'The server refused the sign-in.'
+            message: t('The server refused the sign-in.')
           };
     case 'NO_ACCOUNT':
       return {
         kind: 'missing',
-        label: 'Account not found',
-        message: 'This vault is not registered on the server.'
+        label: t('Account not found'),
+        message: t('This vault is not registered on the server.')
       };
     case 'LOCKED': {
       const wait = Number(error?.retryAfter) || 0;
       return {
         kind: 'locked',
-        label: 'Locked out',
+        label: t('Locked out'),
         message:
           wait > 0
-            ? `Too many attempts. Try again in about ${wait} seconds.`
-            : 'Too many attempts. Try again later.'
+            ? t("Too many attempts. Try again in about ${wait} seconds.", ['Too many attempts. Try again in about ', ' seconds.'], [wait])
+            : t('Too many attempts. Try again later.')
       };
     }
     case 'CONFLICT':
       return {
         kind: 'conflict',
-        label: 'Sync conflict',
-        message: 'Another device changed the vault at the same time.'
+        label: t('Sync conflict'),
+        message: t('Another device changed the vault at the same time.')
       };
     case 'UNAUTHORIZED':
-      return { kind: 'unauthorized', label: 'Signing in…' };
+      return { kind: 'unauthorized', label: t('Signing in…') };
     case 'PUSH_FAILED':
       if (status === 413 && Number.isFinite(error?.limit)) {
         const used = Number.isFinite(error?.used) ? error.used : null;
         return {
           kind: 'quota',
-          label: 'Server copy is full',
+          label: t('Server copy is full'),
           message:
-            `The server's copy of this vault has reached its limit: ${used === null ? 'the last save' : `${used.toLocaleString('en-US')} of ${Number(error.limit).toLocaleString('en-US')} characters`}. ` +
-            'Delete bookmarks to make room, or ask the operator to raise this vault\'s limit. Icons are not in the server copy. This change is saved on this device; the cloud copy is not updated.'
+            t("The server's copy of this vault has reached its limit: ${used === null ? 'the last save' : `${used.toLocaleString('en-US')} of ${Number(error.limit).toLocaleString('en-US')} characters`}.", ['The server\'s copy of this vault has reached its limit: ', '. '], [used === null ? 'the last save' : `${used.toLocaleString('en-US')} of ${Number(error.limit).toLocaleString('en-US')} characters`]) +
+            t('Delete bookmarks to make room, or ask the operator to raise this vault\'s limit. Icons are not in the server copy. This change is saved on this device; the cloud copy is not updated.')
         };
       }
       return status === 413
         ? {
             kind: 'size',
-            label: 'Vault too large',
+            label: t('Vault too large'),
             message:
-              'This vault is larger than the server allows. Export a sealed backup and trim it.'
+              t('This vault is larger than the server allows. Export a sealed backup and trim it.')
           }
-        : { kind: 'server', label: 'Not synced', message: 'The server did not save the vault.' };
+        : { kind: 'server', label: 'Not synced', message: t('The server did not save the vault.') };
     case 'PULL_FAILED':
-      return { kind: 'server', label: 'Not synced', message: 'The server did not send the vault.' };
+      return { kind: 'server', label: 'Not synced', message: t('The server did not send the vault.') };
     case 'REGISTER_FAILED':
       return {
         kind: 'server',
         label: 'Not synced',
-        message: 'The server did not create the account.'
+        message: t('The server did not create the account.')
       };
     /* The invite refusals share a kind because the page asks for a code in one place, but each
        keeps its own sentence: "find a code", "that one is spent" and "that one is past its date"
@@ -206,58 +207,58 @@ export function describeSyncFailure(error) {
     case 'INVITE_REQUIRED':
       return {
         kind: 'invite',
-        label: 'Invite needed',
-        message: 'This server needs an invite code to create an account.'
+        label: t('Invite needed'),
+        message: t('This server needs an invite code to create an account.')
       };
     case 'INVITE_USED':
       return {
         kind: 'invite',
-        label: 'Invite used',
-        message: 'That invite code has already been used.'
+        label: t('Invite used'),
+        message: t('That invite code has already been used.')
       };
     case 'INVITE_EXPIRED':
       return {
         kind: 'invite',
-        label: 'Invite expired',
-        message: 'That invite code has expired.'
+        label: t('Invite expired'),
+        message: t('That invite code has expired.')
       };
     case 'INVITE_WRONG':
       return {
         kind: 'invite',
-        label: 'Invite not recognised',
-        message: 'That code was not recognised. Check it against the message you were sent, and try again.'
+        label: t('Invite not recognised'),
+        message: t('That code was not recognised. Check it against the message you were sent, and try again.')
       };
     case 'CHALLENGE_EXPIRED':
       return {
         kind: 'expired',
-        label: 'Sign-in expired',
-        message: 'The sign-in expired before it finished. Try again.'
+        label: t('Sign-in expired'),
+        message: t('The sign-in expired before it finished. Try again.')
       };
     case 'CHALLENGE_FAILED':
-      return { kind: 'server', label: 'Not synced', message: 'The server did not answer.' };
+      return { kind: 'server', label: 'Not synced', message: t('The server did not answer.') };
     case 'SESSIONS_FAILED':
       return {
         kind: 'server',
         label: 'Not synced',
-        message: 'The server did not list the connected places.'
+        message: t('The server did not list the connected places.')
       };
     case 'SESSION_NOT_FOUND':
       return {
         kind: 'server',
-        label: 'Not signed out',
-        message: 'That place is no longer signed in.'
+        label: t('Not signed out'),
+        message: t('That place is no longer signed in.')
       };
     case 'REVOKE_FAILED':
       return {
         kind: 'server',
-        label: 'Not signed out',
-        message: 'The server did not sign that place out.'
+        label: t('Not signed out'),
+        message: t('The server did not sign that place out.')
       };
     case 'DELETE_FAILED':
       return {
         kind: 'server',
-        label: 'Not deleted',
-        message: 'The server did not delete the account. Nothing on this device has changed.'
+        label: t('Not deleted'),
+        message: t('The server did not delete the account. Nothing on this device has changed.')
       };
     default:
       /* A raw `fetch` rejection that did not pass through `request()` is still the network. Every
@@ -266,14 +267,14 @@ export function describeSyncFailure(error) {
       if (error?.name === 'TypeError') {
         return {
           kind: 'network',
-          label: 'Offline',
-          message: 'No connection to the server. The vault still works on this device.'
+          label: t('Offline'),
+          message: t('No connection to the server. The vault still works on this device.')
         };
       }
       return {
         kind: 'unknown',
-        label: 'Sync failed',
-        message: `Sync stopped: ${describeDetail(error)}. The vault still works on this device.`
+        label: t('Sync failed'),
+        message: t("Sync stopped: ${describeDetail(error)}. The vault still works on this device.", ['Sync stopped: ', '. The vault still works on this device.'], [describeDetail(error)])
       };
   }
 }
@@ -293,18 +294,18 @@ function inviteFailure(status, offered = false) {
       return offered
         ? new SyncError(
             'INVITE_WRONG',
-            'That code was not recognised. Check it against the message you were sent, and try again.',
+            t('That code was not recognised. Check it against the message you were sent, and try again.'),
             { status }
           )
         : new SyncError(
             'INVITE_REQUIRED',
-            'This server needs an invite code to create an account.',
+            t('This server needs an invite code to create an account.'),
             { status }
           );
     case 422:
-      return new SyncError('INVITE_USED', 'That invite code has already been used.', { status });
+      return new SyncError('INVITE_USED', t('That invite code has already been used.'), { status });
     case 410:
-      return new SyncError('INVITE_EXPIRED', 'That invite code has expired.', { status });
+      return new SyncError('INVITE_EXPIRED', t('That invite code has expired.'), { status });
     default:
       return null;
   }
@@ -317,8 +318,8 @@ function inviteFailure(status, offered = false) {
  * else's clock.
  */
 function throttledMessage(retryAfter) {
-  const wait = retryAfter > 0 ? `about ${retryAfter} seconds` : 'a minute';
-  return `Too many tries with a code or a phrase in the last minute. Wait ${wait}, then try again.`;
+  const wait = retryAfter > 0 ? t("about ${retryAfter} seconds", ['about ', ' seconds'], [retryAfter]) : t('a minute');
+  return t("Too many tries with a code or a phrase in the last minute. Wait ${wait}, then try again.", ['Too many tries with a code or a phrase in the last minute. Wait ', ', then try again.'], [wait]);
 }
 
 /**
@@ -347,7 +348,7 @@ function throttle(response) {
 function creationRefusal(response) {
   if (response.status !== 429) return null;
   if (response.payload?.error === 'full') {
-    return new SyncError('FULL', 'This server is not accepting new vaults.', { status: 429 });
+    return new SyncError('FULL', t('This server is not accepting new vaults.'), { status: 429 });
   }
   return throttle(response);
 }
@@ -391,7 +392,7 @@ export class SyncClient {
   async request(path, { method = 'GET', body, token = null } = {}) {
     const headers = {};
     if (body !== undefined) headers['content-type'] = 'application/json';
-    if (token) headers.authorization = `Bearer ${token}`;
+    if (token) headers.authorization = t("Bearer ${token}", ['Bearer ', ''], [token]);
 
     let response;
     try {
@@ -406,7 +407,7 @@ export class SyncClient {
       /* The one failure that is the network and nothing else. Naming it here keeps every other
          exception from being told as "no connection": a page that could not open a copy is not a
          page that could not reach the server. */
-      const refused = new SyncError('NETWORK', 'No connection to the server.');
+      const refused = new SyncError('NETWORK', t('No connection to the server.'));
       refused.cause = error;
       throw refused;
     }
@@ -416,7 +417,7 @@ export class SyncClient {
     /* The operator's switch is refused by every account route. It is its own code so the page
        can say what happened and who to ask, instead of calling it a server refusal. */
     if (payload?.error === 'account_disabled') {
-      throw new SyncError('ACCOUNT_DISABLED', 'This vault has been disabled by the administrator.', {
+      throw new SyncError('ACCOUNT_DISABLED', t('This vault has been disabled by the administrator.'), {
         status: response.status
       });
     }
@@ -424,7 +425,7 @@ export class SyncClient {
     /* A deleted account answers 410 on every route that would otherwise look like "never
        created". It is mapped here, before any caller can read a 404 as a reason to register. */
     if (payload?.error === 'account_deleted') {
-      throw new SyncError('ACCOUNT_DELETED', 'This account was deleted.', {
+      throw new SyncError('ACCOUNT_DELETED', t('This account was deleted.'), {
         status: response.status
       });
     }
@@ -433,7 +434,7 @@ export class SyncClient {
        person (and the reply they send) needs. It must not be read as "never created", which would try to create it
        again on the next sync. */
     if (payload?.error === 'account_removed') {
-      throw new SyncError('ACCOUNT_REMOVED', 'This account was ended by the operator.', {
+      throw new SyncError('ACCOUNT_REMOVED', t('This account was ended by the operator.'), {
         status: response.status,
         removedAt: Number(payload.removedAt) || null,
         removedBy: typeof payload.removedBy === 'string' ? payload.removedBy : 'operator'
@@ -460,13 +461,13 @@ export class SyncClient {
   async login(accountId, authSecret) {
     const challenge = await this.request(`/a/${accountId}/challenge`, { method: 'POST' });
     if (challenge.status === 404) {
-      throw new SyncError('NO_ACCOUNT', 'This vault is not registered on the server.');
+      throw new SyncError('NO_ACCOUNT', t('This vault is not registered on the server.'));
     }
     /* The sign-in challenge is counted from the same budget as a creation, so it meets the same
        limiter. "The server did not answer" would be wrong about a server that answered clearly. */
     if (challenge.status === 429) throw throttle(challenge);
     if (!challenge.ok || typeof challenge.payload.nonce !== 'string') {
-      throw new SyncError('CHALLENGE_FAILED', 'The server did not answer.', {
+      throw new SyncError('CHALLENGE_FAILED', t('The server did not answer.'), {
         status: challenge.status
       });
     }
@@ -487,7 +488,7 @@ export class SyncClient {
       if (session.payload?.error === 'rate_limited' || session.payload?.error === 'throttled') {
         throw throttle(session);
       }
-      throw new SyncError('LOCKED', 'Too many attempts. Try again later.', {
+      throw new SyncError('LOCKED', t('Too many attempts. Try again later.'), {
         status: 429,
         retryAfter: session.retryAfter
       });
@@ -495,12 +496,12 @@ export class SyncClient {
     /* A challenge is good for sixty seconds, and an expired one says the phrase was never
        compared. Reading it as a wrong phrase would blame the only secret the person has. */
     if (session.status === 401 && session.payload?.error === 'challenge_expired') {
-      throw new SyncError('CHALLENGE_EXPIRED', 'The sign-in expired before it finished.', {
+      throw new SyncError('CHALLENGE_EXPIRED', t('The sign-in expired before it finished.'), {
         status: 401
       });
     }
     if (!session.ok || typeof session.payload.token !== 'string') {
-      throw new SyncError('LOGIN_FAILED', 'The server refused the sign-in.', {
+      throw new SyncError('LOGIN_FAILED', t('The server refused the sign-in.'), {
         status: session.status
       });
     }
@@ -535,7 +536,7 @@ export class SyncClient {
       const result = await this.registerOnce(accountId, credential, invite);
       if (result) return result;
     }
-    throw new SyncError('REGISTER_FAILED', 'Could not create the account.');
+    throw new SyncError('REGISTER_FAILED', t('Could not create the account.'));
   }
 
   /** One creation round trip. `null` means the challenge was stale and is worth retrying. */
@@ -552,7 +553,7 @@ export class SyncClient {
     const inviteRefused = inviteFailure(challenge.status, invite !== '');
     if (inviteRefused) throw inviteRefused;
     if (challenge.status !== 428 || typeof challenge.payload.nonce !== 'string') {
-      throw new SyncError('REGISTER_FAILED', 'Could not create the account.', {
+      throw new SyncError('REGISTER_FAILED', t('Could not create the account.'), {
         status: challenge.status
       });
     }
@@ -578,7 +579,7 @@ export class SyncClient {
     const proofRefused = inviteFailure(response.status, invite !== '');
     if (proofRefused) throw proofRefused;
     if (response.status === 401 || response.status === 428) return null;
-    throw new SyncError('REGISTER_FAILED', 'Could not create the account.', {
+    throw new SyncError('REGISTER_FAILED', t('Could not create the account.'), {
       status: response.status
     });
   }
@@ -591,7 +592,7 @@ export class SyncClient {
     const response = await this.request(`/a/${accountId}/challenge`, { method: 'POST' });
     if (response.status === 404) return false;
     if (response.ok && typeof response.payload.nonce === 'string') return true;
-    throw new SyncError('CHALLENGE_FAILED', 'The server did not answer.', {
+    throw new SyncError('CHALLENGE_FAILED', t('The server did not answer.'), {
       status: response.status
     });
   }
@@ -604,7 +605,7 @@ export class SyncClient {
     const response = await this.request(`/a/${accountId}/status`);
     if (response.status === 404) return { exists: false, disabled: false };
     if (!response.ok) {
-      throw new SyncError('STATUS_FAILED', 'The server did not answer.', {
+      throw new SyncError('STATUS_FAILED', t('The server did not answer.'), {
         status: response.status
       });
     }
@@ -618,10 +619,10 @@ export class SyncClient {
 
     if (response.status === 401) {
       this.token = null;
-      throw new SyncError('UNAUTHORIZED', 'The session expired.');
+      throw new SyncError('UNAUTHORIZED', t('The session expired.'));
     }
     if (!response.ok) {
-      throw new SyncError('SESSIONS_FAILED', 'Could not read the connected places.', {
+      throw new SyncError('SESSIONS_FAILED', t('Could not read the connected places.'), {
         status: response.status
       });
     }
@@ -635,13 +636,13 @@ export class SyncClient {
 
     if (response.status === 401) {
       this.token = null;
-      throw new SyncError('UNAUTHORIZED', 'The session expired.');
+      throw new SyncError('UNAUTHORIZED', t('The session expired.'));
     }
     if (response.status === 404) return null;
     if (!response.ok) {
       /* The limiter and a broken read are both non-2xx, and only one of them is worth waiting out. */
       if (response.status === 429) throw throttle(response);
-      throw new SyncError('PULL_FAILED', 'Could not read the vault.', { status: response.status });
+      throw new SyncError('PULL_FAILED', t('Could not read the vault.'), { status: response.status });
     }
     return response.payload;
   }
@@ -661,7 +662,7 @@ export class SyncClient {
 
     if (response.status === 401) {
       this.token = null;
-      throw new SyncError('UNAUTHORIZED', 'The session expired.');
+      throw new SyncError('UNAUTHORIZED', t('The session expired.'));
     }
     if (response.status === 409) {
       return {
@@ -672,7 +673,7 @@ export class SyncClient {
     }
     if (!response.ok) {
       if (response.status === 429) throw throttle(response);
-      throw new SyncError('PUSH_FAILED', 'Could not save to the server.', {
+      throw new SyncError('PUSH_FAILED', t('Could not save to the server.'), {
         status: response.status,
         limit: Number.isFinite(response.payload?.limit) ? response.payload.limit : null,
         used: Number.isFinite(response.payload?.used) ? response.payload.used : null
@@ -698,18 +699,18 @@ export class SyncClient {
 
     if (response.status === 401) {
       this.token = null;
-      throw new SyncError('UNAUTHORIZED', 'The session expired.');
+      throw new SyncError('UNAUTHORIZED', t('The session expired.'));
     }
     if (response.status === 429) throw throttle(response);
     if (response.status === 413) {
-      throw new SyncError('QUOTA', 'The server copy is full.', {
+      throw new SyncError('QUOTA', t('The server copy is full.'), {
         status: 413,
         limit: Number(response.payload?.limit) || null,
         used: Number(response.payload?.used) || null
       });
     }
     if (!response.ok) {
-      throw new SyncError('SYNC_FAILED', 'Could not sync the rows.', {
+      throw new SyncError('SYNC_FAILED', t('Could not sync the rows.'), {
         status: response.status
       });
     }
@@ -726,11 +727,11 @@ export class SyncClient {
 
     if (response.status === 401) {
       this.token = null;
-      throw new SyncError('UNAUTHORIZED', 'The session expired.');
+      throw new SyncError('UNAUTHORIZED', t('The session expired.'));
     }
     if (response.status === 429) throw throttle(response);
     if (!response.ok) {
-      throw new SyncError('CHANGES_FAILED', 'Could not read the changes.', {
+      throw new SyncError('CHANGES_FAILED', t('Could not read the changes.'), {
         status: response.status
       });
     }
@@ -747,11 +748,11 @@ export class SyncClient {
 
     if (response.status === 401) {
       this.token = null;
-      throw new SyncError('UNAUTHORIZED', 'The session expired.');
+      throw new SyncError('UNAUTHORIZED', t('The session expired.'));
     }
     if (response.status === 429) throw throttle(response);
     if (!response.ok) {
-      throw new SyncError('MANIFEST_FAILED', 'Could not read the vault.', {
+      throw new SyncError('MANIFEST_FAILED', t('Could not read the vault.'), {
         status: response.status
       });
     }
@@ -775,15 +776,15 @@ export class SyncClient {
 
     if (response.status === 401) {
       this.token = null;
-      throw new SyncError('UNAUTHORIZED', 'The session expired.');
+      throw new SyncError('UNAUTHORIZED', t('The session expired.'));
     }
     if (response.status === 404) {
-      throw new SyncError('SESSION_NOT_FOUND', 'That place is no longer signed in.', {
+      throw new SyncError('SESSION_NOT_FOUND', t('That place is no longer signed in.'), {
         status: 404
       });
     }
     if (!response.ok) {
-      throw new SyncError('REVOKE_FAILED', 'The server did not sign that place out.', {
+      throw new SyncError('REVOKE_FAILED', t('The server did not sign that place out.'), {
         status: response.status
       });
     }
@@ -809,13 +810,13 @@ export class SyncClient {
 
       const challenge = await this.request(`/a/${accountId}/challenge`, { method: 'POST' });
       if (challenge.status === 404) {
-        throw new SyncError('NO_ACCOUNT', 'This vault is not registered on the server.', {
+        throw new SyncError('NO_ACCOUNT', t('This vault is not registered on the server.'), {
           status: 404
         });
       }
       if (challenge.status === 429) throw throttle(challenge);
       if (!challenge.ok || typeof challenge.payload.nonce !== 'string') {
-        throw new SyncError('CHALLENGE_FAILED', 'The server did not answer.', {
+        throw new SyncError('CHALLENGE_FAILED', t('The server did not answer.'), {
           status: challenge.status
         });
       }
@@ -833,7 +834,7 @@ export class SyncClient {
         if (response.payload?.error === 'rate_limited' || response.payload?.error === 'throttled') {
           throw throttle(response);
         }
-        throw new SyncError('LOCKED', 'Too many attempts. Try again later.', {
+        throw new SyncError('LOCKED', t('Too many attempts. Try again later.'), {
           status: 429,
           retryAfter: response.retryAfter
         });
@@ -846,10 +847,10 @@ export class SyncClient {
           response.payload?.error === 'challenge_expired';
         this.token = null;
         if (dead && attempt === 0) continue;
-        throw new SyncError('LOGIN_FAILED', 'The server refused the proof.', { status: 401 });
+        throw new SyncError('LOGIN_FAILED', t('The server refused the proof.'), { status: 401 });
       }
       if (!response.ok) {
-        throw new SyncError('DELETE_FAILED', 'The server did not delete the account.', {
+        throw new SyncError('DELETE_FAILED', t('The server did not delete the account.'), {
           status: response.status
         });
       }
@@ -858,7 +859,7 @@ export class SyncClient {
       return response.payload;
     }
 
-    throw new SyncError('DELETE_FAILED', 'The server did not delete the account.');
+    throw new SyncError('DELETE_FAILED', t('The server did not delete the account.'));
   }
 
   /**
@@ -891,7 +892,7 @@ export class SyncClient {
 
   requireSession() {
     if (!this.signedIn) {
-      throw new SyncError('UNAUTHORIZED', 'Not signed in.');
+      throw new SyncError('UNAUTHORIZED', t('Not signed in.'));
     }
   }
 }
