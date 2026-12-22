@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 /**
  * Bookmarks — the optional usage choice and its small, one-way event.
  *
@@ -158,7 +160,7 @@ export async function optOutUsage({ app, kdf, count, sync } = {}) {
 }
 
 export function usageDetail(tier) {
-  if (tier === 'detail') return 'Anonymous basics plus an exact bookmark count';
-  if (tier === 'basic') return 'Anonymous vault basics only';
-  return 'Not sharing usage data';
+  if (tier === 'detail') return t('Anonymous basics plus an exact bookmark count');
+  if (tier === 'basic') return t('Anonymous vault basics only');
+  return t('Not sharing usage data');
 }

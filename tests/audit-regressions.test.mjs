@@ -43,13 +43,13 @@ test('the create sheet shows the phrase and nothing else', () => {
   const create = body(APP, 'openCreateModal');
   assert.match(create, /Copy phrase/, 'copy is on the sheet');
   assert.match(create, /Generate another/, 'a new phrase can be made');
-  assert.match(create, /text: 'Next'/, 'and one way forward');
+  assert.match(create, /text: t\('Next'\)/, 'and one way forward');
   assert.doesNotMatch(create, /Stay unlocked on this device/, 'the remember choice lives on the unlock screen');
   assert.doesNotMatch(create, /I have saved these twenty words/, 'saving is acknowledged on the last step');
 });
 
 test('the account id row reads as a value and says it copies', () => {
-  assert.match(APP, /action: accountName \? 'Copy' : ''/, 'a signed-in row offers Copy');
+  assert.match(APP, /action: accountName \? t\('Copy'\) : ''/, 'a signed-in row offers Copy');
   assert.match(APP, /settings-value/, 'the value gets its own presentation');
   assert.match(APP, /settings-action/, 'and the affordance is a separate, unspoken chip');
   assert.match(
@@ -84,7 +84,7 @@ test('the collected bar exclusion goes through the vault, not the bridge alone',
 
 test('one screen asks for an add once', () => {
   const form = body(APP, 'setAddForm');
-  assert.match(form, /textContent = open \? 'Close' : 'Add'/);
+  assert.match(form, /textContent = open \? t\('Close'\) : t\('Add'\)/);
   assert.match(form, /classList\.toggle\('adding'/, 'the empty-state button is hidden while the form is open');
   assert.match(CSS, /body\.adding #empty button\s*\{\s*display: none/);
 });
@@ -104,7 +104,7 @@ test('the rules section appears when the extension answers, not only on the next
 
 test('a rule can be changed, and a rule has to name a host', () => {
   const row = body(APP, 'ruleRow');
-  assert.match(row, /text: 'Change'/, 'a rule row carries Change');
+  assert.match(row, /text: t\('Change'\)/, 'a rule row carries Change');
   assert.match(row, /openRuleDialog\(/, 'and it opens the same dialog');
 
   const dialog = body(APP, 'openRuleDialog');
@@ -135,7 +135,7 @@ test('a rule row gives its explanation the full card on a phone', () => {
 
 test('an exclusion can be changed without taking back its keep choice', () => {
   const row = body(APP, 'exclusionRow');
-  assert.match(row, /text: 'Change'/, 'an exclusion row carries Change');
+  assert.match(row, /text: t\('Change'\)/, 'an exclusion row carries Change');
   assert.match(row, /openRuleDialog\(\{ mode: 'exclude'/, 'it opens the exclusion dialog');
   assert.match(row, /\.\.\.\(rule\.keepRows \? \{ keepRows: true \} : \{\}\)/, 'the keep choice is carried over');
 });
@@ -185,7 +185,7 @@ test('bulk dismiss asks first, because it cannot be undone', () => {
   const app = APP.slice(APP.indexOf("collectedBar.addEventListener('click'"));
   const branch = app.slice(app.indexOf('collectedDismissButton'), app.indexOf('collectedExcludeButton'));
   assert.match(branch, /await askModal\(/, 'the bar asks');
-  assert.match(branch, /confirmLabel: 'Dismiss'/, 'with the action as the answer');
+  assert.match(branch, /confirmLabel: t\('Dismiss'\)/, 'with the action as the answer');
   assert.match(branch, /danger: true/, 'and in the danger colour');
   assert.match(branch, /if \(!sure\) return;/, 'a cancelled question dismisses nothing');
 });
@@ -226,7 +226,7 @@ test('the address limit the vault starts with is one the select can show', () =>
   const app = APP;
   assert.match(app, /const COLLECTOR_DEFAULTS = \{[^}]*maxEntries: 20000/, 'the default is 20,000');
   const list = app.slice(app.indexOf("'Keep at most'"), app.indexOf("'No limit'", app.indexOf("'Keep at most'")));
-  assert.match(list, /\['20000', '20,000 addresses'\]/, 'and the control offers it');
+  assert.match(list, /\['20000', t\('20,000 addresses'\)\]/, 'and the control offers it');
 });
 
 test('the bar writes its exclusions through the one function that knows the scopes', () => {
@@ -258,7 +258,7 @@ test('a refused save is persistent and retried, not a six-second note', () => {
   assert.match(save, /updateStatusLine\(\)/, 'the line under the list repaints at once');
   assert.match(save, /scheduleSaveRetry\(\)/, 'and a retry is scheduled');
   assert.match(save, /saveFailed = false/, 'a later success clears it');
-  assert.match(APP, /saveFailed\s*\?\s*' · not saved — the change is in this tab only'/, 'the line does not claim it is stored');
+  assert.match(APP, /saveFailed\s*\?\s*t\(' · not saved — the change is in this tab only'\)/, 'the line does not claim it is stored');
   const retry = body(APP, 'scheduleSaveRetry');
   assert.match(retry, /SAVE_RETRY_MS/);
   assert.match(retry, /void saveNow\(\)/);
@@ -457,8 +457,8 @@ test('a device without pictures offers the fetch instead of sweeping by itself',
 });
 
 test('the export and import rows name the action they perform', () => {
-  assert.equal((APP.match(/action: 'Download'/g) ?? []).length, 3, 'each export row says Download');
-  assert.match(APP, /action: 'Choose file'/, 'the import row says what the button opens');
+  assert.equal((APP.match(/action: t\('Download'\)/g) ?? []).length, 3, 'each export row says Download');
+  assert.match(APP, /action: t\('Choose file'\)/, 'the import row says what the button opens');
 });
 
 test('canceling the import picker leaves Settings open', () => {
@@ -472,7 +472,7 @@ test('the collected select rows stack instead of squeezing their words', () => {
   assert.match(APP, /collectorChoice = \(label[\s\S]{0,500}?settings-choice/, 'the limits rows use the choice layout');
   assert.match(
     APP,
-    /settings-choice' \}, \[\s*el\('strong', \{ text: paused \? 'Collection paused' : 'Pause collecting' \}\)/,
+    /settings-choice' \}, \[\s*el\('strong', \{ text: paused \? t\('Collection paused'\) : t\('Pause collecting'\) \}\)/,
     'the pause row uses it too'
   );
 });
