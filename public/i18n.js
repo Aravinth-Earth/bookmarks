@@ -8,8 +8,8 @@
  * `?lang=ta` or `?lang=en` overrides the browser for a visit, and a choice made with
  * `setLocale` is kept in this browser.
  *
- * The Tamil dictionary is loaded only when Tamil is chosen, so an English visitor downloads
- * none of it.
+ * The Tamil catalogue is JSON under `/locales/` and is fetched only when Tamil is chosen, so
+ * an English visitor downloads none of it.
  */
 
 const STORAGE_KEY = 'bookmarks-locale';
@@ -43,7 +43,15 @@ function detect() {
 }
 
 export const locale = detect();
-const tamil = locale === 'ta' ? await import('./i18n-ta.js') : null;
+let tamil = null;
+if (locale === 'ta' && typeof window !== 'undefined') {
+  try {
+    const response = await fetch('/locales/ta.json');
+    if (response.ok) tamil = await response.json();
+  } catch {
+    /* Without the catalogue the source English still renders. */
+  }
+}
 
 if (typeof document !== 'undefined') document.documentElement.lang = locale === 'ta' ? 'ta' : 'en';
 

@@ -136,7 +136,7 @@ for (const file of assets) {
   if (file.endsWith('.zip')) continue;
   /* A translation dictionary repeats the English source strings as lookup keys; the copy in the
      source files is scanned there, and the dictionary adds no new claim of its own. */
-  if (/[\\/]i18n-[a-z]{2}\.js$/.test(file)) continue;
+  if (/[\\/](i18n-[a-z]{2}\.js|locales[\\/][a-z]{2}\.json)$/.test(file)) continue;
   const text = readFileSync(file, 'utf8');
   /* Rendered whitespace collapses, so a phrase split across a line break still reads as itself. */
   const flat = text.toLowerCase().replace(/\s+/g, ' ');

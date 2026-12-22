@@ -7,7 +7,7 @@
  */
 
 import { translateHtml } from './html-i18n.js';
-import { tamil } from './locale-ta.js';
+import tamil from './locales/ta.json' with { type: 'json' };
 
 /** Parse `Accept-Language` into entries in preference order. */
 function acceptedLanguages(header) {
