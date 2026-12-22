@@ -367,9 +367,10 @@ function isProofCredential(credential) {
 /**
  * What a creation body says about its credential.
  *
- * A secret is the account's own credential on a server that stored one, so it rides in
- * `authSecret` exactly as it always did. A phrase-derived pair sends only its public half, because
- * the server needs to recognise the key and never to hold anything that can sign.
+ * A phrase-derived pair sends only its public half, because the server needs to recognise the key
+ * and never to hold anything that can sign. The older secret shape is still named here for callers
+ * that describe one, but creation under the legacy id it belongs to is refused by the server: that
+ * id cannot be tied to a credential the caller presents.
  */
 function credentialFields(credential) {
   return isProofCredential(credential)
@@ -519,10 +520,9 @@ export class SyncClient {
    * caller does not hold. A second attempt is made when the nonce was spent or replaced before
    * the proof arrived, which is what two devices creating the same account at once looks like.
    *
-   * `credential` is either the base64url auth secret an account created before ids were committed
-   * to a key signs with, or `{ proofKey, proofKeyText }` — the phrase's non-extractable signing key
-   * and its public half. The second form is what a new account uses: both requests carry
-   * `proofKey` and never a secret, because the server stores the public half and nothing else.
+   * `credential` is `{ proofKey, proofKeyText }` — the phrase's non-extractable signing key and its
+   * public half. Both requests carry `proofKey` and never a secret, because the server stores the
+   * public half and nothing else, and only a 64-hex id bound to that key can be created.
    *
    * `created: false` means the account already existed and this caller proved the same credential,
    * so a retried creation is success and does not take a second slot.

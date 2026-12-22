@@ -24,9 +24,9 @@ import { quiet } from './logs.mjs';
 /* These tests are about what the object answers and stores; its event lines have their own tests. */
 quiet();
 
-/* One phrase whose account is created the old way, with a secret, and one whose account is created
-   from its public key under the id that key commits to. Both kinds have to obey the same rule. */
-const SECRET = await deriveAccount(WORDLIST.slice(0, 13).join(' '));
+/* Two phrases whose accounts are created the only way creation now works: under the 64-hex id
+   that each phrase's Ed25519 proof key commits to. Both have to obey the same spending rule. */
+const FIRST = await deriveAccount(WORDLIST.slice(0, 13).join(' '));
 const KEYED = await deriveAccount(WORDLIST.slice(13, 26).join(' '));
 const STRANGER = await deriveAccount(WORDLIST.slice(26, 39).join(' '));
 
@@ -106,20 +106,25 @@ function wrongSecretProof() {
   return 'a'.repeat(43);
 }
 
-/** An account created the old way, so its proofs are HMACs of 32 bytes. */
-async function secretAccount() {
-  const harness = objectNamed(SECRET.accountId);
+/** A signature-shaped proof that is the right length, signed by a key that is not the account's. */
+async function wrongSignature(accountId) {
+  return proveAuth(STRANGER.proofKey, accountId, 'not-the-live-nonce');
+}
+
+/** An account created blind, then proven under the id its own proof key commits to. */
+async function firstAccount() {
+  const harness = objectNamed(FIRST.serverId);
   const challenge = await read(
     await harness.vault.fetch(
-      request('/account', { body: { accountId: SECRET.accountId, authSecret: SECRET.authSecret } })
+      request('/account', { body: { accountId: FIRST.serverId, proofKey: FIRST.proofKeyText } })
     )
   );
   assert.equal(challenge.status, 428);
-  const proof = await proveAuth(SECRET.authSecret, SECRET.accountId, challenge.body.nonce);
+  const proof = await proveAuth(FIRST.proofKey, FIRST.serverId, challenge.body.nonce);
   const created = await read(
     await harness.vault.fetch(
       request('/account', {
-        body: { accountId: SECRET.accountId, authSecret: SECRET.authSecret, proof }
+        body: { accountId: FIRST.serverId, proofKey: FIRST.proofKeyText, proof }
       })
     )
   );
@@ -158,7 +163,7 @@ async function liveChallenge(harness) {
 }
 
 test('a one-character proof from another source leaves the sign-in challenge standing', async () => {
-  const harness = await secretAccount();
+  const harness = await firstAccount();
   const { nonce, stored } = await liveChallenge(harness);
 
   const refusal = await read(
@@ -174,7 +179,7 @@ test('a one-character proof from another source leaves the sign-in challenge sta
   assert.equal(refusal.body.error, 'bad_proof');
   assert.deepEqual(harness.storage.raw.get('nonce'), stored, 'the challenge is untouched');
 
-  const proof = await proveAuth(SECRET.authSecret, SECRET.accountId, nonce);
+  const proof = await proveAuth(FIRST.proofKey, FIRST.serverId, nonce);
   const signedIn = await read(await harness.vault.fetch(request('/login', { body: { proof } })));
   assert.equal(signedIn.status, 200);
   assert.equal(typeof signedIn.body.token, 'string');
@@ -205,13 +210,15 @@ test('a proof of the other kind of length does not spend a keyed account’s cha
 });
 
 test('a proof of the right shape that is wrong still spends the challenge', async () => {
-  const harness = await secretAccount();
+  const harness = await firstAccount();
   const { nonce } = await liveChallenge(harness);
 
+  /* The record's proof is an 86-character signature. A real signature made by a key that is not
+     this account's has the right shape, so it spends the challenge even though it cannot verify. */
   const refusal = await read(
     await harness.vault.fetch(
       request('/login', {
-        body: { proof: wrongSecretProof() },
+        body: { proof: await wrongSignature(FIRST.serverId) },
         headers: { 'x-vault-source': source(3) }
       })
     )
@@ -222,14 +229,14 @@ test('a proof of the right shape that is wrong still spends the challenge', asyn
   assert.equal(await harness.storage.get('nonce'), undefined, 'one nonce, one attempt');
 
   /* The proof the person had already signed cannot land now: that is the point of single use. */
-  const proof = await proveAuth(SECRET.authSecret, SECRET.accountId, nonce);
+  const proof = await proveAuth(FIRST.proofKey, FIRST.serverId, nonce);
   const late = await read(await harness.vault.fetch(request('/login', { body: { proof } })));
   assert.equal(late.status, 401);
   assert.equal(late.body.error, 'challenge_expired');
 });
 
 test('a junk proof and a wrong proof are answered identically', async () => {
-  const harness = await secretAccount();
+  const harness = await firstAccount();
 
   await liveChallenge(harness);
   const junk = await read(
@@ -240,7 +247,10 @@ test('a junk proof and a wrong proof are answered identically', async () => {
   await liveChallenge(harness);
   const wrong = await read(
     await harness.vault.fetch(
-      request('/login', { body: { proof: wrongSecretProof() }, headers: { 'x-vault-source': source(4) } })
+      request('/login', {
+        body: { proof: await wrongSignature(FIRST.serverId) },
+        headers: { 'x-vault-source': source(4) }
+      })
     )
   );
 
@@ -248,7 +258,7 @@ test('a junk proof and a wrong proof are answered identically', async () => {
 });
 
 test('a string that could never be the proof does not count toward the source lock', async () => {
-  const harness = await secretAccount();
+  const harness = await firstAccount();
   const { nonce } = await liveChallenge(harness);
 
   /* More than the lock takes, all from the same source, none of them an attempt at this nonce. A
@@ -262,7 +272,7 @@ test('a string that could never be the proof does not count toward the source lo
     assert.equal(refusal.status, 401);
   }
 
-  const proof = await proveAuth(SECRET.authSecret, SECRET.accountId, nonce);
+  const proof = await proveAuth(FIRST.proofKey, FIRST.serverId, nonce);
   const signedIn = await read(
     await harness.vault.fetch(
       request('/login', { body: { proof }, headers: { 'x-vault-source': source(0) } })
@@ -272,10 +282,10 @@ test('a string that could never be the proof does not count toward the source lo
 });
 
 test('a junk proof does not spend the challenge a deletion was about to prove', async () => {
-  const harness = await secretAccount();
+  const harness = await firstAccount();
 
   const challenge = await read(await harness.vault.fetch(request('/challenge')));
-  const proof = await proveAuth(SECRET.authSecret, SECRET.accountId, challenge.body.nonce);
+  const proof = await proveAuth(FIRST.proofKey, FIRST.serverId, challenge.body.nonce);
   const session = await read(await harness.vault.fetch(request('/login', { body: { proof } })));
   assert.equal(session.status, 200);
   const token = session.body.token;
@@ -296,7 +306,7 @@ test('a junk proof does not spend the challenge a deletion was about to prove', 
   assert.equal(junk.body.error, 'bad_proof');
   assert.deepEqual(harness.storage.raw.get('nonce'), stored, 'the challenge is untouched');
 
-  const signed = await proveAuth(SECRET.authSecret, SECRET.accountId, deletion.body.nonce);
+  const signed = await proveAuth(FIRST.proofKey, FIRST.serverId, deletion.body.nonce);
   const deleted = await read(
     await harness.vault.fetch(
       request('/delete', {

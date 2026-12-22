@@ -150,13 +150,11 @@ const UNATTRIBUTED = 'unattributed';
 
 /* The two shapes an account id may have, told apart by length alone: 22 case-sensitive base64url
    characters is the id a phrase hashed to before an account could be created from a key, and 64
-   lowercase hex is the id a public key hashes to now. */
+   lowercase hex is the id a public key hashes to now. The legacy shape still names records that
+   were already written, but no new account may be created under it: the server cannot tie such an
+   id to a credential. */
 const ACCOUNT_ID = /^(?:[A-Za-z0-9_-]{22}|[0-9a-f]{64})$/;
-/* The legacy shape on its own, for the one rule that depends on which of the two an id is: a
-   creation that presents a secret may only name an id the phrase itself produced. */
-const LEGACY_ACCOUNT_ID = /^[A-Za-z0-9_-]{22}$/;
 const COMMITTED_ACCOUNT_ID = /^[0-9a-f]{64}$/;
-const AUTH_SECRET = /^[A-Za-z0-9_-]{43}$/;
 /* An Ed25519 public key is 32 bytes, base64url: the same 43 characters as a secret and a
    different kind of value — it verifies a proof and cannot make one. */
 const PROOF_KEY = /^[A-Za-z0-9_-]{43}$/;
@@ -659,12 +657,12 @@ export class Vault {
    * with the phrase's credential and presents that proof with the same body. Only that second
    * request may write the account.
    *
-   * The credential is one of two shapes, and the id's own shape says which. A caller that presents
-   * `proofKey` — the public half of the phrase's Ed25519 key, 43 base64url characters — must name a
-   * 64-hex id, and that id must be the one the key hashes to; the record keeps only the public key,
-   * so there is no reusable secret in this object for a breach to yield. A caller that presents
-   * `authSecret` instead must name the 22-character id a phrase hashes to, and the record stores
-   * the secret, byte-for-byte as before, so a browser that has not been updated keeps working.
+   * Creation takes one credential shape: `proofKey`, the public half of the phrase's Ed25519 key,
+   * 43 base64url characters, with a 64-hex id that the key hashes to. The record keeps only the
+   * public key, so there is no reusable secret in this object for a breach to yield. An id of the
+   * older 22-character shape is refused here: it is a hash of a phrase the server never sees, so
+   * a first claim could attach any caller-chosen secret to it and lock out its owner. Records
+   * already written under that shape keep signing in and reading their vaults.
    *
    * The id check is what makes a first claim safe to trust. Someone who knows only a public id can
    * derive a phrase of their own and sign a challenge, but they cannot make their key hash to an
@@ -730,10 +728,12 @@ export class Vault {
            not this request's business and saying it would turn a refusal into an oracle. */
         return json({ error: 'account_mismatch' }, 400);
       }
-    } else if (!LEGACY_ACCOUNT_ID.test(accountId ?? '') || !AUTH_SECRET.test(authSecret ?? '')) {
-      /* A secret is the credential of the id the phrase itself produced, so it may only be
-         presented against that shape. Anything else is not an account id and a secret, and is not
-         written down. */
+    } else {
+      /* A legacy id is a truncated hash of a phrase the server never sees, so nothing in this
+         request ties the id to the secret presented with it. A first claim verified against that
+         same secret would let anyone who knows the id choose its credential and lock out the
+         phrase's owner. Creation is only possible under a committed id a key hashes to; an account
+         already written under a legacy id still signs in and reads its vault. */
       await logEvent('create_refused', { route: 'signin', reason: 'invalid' });
       return json({ error: 'invalid' }, 400);
     }
@@ -942,10 +942,10 @@ export class Vault {
 
     await this.storage.put('account', {
       accountId,
-      /* One credential and never both. A phrase-derived account holds the public key, so a breach
-         of this object leaves nothing that can sign in; a legacy account holds the secret it
-         always did, because the client that created it still signs with that secret. */
-      ...(usesProofKey ? { proofKey, ...(proofAlg === 'mldsa44' ? { proofAlg } : {}) } : { authSecret }),
+      /* Creation is reachable only with a proof key now, so a new record keeps the public key and
+         nothing that could sign in. Records written before that change still carry their secret. */
+      proofKey,
+      ...(proofAlg === 'mldsa44' ? { proofAlg } : {}),
       plan,
       units,
       via,
