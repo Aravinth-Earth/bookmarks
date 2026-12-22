@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { localeFor, localisePage } from '../src/i18n.js';
-import { tamil } from '../src/locale-ta.js';
+import tamil from '../src/locales/ta.json' with { type: 'json' };
 import { aboutPage } from '../src/about.js';
 import { docsPage } from '../src/docs.js';
 import { legalPage } from '../src/legal.js';
@@ -75,8 +75,23 @@ test('the Tamil dictionaries are loaded and complete enough to matter', async ()
   const withoutTamil = entries.filter(([, value]) => !/[\u0B80-\u0BFF]/.test(value));
   assert.deepEqual(withoutTamil, [], 'every translated block carries Tamil');
 
-  const client = await import('../public/i18n-ta.js');
+  const client = JSON.parse(readFileSync(new URL('../public/locales/ta.json', import.meta.url), 'utf8'));
   assert.ok(Object.keys(client.messages).length > 500, 'the app dictionary is there');
   assert.ok(Object.keys(client.templates).length > 100, 'and its templates');
   assert.match(client.messages['Delete this vault from this browser?'], /[\u0B80-\u0BFF]/);
+});
+
+test('attribute rewriting is linear and leaves untouched tags byte for byte', async () => {
+  const { translateAttributes } = await import('../src/html-i18n.js');
+  assert.equal(translateAttributes('<a href="/x" title="Hi">', { Hi: 'வணக்கம்' }), '<a href="/x" title="வணக்கம்">');
+  assert.equal(
+    translateAttributes('<span>text</span> <input id="q" placeholder="Search the guide" disabled>', { 'Search the guide': 'தேடு' }),
+    '<span>text</span> <input id="q" placeholder="தேடு" disabled>'
+  );
+  assert.equal(translateAttributes('<A disabled alt="x">', {}), '<A disabled alt="x">');
+  const adversarial = '<A ' + '!= "" '.repeat(5000) + 'X';
+  const started = process.hrtime.bigint();
+  translateAttributes(adversarial, { alt: 'x' });
+  const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(elapsedMs < 250, `adversarial tag took ${elapsedMs}ms`);
 });

@@ -98,29 +98,128 @@ export function tokenize(html) {
   return tokens;
 }
 
-/** Rewrite the handful of attributes that hold words, leaving every other byte alone. */
-export function translateAttributes(rawTag, attrMap) {
-  if (!attrMap || !Object.keys(attrMap).length) return rawTag;
-  return rawTag.replace(/<([a-zA-Z][\w-]*)((?:\s+[^\s=/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)(\s*\/?)>/g, (whole, tagName, attrs, tail) => {
-    const tag = tagName.toLowerCase();
-    let metaName = null;
-    let changed = false;
-    const rewritten = attrs.replace(/(\s+)([^\s=/>]+)(\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g, (piece, space, name, equals, dq, sq, bare) => {
-      const lower = name.toLowerCase();
-      if (lower === 'name' && tag === 'meta') metaName = dq ?? sq ?? bare ?? '';
-      const value = dq ?? sq ?? bare ?? '';
-      const shouldTranslate = TRANSLATED_ATTRS.has(lower) || (tag === 'meta' && lower === 'content' && metaName && META_NAMES.has(metaName));
-      if (!shouldTranslate) return piece;
-      const translated = attrMap[collapseHtml(value)];
-      if (typeof translated !== 'string') return piece;
+/**
+ * Rewrite the handful of attributes that hold words, leaving every other byte alone.
+ *
+ * This is a straight left-to-right scan over the tag, not a regular expression: quoted values
+ * and bare values have fixed ends, so the work is linear in the tag's length and no input can
+ * make it backtrack. An untouched tag comes back exactly as it arrived.
+ */
+export function translateAttributes(source, attrMap) {
+  if (!attrMap || !Object.keys(attrMap).length || !source.includes('<')) return source;
+  let out = '';
+  let pos = 0;
+  while (pos < source.length) {
+    const lt = source.indexOf('<', pos);
+    if (lt === -1) {
+      out += source.slice(pos);
+      break;
+    }
+    out += source.slice(pos, lt);
+    if (source[lt + 1] === '/' || source[lt + 1] === '!' || source[lt + 1] === '?') {
+      const gt = source.indexOf('>', lt + 2);
+      const end = gt === -1 ? source.length : gt + 1;
+      out += source.slice(lt, end);
+      pos = end;
+      continue;
+    }
+    let cursor = lt + 1;
+    let quote = null;
+    while (cursor < source.length) {
+      const char = source[cursor];
+      if (quote) {
+        if (char === quote) quote = null;
+      } else if (char === '"' || char === "'") {
+        quote = char;
+      } else if (char === '>') {
+        break;
+      }
+      cursor += 1;
+    }
+    const stop = Math.min(source.length, cursor + 1);
+    out += translateTag(source.slice(lt, stop), attrMap);
+    pos = stop;
+  }
+  return out;
+}
+
+function translateTag(rawTag, attrMap) {
+  if (rawTag[0] !== '<') return rawTag;
+  const n = rawTag.length;
+  let i = 1;
+  const tagStart = i;
+  while (i < n && !/[\s/>]/.test(rawTag[i])) i += 1;
+  if (i === tagStart) return rawTag;
+  const tag = rawTag.slice(tagStart, i).toLowerCase();
+  let out = rawTag.slice(0, i);
+  let changed = false;
+  let metaName = null;
+
+  while (i < n) {
+    if (rawTag[i] === '>') return changed ? out + rawTag.slice(i) : rawTag;
+    if (rawTag[i] === '/') return changed ? out + rawTag.slice(i) : rawTag;
+    if (!/\s/.test(rawTag[i])) {
+      /* A stray character where whitespace belongs: copy it and carry on without guessing. */
+      out += rawTag[i];
+      i += 1;
+      continue;
+    }
+    const wsStart = i;
+    while (i < n && /\s/.test(rawTag[i])) i += 1;
+    const spacing = rawTag.slice(wsStart, i);
+    if (i >= n) {
+      out += spacing;
+      break;
+    }
+    if (rawTag[i] === '>' || rawTag[i] === '/') {
+      out += spacing + rawTag.slice(i);
+      break;
+    }
+    const nameStart = i;
+    while (i < n && !/[\s=/>]/.test(rawTag[i])) i += 1;
+    const attrName = rawTag.slice(nameStart, i);
+    const lower = attrName.toLowerCase();
+    while (i < n && /\s/.test(rawTag[i])) i += 1;
+    if (rawTag[i] !== '=') {
+      out += spacing + rawTag.slice(nameStart, i);
+      if (lower === 'name' && tag === 'meta' && metaName === null) metaName = '';
+      continue;
+    }
+    i += 1;
+    while (i < n && /\s/.test(rawTag[i])) i += 1;
+    let quote = '';
+    let rawValue = '';
+    let valueStart = i;
+    if (rawTag[i] === '"' || rawTag[i] === "'") {
+      quote = rawTag[i];
+      i += 1;
+      valueStart = i;
+      while (i < n && rawTag[i] !== quote) i += 1;
+      rawValue = rawTag.slice(valueStart, i);
+      if (i < n) i += 1;
+    } else {
+      valueStart = i;
+      while (i < n && !/[\s>]/.test(rawTag[i])) i += 1;
+      rawValue = rawTag.slice(valueStart, i);
+    }
+    if (lower === 'name' || lower === 'property') {
+      if (tag === 'meta' && metaName === null) metaName = rawValue;
+    }
+    const wanted =
+      TRANSLATED_ATTRS.has(lower) ||
+      (tag === 'meta' && lower === 'content' && metaName && META_NAMES.has(metaName));
+    const translated = wanted ? attrMap[collapseHtml(rawValue)] : undefined;
+    if (typeof translated === 'string') {
+      const escaped = quote === "'"
+        ? translated.replace(/&/g, '&amp;').replace(/'/g, '&#39;')
+        : translated.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+      out += spacing + rawTag.slice(nameStart, valueStart) + escaped + quote;
       changed = true;
-      const escaped = translated.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
-      if (dq !== undefined) return `${space}${name}${equals}"${escaped}"`;
-      if (sq !== undefined) return `${space}${name}${equals}'${escaped.replace(/'/g, '&#39;')}'`;
-      return `${space}${name}${equals}${escaped}`;
-    });
-    return changed ? `<${tagName}${rewritten}${tail}>` : whole;
-  });
+    } else {
+      out += spacing + rawTag.slice(nameStart, i);
+    }
+  }
+  return changed ? out : rawTag;
 }
 
 /**
