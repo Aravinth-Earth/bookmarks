@@ -18,16 +18,16 @@
  * `scripts/package-extension.mjs` prints those values from the build a release must attach.
  */
 const EXTENSION_REPO = 'Aravinth-Earth/bookmarks';
-const EXTENSION_VERSION = '0.2.15';
+const EXTENSION_VERSION = '0.2.16';
 const EXTENSION_TAG = `extension-v${EXTENSION_VERSION}`;
 const EXTENSION_FILE = `bookmarks-extension-${EXTENSION_VERSION}.zip`;
 
 export const EXTENSION_RELEASE = {
   version: EXTENSION_VERSION,
-  date: '2026-11-30',
+  date: '2026-12-23',
   file: EXTENSION_FILE,
-  bytes: 87230,
-  sha256: 'e65b33fab11b0a86ebf8fd699dcde38ba83c984ea78387b41b0fea5673ce66fc',
+  bytes: 93086,
+  sha256: '75c2052427faca6fb626c080877d2f228264393d83faf5920f39072000ceb6d0',
   tag: EXTENSION_TAG,
   page: `https://github.com/${EXTENSION_REPO}/releases/tag/${EXTENSION_TAG}`,
   download: `https://github.com/${EXTENSION_REPO}/releases/download/${EXTENSION_TAG}/${EXTENSION_FILE}`

@@ -9,7 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createCollector, importHistory } from '../extension/collector-core.js';
+import { createCollector, importHistory, restoreRows } from '../extension/collector-core.js';
 import { DEFAULT_POLICY } from '../extension/policy.js';
 
 function memory() {
@@ -668,4 +668,93 @@ test('a rule can stop counting without taking back what it counted', async () =>
   await collector.exclude([{ scope: 'host', value: 'b.example' }]);
   items = (await collector.list()).items;
   assert.deepEqual(items.map((item) => item.url), ['https://a.example/'], 'deleting takes its rows with it');
+});
+
+test('a backup carries rows a visit floor hides, and restore puts the list back as it was', async () => {
+  const source = build();
+  await source.enable({ minVisits: 3 });
+  await source.collector.capture('https://a.example/');
+  await source.collector.capture('https://b.example/');
+  await source.collector.capture('https://b.example/');
+  await source.collector.capture('https://b.example/');
+  assert.deepEqual((await source.collector.list()).items.map((item) => item.host), ['b.example']);
+
+  const backup = await source.collector.backup();
+  assert.deepEqual(
+    backup.map((item) => item.url),
+    ['https://a.example/', 'https://b.example/'],
+    'the backup keeps the hidden row and sorts by address'
+  );
+
+  const target = build();
+  const { counts } = await target.collector.restore(backup);
+  assert.deepEqual(counts, { added: 2, merged: 0, skipped: 0 });
+  assert.deepEqual(await target.collector.backup(), backup);
+
+  const again = await target.collector.restore(backup);
+  assert.deepEqual(again.counts, { added: 0, merged: 2, skipped: 0 });
+  assert.deepEqual(await target.collector.backup(), backup, 'a second import does not double a count');
+});
+
+test('restore keeps each address with its dates, private flag and promotion', async () => {
+  const rows = [
+    {
+      url: 'https://p.example/path',
+      host: 'p.example',
+      visits: 5,
+      firstSeenAt: '2025-01-01T00:00:00.000Z',
+      lastSeenAt: '2025-06-01T00:00:00.000Z',
+      private: true,
+      promotedAt: '2025-03-01T00:00:00.000Z',
+      promotedVisits: 2
+    }
+  ];
+  const { collector } = build();
+  assert.deepEqual((await collector.restore(rows)).counts, { added: 1, merged: 0, skipped: 0 });
+  assert.deepEqual(await collector.backup(), rows);
+});
+
+test('restore skips a malformed row and keeps the rest', async () => {
+  const { collector } = build();
+  const { counts } = await collector.restore([
+    { url: 'javascript:alert(1)', visits: 1, firstSeenAt: '2025-01-01T00:00:00.000Z', lastSeenAt: '2025-01-01T00:00:00.000Z' },
+    { url: 'https://zero.example/', visits: 0, firstSeenAt: '2025-01-01T00:00:00.000Z', lastSeenAt: '2025-01-01T00:00:00.000Z' },
+    { url: 'https://date.example/', visits: 2, firstSeenAt: 'not a time', lastSeenAt: '2025-01-01T00:00:00.000Z' },
+    { url: 'https://ok.example/', visits: 2, firstSeenAt: '2025-01-01T00:00:00.000Z', lastSeenAt: '2025-01-02T00:00:00.000Z' }
+  ]);
+  assert.deepEqual(counts, { added: 1, merged: 0, skipped: 3 });
+  assert.deepEqual((await collector.backup()).map((row) => row.url), ['https://ok.example/']);
+});
+
+test('restoring over a row keeps the larger count and the wider date range', () => {
+  const { items, counts } = restoreRows({
+    items: {
+      'https://a.example/': {
+        url: 'https://a.example/',
+        host: 'a.example',
+        visits: 7,
+        firstSeenAt: '2025-02-01T00:00:00.000Z',
+        lastSeenAt: '2025-03-01T00:00:00.000Z',
+        private: false
+      }
+    },
+    entries: [
+      {
+        url: 'https://a.example/',
+        visits: 4,
+        firstSeenAt: '2025-01-01T00:00:00.000Z',
+        lastSeenAt: '2025-04-01T00:00:00.000Z',
+        private: true
+      }
+    ]
+  });
+  assert.deepEqual(counts, { added: 0, merged: 1, skipped: 0 });
+  assert.deepEqual(items['https://a.example/'], {
+    url: 'https://a.example/',
+    host: 'a.example',
+    visits: 7,
+    firstSeenAt: '2025-01-01T00:00:00.000Z',
+    lastSeenAt: '2025-04-01T00:00:00.000Z',
+    private: true
+  });
 });

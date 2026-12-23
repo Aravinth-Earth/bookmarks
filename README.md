@@ -28,9 +28,11 @@ browser opens and lists them under the vault's own list as a second section, whe
 added. It is a separate, opt-in install: the vault works exactly as it does without it.
 
 Nothing collected is in the vault until it is added. The list lives in the extension's own local storage, is never
-synced, and cannot reach the sealed blob on its own — so it is local only whether or not sync is on. Turning it on,
-how long and how many rows are kept, what each site is recorded as, and what is never collected are all decided in
-Settings → Collected links inside the vault, sealed with the vault and pushed to the extension.
+synced, and cannot reach the sealed blob on its own — so it is local only whether or not sync is on. A plain JSON
+export from Settings includes the collected list beside the vault when the extension is installed; importing that
+file puts the rows back in the collected list, not the vault. Turning it on, how long and how many rows are kept,
+what each site is recorded as, and what is never collected are all decided in Settings → Collected links inside the
+vault, sealed with the vault and pushed to the extension.
 
 A visit is counted against the hostname — a domain and each of its subdomains are their own row, and the page is
 not recorded — so a site whose addresses multiply (a video, a post) does not grow the list. A site can ask for a

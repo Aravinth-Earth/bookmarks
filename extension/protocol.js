@@ -21,5 +21,7 @@ export const TYPES = Object.freeze({
   clear: 'clear',
   revoke: 'revoke',
   importHistory: 'import-history',
+  backup: 'backup',
+  restore: 'restore',
   incognito: 'incognito'
 });
