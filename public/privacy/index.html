@@ -32,7 +32,7 @@
 <body>
 <main>
 <h1>Privacy — collected links</h1>
-<p class="lede">The privacy policy for <strong>Bookmarks — collected links</strong>, the optional companion extension for the vault at <a href="https://bookmarks.332321.xyz/">bookmarks.332321.xyz</a>. It covers version 0.2.15 of the extension and nothing else.</p>
+<p class="lede">The privacy policy for <strong>Bookmarks — collected links</strong>, the optional companion extension for the vault at <a href="https://bookmarks.332321.xyz/">bookmarks.332321.xyz</a>. It covers version 0.2.16 of the extension and nothing else.</p>
 
 <h2>What the extension touches</h2>
 <ul>
@@ -69,7 +69,7 @@
 <p><code>history</code> is the one permission this extension can be given later, and only from its own page: the vault's "Bring in this profile's history" opens that page, and the button there asks for the permission and then does the one read. The permission is handed back as soon as that read finishes; importing again asks for it again. Until then the extension holds no history permission at all, so the browser cannot hand it anything; refusing the request leaves the collected list exactly as it was. Nothing reads history at install, on a timer, or in the background, and the addresses it brings in are folded by the same rules as a live visit and land in the local list.</p>
 
 <h2>Where it is kept</h2>
-<p>In <code>chrome.storage.local</code>, inside the profile of the browser the extension was installed in — on that device, as plain text, unencrypted. It is not in the vault, not in any backup the vault keeps, and it is never synced: the sealed copy the server holds is the vault's document and contains none of these rows. An address reaches the vault only when you add it from the vault's own list, and from that moment it is part of the sealed document and covered by the vault's policy rather than this one.</p>
+<p>In <code>chrome.storage.local</code>, inside the profile of the browser the extension was installed in — on that device, as plain text, unencrypted. It is not in the vault and it is never synced: the sealed copy the server holds is the vault's document and contains none of these rows. A plain JSON export from the vault can include these rows beside the bookmarks when the extension is installed, so keep that file like the browser profile itself. An address reaches the vault only when you add it from the vault's own list, and from that moment it is part of the sealed document and covered by the vault's policy rather than this one.</p>
 <p>The extension makes no network request at all. Its own pages set <code>connect-src 'none'</code>, and the repository's <code>npm run check</code> fails on a <code>fetch</code>, <code>XMLHttpRequest</code>, <code>sendBeacon</code>, <code>WebSocket</code>, <code>EventSource</code>, <code>importScripts</code>, <code>sendNativeMessage</code> or <code>connectNative</code> call appearing anywhere in the extension. Nothing here is sold or shared, and nothing is loaded from anywhere: every byte of the extension ships in the package, its pages set <code>script-src 'self'</code>, and there is no remote script, no evaluation of a string as code, and no update channel of its own.</p>
 <p>The Firefox package declares <code>data_collection_permissions: { "required": ["none"] }</code> in its manifest, because nothing is transmitted outside the add-on or the local browser; Firefox's install prompt shows that declaration.</p>
 

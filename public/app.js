@@ -6530,10 +6530,20 @@ async function exportSealedBackup() {
   announce('Sealed backup downloaded.');
 }
 
-function exportPlainFile() {
+async function exportPlainFile() {
   /* The same list the sealed copy carries: pictures and the local log are this device's, and a plain file that carried
      them would be several times larger for data a browser has no use for. */
-  const envelope = exportPlain(documentForSeal(state.document));
+  const document = documentForSeal(state.document);
+
+  /* The collected list lives in the extension, not the vault, so it is fetched fresh when the extension answers. An
+     older extension that does not know the backup message still has its last snapshot on the page; a browser with no
+     extension has neither and gets a vault-only file, exactly as before. */
+  let collected;
+  const reply = await collectorBridge.backup();
+  if (reply?.ok === true && Array.isArray(reply.items)) collected = reply.items;
+  else if (Array.isArray(collectedSnapshot?.items)) collected = collectedSnapshot.items;
+
+  const envelope = exportPlain(document, Date.now, collected);
   download(`bookmarks-${today()}.json`, JSON.stringify(envelope, null, 2), 'application/json');
   track('bm:export', 'plain');
   announce('Plain export downloaded. It is not encrypted.');
@@ -6582,8 +6592,9 @@ async function handleImport({ onFilePicked } = {}) {
      through the same rule once more, so a file cannot reach the list through a reader that ever
      grows laxer than `normalizeUrl`. */
   const { document: parsedDocument, dropped } = sanitizeDocument(parsed.document);
+  const collected = Array.isArray(parsed.collected) ? parsed.collected : [];
 
-  if (parsedDocument.bookmarks.length === 0) {
+  if (parsedDocument.bookmarks.length === 0 && collected.length === 0) {
     importFlowOpen = false;
     track('bm:import_failed', 'empty');
     announce(
@@ -6630,26 +6641,41 @@ async function handleImport({ onFilePicked } = {}) {
       body: [
         el('p', {
           class: 'modal-note',
-          text: `That file holds ${held} bookmark${held === 1 ? '' : 's'}.`
-        }),
-        el('p', {
-          class: 'modal-note',
           text:
-            repeats.length === 0
-              ? 'No repeats inside the file.'
-              : `${repeats.length} of them ${repeats.length === 1 ? 'is' : 'are'} the same site twice, so ${repeats.length === 1 ? 'it is' : 'they are'} kept once: ${repeatUrls
-                  .slice(0, 2)
-                  .join(', ')}${repeatUrls.length > 2 ? ', …' : ''}.`
+            held === 0 && collected.length > 0
+              ? `That file holds ${collected.length} collected ${collected.length === 1 ? 'link' : 'links'} and no bookmarks.`
+              : `That file holds ${held} bookmark${held === 1 ? '' : 's'}.`
         }),
-        el('p', {
-          class: 'modal-note',
-          text:
-            alreadyHere === 0
-              ? 'None of them are in this vault yet.'
-              : fresh === 0
-                ? `All ${alreadyHere} are already in this vault — nothing new to add.`
-                : `${alreadyHere} ${alreadyHere === 1 ? 'is' : 'are'} already in this vault; Merge keeps your copy and adds the other ${fresh}.`
-        }),
+        ...(held === 0
+          ? []
+          : [
+              el('p', {
+                class: 'modal-note',
+                text:
+                  repeats.length === 0
+                    ? 'No repeats inside the file.'
+                    : `${repeats.length} of them ${repeats.length === 1 ? 'is' : 'are'} the same site twice, so ${repeats.length === 1 ? 'it is' : 'they are'} kept once: ${repeatUrls
+                        .slice(0, 2)
+                        .join(', ')}${repeatUrls.length > 2 ? ', …' : ''}.`
+              }),
+              el('p', {
+                class: 'modal-note',
+                text:
+                  alreadyHere === 0
+                    ? 'None of them are in this vault yet.'
+                    : fresh === 0
+                      ? `All ${alreadyHere} are already in this vault — nothing new to add.`
+                      : `${alreadyHere} ${alreadyHere === 1 ? 'is' : 'are'} already in this vault; Merge keeps your copy and adds the other ${fresh}.`
+              })
+            ]),
+        ...(collected.length === 0
+          ? []
+          : [
+              el('p', {
+                class: 'modal-note',
+                text: `It also holds ${collected.length} collected ${collected.length === 1 ? 'link' : 'links'}. They go back to the collected list, not the vault.`
+              })
+            ]),
         ...(unreadable === 0
           ? []
           : [
@@ -6735,9 +6761,37 @@ async function handleImport({ onFilePicked } = {}) {
   importFlowOpen = false;
   track('bm:import_ok', choice);
   track('bm:item_added', 'import');
-  announce(
-    `Imported ${parsedDocument.bookmarks.length} bookmarks.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}`
-  );
+
+  /* The collected rows go back to the extension, not into the vault: they are the same rows the plain export took
+     from it. The vault's collection settings travel with the document, so the policy is pushed again as well. Try the
+     bridge even when no reply has arrived yet: a waking worker looks absent until it answers, and skipping the
+     restore there would lose the rows from a file that has them. */
+  let restoreReply;
+  if (collected.length > 0) restoreReply = await collectorBridge.restore(collected);
+  if (collectorPresent || restoreReply?.ok === true) pushCollectorPolicy();
+  if (restoreReply?.ok === true) await loadCollected();
+
+  const bookmarkCount = parsedDocument.bookmarks.length;
+  let message =
+    bookmarkCount > 0
+      ? `Imported ${bookmarkCount} bookmarks.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}`
+      : 'No bookmarks in that file.';
+  if (collected.length > 0) {
+    const counts = restoreReply?.ok === true ? restoreReply.counts : null;
+    const valid =
+      counts &&
+      ['added', 'merged', 'skipped'].every((key) => Number.isInteger(counts[key]) && counts[key] >= 0);
+    if (valid) {
+      const accepted = counts.added + counts.merged;
+      message += ` Restored ${accepted} collected ${accepted === 1 ? 'link' : 'links'}.`;
+      if (counts.skipped > 0) message += ` ${counts.skipped} could not be read.`;
+    } else if (collectorOutdated || restoreReply?.error === 'refused') {
+      message += ` ${collected.length} collected links were not restored — update the extension, then import the file again.`;
+    } else {
+      message += ` ${collected.length} collected links were not restored — install the extension, then import the file again.`;
+    }
+  }
+  announce(message, { duration: collected.length > 0 ? 8000 : undefined });
 
   /* An imported file carries no icons of its own, and the rows keep their letters. Asking here
      would name every host in the file to the server, one request at a time, for a list the person
@@ -7216,8 +7270,8 @@ function openSettings() {
         item('Sealed backup', 'Encrypted. Restores with the same phrase.', async () => {
           await exportSealedBackup();
         }, { action: 'Download' }),
-        item('Plain JSON', 'Unencrypted. Portable, and readable by anyone who has the file.', () => {
-          exportPlainFile();
+        item('Plain JSON', 'Unencrypted. Bookmarks, settings and collected links, readable by anyone who has the file.', async () => {
+          await exportPlainFile();
         }, { action: 'Download' }),
         item('Browser bookmarks', 'An HTML file any browser can import.', () => {
           exportBrowserFile();

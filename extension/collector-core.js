@@ -413,9 +413,37 @@ export function createCollector({ persistent, now = Date.now, skipOrigins = [], 
     return Object.keys(kept).length;
   }
 
+  /**
+   * The rows in a store, sorted by address so a backup file is stable from one export to the next.
+   *
+   * This reads every row, not `list()`: the backup has to keep the rows a visit floor or a view setting hides too.
+   */
+  async function backupInner() {
+    const rows = await readAll();
+    return Object.values(rows)
+      .filter((row) => row && typeof row === 'object' && typeof row.url === 'string')
+      .map((row) => ({ ...row }))
+      .sort((left, right) => left.url.localeCompare(right.url));
+  }
+
+  async function restoreInner(entries) {
+    const rows = await readAll();
+    const { items, counts } = restoreRows({ entries, items: rows });
+    const writes = {};
+    for (const [url, row] of Object.entries(items)) {
+      const before = rows[url];
+      if (before && JSON.stringify(before) === JSON.stringify(row)) continue;
+      writes[itemKey(url)] = row;
+    }
+    if (Object.keys(writes).length > 0) await persistent.putMany(writes);
+    return { counts };
+  }
+
   return {
     capture: (url, options) => exclusive(() => captureInner(url, options)),
     list: () => exclusive(() => listInner()),
+    backup: () => exclusive(() => backupInner()),
+    restore: (entries) => exclusive(() => restoreInner(entries)),
     forget: (urls) => exclusive(() => forgetInner(urls)),
     promote: (urls) => exclusive(() => markPromotedInner(urls)),
     importRows: (entries) => exclusive(() => importRowsInner(entries)),
@@ -545,4 +573,103 @@ export function importHistory({ entries = [], policy, items = {}, at = Date.now(
   const next = {};
   for (const item of kept) next[item.url] = item;
   return { items: next, counts };
+}
+
+/** A timestamp string (or epoch milliseconds) from a backup, or null when it is not a time. */
+function parseStamp(value) {
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  return null;
+}
+
+/**
+ * Put the rows of a backup back, keeping each address where it was rather than folding it under today's rules.
+ *
+ * A restore is not a history import: the file is the list this collector itself wrote, so the row's own URL,
+ * count, first and last dates and private flag cross as they were. Re-importing the same file does not double a
+ * count — an address already held takes the larger count, the earlier first sighting and the later last sighting —
+ * so a backup can be restored over a working list without turning its numbers into fiction.
+ */
+export function restoreRows({ entries = [], items = {} } = {}) {
+  const counts = { added: 0, merged: 0, skipped: 0 };
+  const rows = {};
+  for (const [key, row] of Object.entries(items && typeof items === 'object' ? items : {})) {
+    if (row && typeof row === 'object' && typeof row.url === 'string') rows[key] = row;
+  }
+
+  for (const raw of Array.isArray(entries) ? entries : []) {
+    const entry = raw && typeof raw === 'object' ? raw : null;
+    const url = canonicalUrl(entry?.url);
+    const visits = entry?.visits;
+    if (url === null || !Number.isInteger(visits) || visits < 1) {
+      counts.skipped += 1;
+      continue;
+    }
+
+    const firstMs = parseStamp(entry.firstSeenAt);
+    const lastMs = parseStamp(entry.lastSeenAt);
+    if (firstMs === null || lastMs === null) {
+      counts.skipped += 1;
+      continue;
+    }
+    const firstSeenAt = stamp(Math.min(firstMs, lastMs));
+    const lastSeenAt = stamp(Math.max(firstMs, lastMs));
+    const priv = entry.private === true;
+
+    let promotedAt;
+    let promotedVisits;
+    const promotedMs = parseStamp(entry.promotedAt);
+    if (promotedMs !== null && Number.isInteger(entry.promotedVisits) && entry.promotedVisits >= 0) {
+      promotedAt = stamp(promotedMs);
+      promotedVisits = Math.min(entry.promotedVisits, visits);
+    }
+
+    const existing = rows[url];
+    if (existing === undefined) {
+      rows[url] = {
+        url,
+        host: new URL(url).hostname,
+        visits,
+        firstSeenAt,
+        lastSeenAt,
+        private: priv,
+        ...(promotedAt ? { promotedAt, promotedVisits } : {})
+      };
+      counts.added += 1;
+      continue;
+    }
+
+    const beforeVisits = Number.isInteger(existing.visits) ? existing.visits : 0;
+    const existingFirst = parseStamp(existing.firstSeenAt);
+    const existingLast = parseStamp(existing.lastSeenAt);
+    const mergedFirst =
+      existingFirst === null ? firstSeenAt : stamp(Math.min(existingFirst, Date.parse(firstSeenAt)));
+    const mergedLast =
+      existingLast === null ? lastSeenAt : stamp(Math.max(existingLast, Date.parse(lastSeenAt)));
+
+    let mergedPromotedAt = typeof existing.promotedAt === 'string' ? existing.promotedAt : undefined;
+    let mergedPromotedVisits = Number.isInteger(existing.promotedVisits) ? existing.promotedVisits : undefined;
+    if (promotedAt) {
+      if (!mergedPromotedAt || Date.parse(promotedAt) < Date.parse(mergedPromotedAt)) mergedPromotedAt = promotedAt;
+      mergedPromotedVisits = Math.max(mergedPromotedVisits ?? 0, promotedVisits ?? 0);
+    }
+
+    const latestWins = existingLast === null || Date.parse(lastSeenAt) >= existingLast;
+    rows[url] = {
+      ...existing,
+      url,
+      host: typeof existing.host === 'string' && existing.host !== '' ? existing.host : new URL(url).hostname,
+      visits: Math.max(beforeVisits, visits),
+      firstSeenAt: mergedFirst,
+      lastSeenAt: mergedLast,
+      private: latestWins ? priv : existing.private === true,
+      ...(mergedPromotedAt ? { promotedAt: mergedPromotedAt, promotedVisits: mergedPromotedVisits ?? 0 } : {})
+    };
+    counts.merged += 1;
+  }
+
+  return { items: rows, counts };
 }

@@ -4,15 +4,15 @@ A guide for one person with one zip. The vault at <https://bookmarks.332321.xyz/
 without it; the extension only adds a list of the addresses you open, kept on this device, so the ones worth
 keeping are one press away.
 
-Brave 116 or newer, or Chrome 116 or newer. The card will say the version it installed — `0.2.15` for this
+Brave 116 or newer, or Chrome 116 or newer. The card will say the version it installed — `0.2.16` for this
 parcel.
 
 ## 1. Put the folder somewhere permanent
 
-Download `bookmarks-extension-0.2.15.zip` from <https://github.com/Aravinth-Earth/bookmarks/releases/tag/extension-v0.2.15> and unzip it.
+Download `bookmarks-extension-0.2.16.zip` from <https://github.com/Aravinth-Earth/bookmarks/releases/tag/extension-v0.2.16> and unzip it.
 Double-clicking is enough on most systems; Windows wants
 **Extract All**, and Linux a right-click. Unzip it **into a new folder**, for example
-`Documents/bookmarks-extension-0.2.15`.
+`Documents/bookmarks-extension-0.2.16`.
 
 Two things matter, and both are about the folder rather than the files:
 
@@ -31,7 +31,7 @@ easier to keep.
    into the address bar; it is not a link.
 2. Turn on **Developer mode**: the switch at the top right.
 3. Press **Load unpacked** and choose the folder from step 1 — the one with `manifest.json` in it.
-4. A card appears: **Bookmarks — collected links**, version `0.2.15`. The card is where it is controlled; there
+4. A card appears: **Bookmarks — collected links**, version `0.2.16`. The card is where it is controlled; there
    is nothing to press in the toolbar.
 
 Nothing has been recorded yet at this point. The next step is the one that turns it on.
@@ -138,9 +138,9 @@ The release notes print the SHA-256 of the build, so the file can be shown to be
 From the folder you downloaded it to:
 
 ```sh
-shasum -a 256 bookmarks-extension-0.2.15.zip      # macOS
-sha256sum bookmarks-extension-0.2.15.zip          # Linux
-certutil -hashfile bookmarks-extension-0.2.15.zip SHA256   # Windows
+shasum -a 256 bookmarks-extension-0.2.16.zip      # macOS
+sha256sum bookmarks-extension-0.2.16.zip          # Linux
+certutil -hashfile bookmarks-extension-0.2.16.zip SHA256   # Windows
 ```
 
 ## Removing it

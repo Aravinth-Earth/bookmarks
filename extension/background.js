@@ -409,6 +409,14 @@ async function handle(message) {
     case TYPES.incognito:
       return { ok: true, allowed: await incognitoAllowed() };
 
+    /* The plain export carries the collected list beside the vault; these two put it back on the other side. Only the
+       trusted vault page can ask, like every other type here. */
+    case TYPES.backup:
+      return { ok: true, items: await collector.backup() };
+
+    case TYPES.restore:
+      return { ok: true, ...(await collector.restore(message.payload ?? [])) };
+
     default:
       return { error: 'refused' };
   }
