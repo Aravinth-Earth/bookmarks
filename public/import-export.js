@@ -278,10 +278,14 @@ export function importPlain(payload, now = Date.now, options = {}) {
   let carried = [];
   let prefs = null;
   let tombstones = [];
+  let collected = [];
 
   let body = typeof payload === 'string' ? importText(payload) : payload;
 
   if (body?.format === PLAIN_FORMAT) {
+    /* The plain export may carry this device's collected links beside the vault document; they are not bookmarks and
+       are restored by the extension, so they travel back with the result instead of becoming records here. */
+    if (Array.isArray(body.collected)) collected = body.collected;
     body = typeof body.document === 'string' ? importText(body.document) : body.document;
     if (body?.format === PLAIN_FORMAT) {
       throw fail('INVALID_IMPORT', 'that file is wrapped more than once');
@@ -407,7 +411,7 @@ export function importPlain(payload, now = Date.now, options = {}) {
     )
   });
 
-  return { document, statistics };
+  return { document, statistics, collected };
 }
 
 function legacyEntry(entry) {
@@ -697,13 +701,21 @@ export function importBrowserBookmarks(html, now = Date.now, options = {}) {
   });
 }
 
-/** The portable plain export: the document, unchanged, in a named envelope. */
-export function exportPlain(document, now = Date.now) {
-  return {
+/**
+ * The portable plain export: the document, unchanged, in a named envelope.
+ *
+ * `collected` is this device's collected list when the extension has one. It stays beside `document` because it is
+ * not part of the vault: no bookmark references it and no sync carries it, and an importer that does not know the
+ * field simply reads the vault as before.
+ */
+export function exportPlain(document, now = Date.now, collected = undefined) {
+  const envelope = {
     format: PLAIN_FORMAT,
     exported_at: new Date(now()).toISOString(),
     document
   };
+  if (Array.isArray(collected)) envelope.collected = collected;
+  return envelope;
 }
 
 /** A bookmark file any browser can import. */

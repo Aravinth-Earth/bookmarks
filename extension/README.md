@@ -89,6 +89,12 @@ the vault already decided instead of starting from the defaults.
 Off by default, and it takes two steps: allow this extension in Incognito at `brave://extensions` → Details, **and**
 turn on **Include private windows** in the vault's Settings → Collected links.
 
+## Exporting and restoring
+
+The vault's **Settings → Export → Plain JSON** carries this list beside the bookmarks when the extension is
+installed, and importing that same file puts the rows back in the collected list here rather than in the vault.
+The sealed backup stays the vault only.
+
 ## Checking what it kept
 
 From the service-worker console — a count and the policy, never the rows, because a console is a screen:
