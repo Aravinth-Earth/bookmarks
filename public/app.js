@@ -5728,13 +5728,16 @@ function removeBookmark(bookmark) {
   });
 }
 
-async function fetchAndStoreIcon(id, hostname) {
-  const outcome = await fetchIconOutcome(hostname);
+async function fetchAndStoreIcon(id, hostname, { fresh = false } = {}) {
+  const outcome = await fetchIconOutcome(hostname, { fresh });
   if (outcome.kind !== OUTCOME_VALUE) return;
 
   const icon = outcome.value;
   const bookmark = findBookmark(id);
   if (!bookmark || bookmark.icon) return;
+  /* The address may have been edited while the request was out: the answer for the old site must
+     not be painted on the new one. */
+  if (bookmark.hostname !== hostname) return;
 
   state.document = setBookmarkIcon(state.document, id, icon);
   localIcons = { ...localIcons, icons: { ...localIcons.icons, [hostname]: icon } };
@@ -6012,7 +6015,7 @@ function openEditModal(bookmark) {
   saveButton.addEventListener('click', () => {
     error.hidden = true;
     try {
-      state.document = updateBookmark(
+      const next = updateBookmark(
         state.document,
         bookmark.id,
         {
@@ -6025,10 +6028,16 @@ function openEditModal(bookmark) {
         },
         Date.now
       );
+      const edited = next.bookmarks.find((entry) => entry.id === bookmark.id);
+      /* A picture belongs to the site it came from. When the address now points at another host,
+         the old site's icon is not this one's: drop it and ask for the new host's. */
+      const hostChanged = Boolean(edited) && edited.hostname !== bookmark.hostname;
+      state.document = hostChanged ? setBookmarkIcon(next, bookmark.id, null) : next;
       modal.close();
       render();
       saveNow();
       announce('Saved.');
+      if (hostChanged) fetchAndStoreIcon(bookmark.id, edited.hostname, { fresh: true });
     } catch (problem) {
       error.textContent = clean(problem.message);
       error.hidden = false;
