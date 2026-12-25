@@ -62,7 +62,11 @@ test('a name already on the bookmark is offered, not replaced', () => {
 test('a late answer or a kept name is not offered again', () => {
   const sheet = editSheet();
 
-  assert.match(sheet, /if \(seq !== titleSeq\) return;/, 'an answer for an older address can still be shown');
+  assert.match(
+    sheet,
+    /if \(seq !== titleSeq \|\| sheetClosed\) return;/,
+    'an answer for an older address or a closed sheet can still be shown'
+  );
   assert.match(
     sheet,
     /if \(current\.url !== next\.url\) return;/,
@@ -77,5 +81,66 @@ test('a late answer or a kept name is not offered again', () => {
     sheet,
     /next\.url === dismissedAt/,
     'a dismissed offer is not suppressed'
+  );
+});
+
+test('Save and Enter wait for the new site’s title before writing', () => {
+  const sheet = editSheet();
+
+  assert.match(
+    sheet,
+    /saveButton\.addEventListener\('click', async \(\) => \{/,
+    'the save handler is synchronous, so Enter and Save slip past the look-up'
+  );
+  assert.match(
+    sheet,
+    /const pending = titleTimer \? lookupEditedTitle\(\) : lookupRun;/,
+    'Save does not flush a look-up still waiting on its delay, nor wait for one in flight'
+  );
+  assert.match(sheet, /await pending\.catch\(\(\) => \{\}\);/, 'Save does not await the look-up');
+  assert.match(
+    sheet,
+    /if \(!titleHint\.hidden\) return;/,
+    'Save writes the old name while an offer is on screen'
+  );
+  assert.match(sheet, /if \(sheetClosed\) return;/, 'a Save resuming after the sheet closed still writes');
+});
+
+test('a refused save clears the offer and names the bookmark that holds the address', () => {
+  const sheet = editSheet();
+
+  assert.match(
+    sheet,
+    /catch \(problem\) \{[\s\S]*?hideTitleHint\(\);/,
+    'the offer stays on screen beside a save that cannot succeed'
+  );
+  assert.match(
+    sheet,
+    /problem\?\.code === 'DUPLICATE' && problem\.existingId/,
+    'the duplicate message does not say which bookmark already holds the address'
+  );
+  assert.match(sheet, /already kept as/, 'the duplicate sentence does not name the existing bookmark');
+});
+
+test('a locked vault does not turn a late icon answer into a thrown error', () => {
+  assert.match(
+    source,
+    /return state\.document\?\.bookmarks\.find\(\(bookmark\) => bookmark\.id === id\) \?\? null;/,
+    'findBookmark still reads state.document.bookmarks unguarded, so a lock mid-fetch throws'
+  );
+});
+
+test('the offer sentence is the live region, not the buttons around it', () => {
+  const sheet = editSheet();
+
+  assert.match(
+    sheet,
+    /const titleHintText = el\('span', \{\s*class: 'title-hint-text',\s*role: 'status',\s*'aria-live': 'polite'\s*\}\);/,
+    'the live region is not the offer sentence alone'
+  );
+  assert.match(
+    sheet,
+    /el\('div', \{ class: 'title-hint', hidden: true \}, \[/,
+    'the choices still sit inside the live region'
   );
 });

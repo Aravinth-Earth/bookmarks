@@ -459,9 +459,9 @@ body:has(#lock-view:not([hidden])) {
     min-width: 0;
 }
 
+/* The choices keep the ordinary button height and padding: a small-text button that shrank its
+   own target was easy to miss with a thumb. */
 .title-hint-action {
-    min-height: 1.75rem;
-    padding: 0.15rem 0.6rem;
     font-size: var(--font-size-xs, 0.7rem);
 }
 
