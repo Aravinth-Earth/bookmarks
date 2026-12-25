@@ -443,6 +443,28 @@ body:has(#lock-view:not([hidden])) {
     font-size: var(--font-size-xs, 0.7rem);
 }
 
+/* The new site's own title, offered beside the name field when the edited address moved. One
+   line of text and two small choices; nothing is replaced until Use is pressed. */
+.title-hint {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.5rem;
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+}
+
+.title-hint-text {
+    flex: 1 1 100%;
+    min-width: 0;
+}
+
+.title-hint-action {
+    min-height: 1.75rem;
+    padding: 0.15rem 0.6rem;
+    font-size: var(--font-size-xs, 0.7rem);
+}
+
 .phrase-input {
     font-family: var(--font-mono, ui-monospace, monospace);
     font-size: var(--font-size-md, 1rem);

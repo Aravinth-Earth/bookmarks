@@ -28,6 +28,7 @@ import {
   normaliseActivity,
   normaliseCategory,
   normalizeManualOrder,
+  normalizeUrl,
   recordClick,
   recordOpenHere,
   searchNarrowsList,
@@ -293,6 +294,10 @@ let iconsBusy = false;
 let iconProgress = null;
 /* True once a name has been typed for the bookmark being added, so a suggestion never wins. */
 let nameTouched = false;
+/* How long the edit sheet waits after the last keystroke in the address before asking the new host
+   what it is called: long enough not to ask for a half-typed name, short enough to feel like a reply
+   to the edit. */
+const TITLE_SUGGEST_DELAY_MS = 450;
 let lastSyncedAt = 0;
 /* How many places are signed in to this account, as of the last sign-in or the last check. */
 let placesCount = null;
@@ -5952,6 +5957,21 @@ function openEditModal(bookmark) {
   const pinned = el('input', { type: 'checkbox', checked: bookmark.pinned });
   const iconOnly = el('input', { type: 'checkbox', checked: bookmark.hideLabel });
 
+  /* The page's own title, offered when the address is edited. A name belongs to the site it came
+     from; moving the address to another site used to leave the old name on the new link with no
+     way to know it was out of date. The offer is a decision, never a replacement: the person picks
+     Use or Keep. It is a live region so a screen reader hears it arrive without losing focus. */
+  const titleHintText = el('span', { class: 'title-hint-text' });
+  const useTitle = el('button', { class: 'button button-quiet title-hint-action', type: 'button', text: 'Use' });
+  const keepTitle = el('button', { class: 'button button-quiet title-hint-action', type: 'button', text: 'Keep' });
+  useTitle.setAttribute('aria-label', 'Use the new site name');
+  keepTitle.setAttribute('aria-label', 'Keep the current name');
+  const titleHint = el('div', { class: 'title-hint', role: 'status', 'aria-live': 'polite', hidden: true }, [
+    titleHintText,
+    useTitle,
+    keepTitle
+  ]);
+
   const error = el('p', { class: 'form-error', hidden: true });
 
   const saveButton = el('button', { class: 'button button-primary', type: 'button', text: 'Save' });
@@ -5961,6 +5981,14 @@ function openEditModal(bookmark) {
     text: 'Delete'
   });
   const cancelButton = el('button', { class: 'button button-quiet', type: 'button', text: 'Cancel' });
+
+  /* Address → title look-ups for this sheet. `titleSeq` discards an answer that a later address
+     overtook; `dismissedAt` remembers a name the person chose to keep so the offer does not come
+     back for that same address. */
+  let titleTimer = 0;
+  let titleSeq = 0;
+  let offeredTitle = '';
+  let dismissedAt = '';
 
   const modal = openModal({
     title: 'Edit bookmark',
@@ -5973,6 +6001,7 @@ function openEditModal(bookmark) {
         el('span', { class: 'field-label', text: 'Name' }),
         name
       ]),
+      titleHint,
       el('div', { class: 'field' }, [
         el('span', { class: 'field-label', text: 'Category' }),
         categoryField
@@ -6007,10 +6036,93 @@ function openEditModal(bookmark) {
       ]),
       error
     ],
-    actions: [deleteButton, cancelButton, saveButton]
+    actions: [deleteButton, cancelButton, saveButton],
+    onClose: () => {
+      clearTimeout(titleTimer);
+      titleSeq += 1;
+    }
   });
 
   cancelButton.addEventListener('click', () => modal.close());
+
+  function hideTitleHint() {
+    titleHint.hidden = true;
+    titleHintText.textContent = '';
+    offeredTitle = '';
+  }
+
+  function lookupEditedTitle() {
+    titleTimer = 0;
+    let next;
+    try {
+      next = normalizeUrl(url.value);
+    } catch {
+      /* An address that does not parse has no site to ask about; Save will say what is wrong. */
+      titleSeq += 1;
+      hideTitleHint();
+      return;
+    }
+    if (next.url === bookmark.url || next.url === dismissedAt) {
+      titleSeq += 1;
+      hideTitleHint();
+      return;
+    }
+    const seq = ++titleSeq;
+    const hostname = next.hostname.replace(/^www\./i, '');
+    fetchPageTitle(hostname)
+      .then((title) => {
+        if (seq !== titleSeq) return;
+        let current;
+        try {
+          current = normalizeUrl(url.value);
+        } catch {
+          return;
+        }
+        if (current.url !== next.url) return;
+        const label = title ? shortenTitle(title) : '';
+        if (label === '' || label === name.value.trim()) {
+          hideTitleHint();
+          return;
+        }
+        /* Nothing typed to lose: the add form fills an empty name the same way. */
+        if (name.value.trim() === '') {
+          name.value = label;
+          hideTitleHint();
+          return;
+        }
+        offeredTitle = label;
+        titleHintText.textContent = `${hostname} calls itself “${label}”.`;
+        titleHint.hidden = false;
+      })
+      .catch(() => {});
+  }
+
+  url.addEventListener('input', () => {
+    clearTimeout(titleTimer);
+    titleTimer = setTimeout(lookupEditedTitle, TITLE_SUGGEST_DELAY_MS);
+  });
+
+  name.addEventListener('input', () => {
+    /* Typing a name is already the decision; an offer left on screen would only argue with it. */
+    if (!titleHint.hidden) hideTitleHint();
+  });
+
+  useTitle.addEventListener('click', () => {
+    if (offeredTitle === '') return;
+    name.value = offeredTitle;
+    hideTitleHint();
+    name.focus();
+  });
+
+  keepTitle.addEventListener('click', () => {
+    try {
+      dismissedAt = normalizeUrl(url.value).url;
+    } catch {
+      /* Nothing to dismiss: the address does not parse. */
+    }
+    titleSeq += 1;
+    hideTitleHint();
+  });
 
   saveButton.addEventListener('click', () => {
     error.hidden = true;
