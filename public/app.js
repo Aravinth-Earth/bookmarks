@@ -292,6 +292,8 @@ let iconsBusy = false;
 /* The live count of a sweep. It is separate from the sync sentence: icon saves are local and do
    not push, so the sync line must not repaint as if a sync were moving while they run. */
 let iconProgress = null;
+/* Bumped on every draw of the icon button so a late host-key answer cannot repaint a newer one. */
+let iconSuggestionCheck = 0;
 /* True once a name has been typed for the bookmark being added, so a suggestion never wins. */
 let nameTouched = false;
 /* How long the edit sheet waits after the last keystroke in the address before asking the new host
@@ -1011,22 +1013,48 @@ function updateSyncIndicator() {
  * the person asking — so the way to get them is visible instead of buried in Settings.
  */
 function updateIconSuggestion() {
+  iconSuggestionCheck += 1;
   if (!iconSuggestion) return;
-  const missing = state.document?.bookmarks.filter((bookmark) => !bookmark.icon).length ?? 0;
-  if (!state.key || missing === 0) {
+  const doc = state.document;
+  const missing = doc?.bookmarks.filter((bookmark) => !bookmark.icon) ?? [];
+  if (!state.key || missing.length === 0) {
     iconSuggestion.hidden = true;
     iconSuggestion.replaceChildren();
     return;
   }
-  /* The mark is decoration and the span carries the words, so the button's accessible name stays the
-     exact sentence a screen reader read before. The count is an action, not a floating label. */
+  drawIconSuggestion(missing.length);
+  if (iconProgress) return;
+
+  /* A host that answered "no icon" this week is not asked again, so counting it as something to
+     fetch left the button under a sweep that had already settled it. Once the keys are known, the
+     count is the hosts an explicit run would really ask. */
+  const check = iconSuggestionCheck;
+  const tries = doc?.iconTries && typeof doc.iconTries === 'object' ? doc.iconTries : {};
+  const now = Date.now();
+  Promise.all(missing.map((bookmark) => hostKey(bookmark.hostname)))
+    .then((keys) => {
+      if (check !== iconSuggestionCheck || state.document !== doc || state.key == null || iconProgress) return;
+      const askable = keys.filter((key) => !(now - Number(tries[key]) < ICON_NONE_MS)).length;
+      if (askable === 0) {
+        iconSuggestion.hidden = true;
+        iconSuggestion.replaceChildren();
+      } else if (askable !== missing.length) {
+        drawIconSuggestion(askable);
+      }
+    })
+    .catch(() => {});
+}
+
+/* The mark is decoration and the span carries the words, so the button's accessible name stays the
+   exact sentence a screen reader read before. The count is an action, not a floating label. */
+function drawIconSuggestion(count) {
   iconSuggestion.replaceChildren(
     icon('sparkle'),
     el('span', {
       class: 'icon-suggestion-text',
       text: iconProgress
         ? `Fetching icons… ${iconProgress.done}/${iconProgress.total}`
-        : `Fetch ${missing} missing icon${missing === 1 ? '' : 's'}`
+        : `Fetch ${count} missing icon${count === 1 ? '' : 's'}`
     })
   );
   iconSuggestion.hidden = false;
@@ -3941,7 +3969,9 @@ async function handleRestore() {
 /* -------------------------------------------------------------------- render */
 
 function findBookmark(id) {
-  return state.document.bookmarks.find((bookmark) => bookmark.id === id) ?? null;
+  /* A lock clears the document while icon and title answers can still be on their way back: an
+     answer that lands after the lock has no bookmark to find, and that is not an error. */
+  return state.document?.bookmarks.find((bookmark) => bookmark.id === id) ?? null;
 }
 
 function actionButton(action, label, iconName, { pressed = null } = {}) {
@@ -5960,13 +5990,18 @@ function openEditModal(bookmark) {
   /* The page's own title, offered when the address is edited. A name belongs to the site it came
      from; moving the address to another site used to leave the old name on the new link with no
      way to know it was out of date. The offer is a decision, never a replacement: the person picks
-     Use or Keep. It is a live region so a screen reader hears it arrive without losing focus. */
-  const titleHintText = el('span', { class: 'title-hint-text' });
+     Use or Keep. Only the sentence is the live region; the choices around it are ordinary buttons,
+     so a screen reader hears the offer once and the buttons keep their own names. */
+  const titleHintText = el('span', {
+    class: 'title-hint-text',
+    role: 'status',
+    'aria-live': 'polite'
+  });
   const useTitle = el('button', { class: 'button button-quiet title-hint-action', type: 'button', text: 'Use' });
   const keepTitle = el('button', { class: 'button button-quiet title-hint-action', type: 'button', text: 'Keep' });
   useTitle.setAttribute('aria-label', 'Use the new site name');
   keepTitle.setAttribute('aria-label', 'Keep the current name');
-  const titleHint = el('div', { class: 'title-hint', role: 'status', 'aria-live': 'polite', hidden: true }, [
+  const titleHint = el('div', { class: 'title-hint', hidden: true }, [
     titleHintText,
     useTitle,
     keepTitle
@@ -5984,11 +6019,15 @@ function openEditModal(bookmark) {
 
   /* Address → title look-ups for this sheet. `titleSeq` discards an answer that a later address
      overtook; `dismissedAt` remembers a name the person chose to keep so the offer does not come
-     back for that same address. */
+     back for that same address; `lookupRun` is the look-up Save waits for so a fast Save cannot
+     slip past the offer. */
   let titleTimer = 0;
   let titleSeq = 0;
   let offeredTitle = '';
   let dismissedAt = '';
+  let lookupRun = null;
+  let lookupTarget = '';
+  let sheetClosed = false;
 
   const modal = openModal({
     title: 'Edit bookmark',
@@ -6038,7 +6077,9 @@ function openEditModal(bookmark) {
     ],
     actions: [deleteButton, cancelButton, saveButton],
     onClose: () => {
+      sheetClosed = true;
       clearTimeout(titleTimer);
+      titleTimer = 0;
       titleSeq += 1;
     }
   });
@@ -6052,7 +6093,10 @@ function openEditModal(bookmark) {
   }
 
   function lookupEditedTitle() {
-    titleTimer = 0;
+    if (titleTimer) {
+      clearTimeout(titleTimer);
+      titleTimer = 0;
+    }
     let next;
     try {
       next = normalizeUrl(url.value);
@@ -6060,18 +6104,22 @@ function openEditModal(bookmark) {
       /* An address that does not parse has no site to ask about; Save will say what is wrong. */
       titleSeq += 1;
       hideTitleHint();
-      return;
+      return Promise.resolve();
     }
     if (next.url === bookmark.url || next.url === dismissedAt) {
       titleSeq += 1;
       hideTitleHint();
-      return;
+      return Promise.resolve();
     }
+    /* A look-up already asking about this address is the answer Save should wait for, not a second ask. */
+    if (lookupRun && lookupTarget === next.url) return lookupRun;
     const seq = ++titleSeq;
     const hostname = next.hostname.replace(/^www\./i, '');
-    fetchPageTitle(hostname)
+    lookupTarget = next.url;
+    lookupRun = fetchPageTitle(hostname)
+      .catch(() => null)
       .then((title) => {
-        if (seq !== titleSeq) return;
+        if (seq !== titleSeq || sheetClosed) return;
         let current;
         try {
           current = normalizeUrl(url.value);
@@ -6093,8 +6141,8 @@ function openEditModal(bookmark) {
         offeredTitle = label;
         titleHintText.textContent = `${hostname} calls itself “${label}”.`;
         titleHint.hidden = false;
-      })
-      .catch(() => {});
+      });
+    return lookupRun;
   }
 
   url.addEventListener('input', () => {
@@ -6124,8 +6172,20 @@ function openEditModal(bookmark) {
     hideTitleHint();
   });
 
-  saveButton.addEventListener('click', () => {
+  saveButton.addEventListener('click', async () => {
+    if (saveButton.disabled) return;
     error.hidden = true;
+    /* Enter or Save can arrive inside the pause the look-up waits out, or while the answer is on
+       its way. Save waits for that answer instead of writing the old site's name over the new one:
+       when the answer is an offer, the sheet stays open for Use or Keep. */
+    const pending = titleTimer ? lookupEditedTitle() : lookupRun;
+    if (pending && titleHint.hidden) {
+      saveButton.disabled = true;
+      await pending.catch(() => {});
+      if (sheetClosed) return;
+      saveButton.disabled = false;
+      if (!titleHint.hidden) return;
+    }
     try {
       const next = updateBookmark(
         state.document,
@@ -6151,7 +6211,13 @@ function openEditModal(bookmark) {
       announce('Saved.');
       if (hostChanged) fetchAndStoreIcon(bookmark.id, edited.hostname, { fresh: true });
     } catch (problem) {
-      error.textContent = clean(problem.message);
+      /* An offer beside an address that cannot be saved would only invite a click that fails with it. */
+      hideTitleHint();
+      const existing =
+        problem?.code === 'DUPLICATE' && problem.existingId ? findBookmark(problem.existingId) : null;
+      error.textContent = existing
+        ? `That address is already kept as “${labelOf(existing)}”.`
+        : clean(problem.message);
       error.hidden = false;
     }
   });
