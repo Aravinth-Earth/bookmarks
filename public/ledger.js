@@ -4,6 +4,7 @@
  *
  * The UI reads these; nothing here touches the network, storage or the clock beyond `now`.
  */
+import { t } from './i18n.js';
 
 export const ACTIVE_WINDOW_MS = 2 * 60 * 1000;
 
@@ -23,29 +24,29 @@ export function ledgerState({
   error = ''
 } = {}) {
   if (!online || error === 'network') {
-    return { state: 'offline', label: 'Offline', detail: 'Saved on this device' };
+    return { state: 'offline', label: t('Offline'), detail: t('Saved on this device') };
   }
   if (holdUntil > now) {
     const seconds = Math.max(1, Math.ceil((holdUntil - now) / 1000));
-    return { state: 'waiting', label: `Waiting ${seconds}s`, detail: 'The server asked for a pause' };
+    return { state: 'waiting', label: t("Waiting ${seconds}s", ['Waiting ', 's'], [seconds]), detail: t('The server asked for a pause') };
   }
   if (pending > 0) {
     return {
       state: 'queued',
-      label: `${pending} change${pending === 1 ? '' : 's'} waiting`,
-      detail: 'Saved here'
+      label: t("${pending} change${pending === 1 ? '' : 's'} waiting", ['', ' change', ' waiting'], [pending, pending === 1 ? '' : 's']),
+      detail: t('Saved here')
     };
   }
   if (error === 'throttled' || error === 'locked') {
-    return { state: 'waiting', label: 'Waiting', detail: 'Retrying shortly' };
+    return { state: 'waiting', label: t('Waiting'), detail: t('Retrying shortly') };
   }
   if (error) {
-    return { state: 'waiting', label: 'Needs attention', detail: 'The vault still works here' };
+    return { state: 'waiting', label: t('Needs attention'), detail: t('The vault still works here') };
   }
   return {
     state: 'live',
-    label: socketOpen || syncedAt ? 'Live' : 'Not synced yet',
-    detail: socketOpen ? 'Connected' : syncedAt ? 'Up to date' : 'Waiting for the first sync'
+    label: socketOpen || syncedAt ? t('Live') : t('Not synced yet'),
+    detail: socketOpen ? t('Connected') : syncedAt ? t('Up to date') : t('Waiting for the first sync')
   };
 }
 
@@ -58,7 +59,7 @@ export function placeState(session, now = Date.now) {
 /** The sequence as the ledger prints it. */
 export function seqLabel(seq) {
   const value = Number(seq);
-  return `seq ${Number.isInteger(value) && value > 0 ? value.toLocaleString('en-US') : '0'}`;
+  return t("seq ${Number.isInteger(value) && value > 0 ? value.toLocaleString('en-US') : '0'}", ['seq ', ''], [Number.isInteger(value) && value > 0 ? value.toLocaleString('en-US') : '0']);
 }
 
 /**

@@ -15,6 +15,7 @@
  * in a browser and under `node --test`.
  */
 
+import { t } from './i18n.js';
 import { argon2id } from './vendor/noble/argon2.js';
 import { ml_dsa44 } from './vendor/pq/mldsa.js';
 import { WORDLIST_LARGE } from './wordlist-large.js';
@@ -179,13 +180,13 @@ export function phraseProblem(input) {
   if (words.length !== WORD_COUNT && words.length !== STRONG_WORD_COUNT) {
     const noun = words.length === 1 ? 'word' : 'words';
     return words.length === 0
-      ? `The phrase needs ${STRONG_WORD_COUNT} words.`
-      : `That is ${words.length} ${noun} — the phrase needs ${WORD_COUNT} or ${STRONG_WORD_COUNT}.`;
+      ? t("The phrase needs ${STRONG_WORD_COUNT} words.", ['The phrase needs ', ' words.'], [STRONG_WORD_COUNT])
+      : t("That is ${words.length} ${noun} — the phrase needs ${WORD_COUNT} or ${STRONG_WORD_COUNT}.", ['That is ', ' ', ' — the phrase needs ', ' or ', '.'], [words.length, noun, WORD_COUNT, STRONG_WORD_COUNT]);
   }
 
   const unknown = words.find((word) => !WORD_SET.has(word));
   if (unknown) {
-    return `“${unknown}” is not one of the words these phrases use — check the spelling.`;
+    return t("“${unknown}” is not one of the words these phrases use — check the spelling.", ['“', '” is not one of the words these phrases use — check the spelling.'], [unknown]);
   }
 
   return null;
