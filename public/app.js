@@ -4488,6 +4488,39 @@ async function recordManualVisit(url, { onlyIfNone = false } = {}) {
   renderCollected();
 }
 
+/**
+ * Automatic add: every collected address gets the vault entry a press on "Add to vault" would make, so the collected
+ * list shows only what the vault does not hold yet.
+ */
+function autoAddCollected(urls) {
+  if (!state.document) return;
+  const held = new Set(collectedHeld());
+  const fresh = [...new Set(urls)].filter((url) => !held.has(url));
+  if (fresh.length === 0) return;
+  let next = state.document;
+  let added = 0;
+  for (const url of fresh) {
+    const visits = collectedVisits.filter((visit) => visit.url === url).length;
+    try {
+      const result = addBookmark(
+        next,
+        { url, name: nameForCollected({ url }), uses: { [deviceId()]: visits } },
+        Date.now
+      );
+      next = recordHistoryImport(result.document, result.bookmark);
+      added += 1;
+      fetchAndStoreIcon(result.bookmark.id, result.bookmark.hostname);
+    } catch {
+      /* A URL the vault will not take (or already holds) is left for the list to show as it is. */
+    }
+  }
+  if (added === 0) return;
+  state.document = next;
+  render();
+  saveNow();
+  announce(`Added ${added} ${added === 1 ? 'page' : 'pages'} to the vault.`);
+}
+
 /* Whether an extension answered on this page. A browser without it gets no collected section, rather than a set of
    controls for something that is not installed. */
 let collectorPresent = false;
@@ -4525,6 +4558,7 @@ async function loadCollected() {
         await collectorBridge.ack(incoming.map((visit) => visit.seq));
       }
       collectedVisits = mergeVisits(await visitStore.all(), await visitStore.localAll());
+      autoAddCollected(collectedVisits.map((visit) => visit.url));
     } else {
       collectedVisits = mergeVisits(Array.isArray(next.visits) ? next.visits : [], await visitStore.localAll());
     }
@@ -4675,7 +4709,7 @@ function setCollectorPrefs(patch) {
 /** Tell the extension what to count and what to leave out. Grouping is a view preference and is not sent. */
 function pushCollectorPolicy(attempt = 0) {
   const prefs = collectorPrefs();
-  void collectorBridge.setPolicy({
+  return collectorBridge.setPolicy({
     enabled: prefs.enabled,
     includeIncognito: incognitoAllowed === true,
     exclude: prefs.exclude,
@@ -4744,6 +4778,12 @@ async function loadIncognitoState() {
  */
 async function importProfileHistory() {
   if (!state.document) return;
+  /* A history import is the person asking for those visits to be kept, and the extension only writes visits while
+     collection is on: turn it on and make sure the extension has the policy before asking for the read. */
+  if (!collectorPrefs().enabled) {
+    setCollectorPrefs({ enabled: true });
+    await pushCollectorPolicy();
+  }
   const reply = await collectorBridge.importHistory();
   /* History is an optional permission. Without it the extension opens its own tab, where the button that asks for it
      lives: a request needs a gesture, and a page behind a vault cannot supply one. */

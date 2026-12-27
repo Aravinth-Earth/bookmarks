@@ -256,7 +256,7 @@ test('a history import with counts this page cannot read changes nothing', () =>
   assert.match(fn, /if \(!usable\)[\s\S]*?return;/, 'an unreadable answer stops before the stamp');
   assert.match(fn, /Update it, then try again/, 'and says what to do');
   /* The stamp sits after the check, so the row cannot claim the history was brought in. */
-  assert.ok(fn.indexOf('setCollectorPrefs') > fn.indexOf('if (!usable)'), 'the check runs first');
+  assert.ok(fn.indexOf('historyImportedAt') > fn.indexOf('if (!usable)'), 'the check runs first');
 });
 
 test('a stale write does not advance the version or write over the copy that won', () => {
