@@ -4477,10 +4477,22 @@ let collectedFingerprint = null;
  * extension counts the address and not the route. Returns whether anything moved, which is what tells the page to
  * repaint the vault as well as the section.
  */
-function applyOpenCounts(snapshot) {
-  if (!snapshot || !state.document) return false;
+/** This device's visits per address, from the visit log the page holds (the extension's rows and its own). */
+function visitCountsByUrl() {
+  const counts = new Map();
+  for (const visit of collectedVisits) {
+    if (!visit || typeof visit.url !== 'string') continue;
+    counts.set(visit.url, (counts.get(visit.url) ?? 0) + 1);
+  }
+  return [...counts].map(([url, visits]) => ({ url, visits }));
+}
 
-  const changes = openCounts(snapshot.items, state.document.bookmarks, deviceId());
+function applyOpenCounts() {
+  if (!state.document) return false;
+
+  /* The counts come from the visit log, not from the extension's buffer: with automatic add the buffer is acked and
+     emptied after every drain, so its per-address totals restart at one and a revisit could never raise a count. */
+  const changes = openCounts(visitCountsByUrl(), state.document.bookmarks, deviceId());
   if (changes.length === 0) return false;
 
   let next = state.document;
@@ -4611,7 +4623,7 @@ async function loadCollected() {
   collectorOutdated = !collectorPresent && collectorBridge.outdated();
 
   const key = collectedKey(next);
-  const countsMoved = applyOpenCounts(next);
+  const countsMoved = applyOpenCounts();
 
   if (key === collectedFingerprint && !countsMoved) return;
 
