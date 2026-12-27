@@ -392,6 +392,22 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     return next;
   }
 
+  /**
+   * Forget the visits the vault has already saved, named by sequence.
+   *
+   * Only `v:<seq>` rows go: legacy totals, policy, promotion marks and import markers are not visits the vault
+   * copied, so an acknowledgement is never allowed to touch them.
+   */
+  async function ackInner(seqs) {
+    const stored = (await visits.all()) ?? {};
+    const keys = [...new Set(Array.isArray(seqs) ? seqs : [])]
+      .filter((seq) => Number.isInteger(seq))
+      .map((seq) => `${VISIT_PREFIX}${seq}`)
+      .filter((key) => stored[key] !== undefined);
+    if (keys.length > 0) await visits.removeMany(keys);
+    return { removed: keys.length };
+  }
+
   /** Delete everything collected: the visits, the legacy rows and the promotion marks. The policy stays. */
   async function clearInner() {
     const stored = (await visits.all()) ?? {};
@@ -536,6 +552,7 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     snapshot: (options) => exclusive(() => snapshotInner(options)),
     backup: () => exclusive(() => backupInner()),
     restore: (entries) => exclusive(() => restoreInner(entries)),
+    ack: (seqs) => exclusive(() => ackInner(seqs)),
     forget: (urls) => exclusive(() => forgetInner(urls)),
     promote: (urls) => exclusive(() => markPromotedInner(urls)),
     importVisits: (entries) => exclusive(() => importVisitsInner(entries)),

@@ -213,7 +213,7 @@ test('a tab whose vault was cleared by another tab asks to create, not to unlock
 });
 
 test('the collector defaults keep the grouped view and the year-long retention window', () => {
-  assert.match(APP, /const COLLECTOR_DEFAULTS = \{ level: 'grouped', retentionDays: 365 \}/);
+  assert.match(APP, /const COLLECTOR_DEFAULTS = \{ level: 'grouped', retentionDays: 365, autoAdd: false \}/);
   assert.doesNotMatch(APP, /maxEntries|dailyCap|minVisits/, 'no recording rule or visit floor is left');
 });
 

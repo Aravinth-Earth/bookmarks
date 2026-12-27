@@ -23,5 +23,6 @@ export const TYPES = Object.freeze({
   importHistory: 'import-history',
   backup: 'backup',
   restore: 'restore',
+  ack: 'ack',
   incognito: 'incognito'
 });

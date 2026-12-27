@@ -107,6 +107,7 @@ export function createBridge({ window: host = window, timeout = REPLY_TIMEOUT_MS
     importHistory: (options) => send('import-history', options),
     backup: () => send('backup'),
     restore: (items) => send('restore', items),
+    ack: (seqs) => send('ack', seqs),
     incognito: () => send('incognito'),
 
     /** Whether the last thing the extension said came from another version of the bridge. */

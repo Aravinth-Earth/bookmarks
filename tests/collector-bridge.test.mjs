@@ -57,6 +57,17 @@ test('backup and restore use their own bridge messages', async () => {
   assert.deepEqual(await restore, { ok: true, counts: { added: 1, merged: 0, skipped: 0 } });
 });
 
+test('ack posts its own bridge message with the sequence list', async () => {
+  const { host, posted, deliver } = fakeWindow();
+  const bridge = createBridge({ window: host });
+
+  const pending = bridge.ack([1, 2]);
+  assert.equal(posted[0].type, 'ack');
+  assert.deepEqual(posted[0].payload, [1, 2]);
+  deliver(answer(posted[0].id, { ok: true, removed: 2 }));
+  assert.deepEqual(await pending, { ok: true, removed: 2 });
+});
+
 test('a request is answered by whatever the extension replies with', async () => {
   const { host, posted, deliver } = fakeWindow();
   const bridge = createBridge({ window: host });

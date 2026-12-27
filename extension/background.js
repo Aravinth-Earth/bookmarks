@@ -431,6 +431,9 @@ async function handle(message) {
     case TYPES.restore:
       return { ok: true, ...(await collector.restore(message.payload ?? [])) };
 
+    case TYPES.ack:
+      return { ok: true, ...(await collector.ack(message.payload ?? [])) };
+
     default:
       return { error: 'refused' };
   }

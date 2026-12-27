@@ -4399,28 +4399,53 @@ let collectorPresent = false;
 let collectorOutdated = false;
 
 async function loadCollected() {
-  const since = await visitStore.lastSeq();
-  const reply = await collectorBridge.request(since);
-  const next = isSnapshot(reply) ? reply : null;
+  const autoAdd = collectorPrefs().autoAdd;
+  let next = null;
+
+  /* With auto-add on, two open tabs must not each drain the same visits: the lock holds the read, append and
+     acknowledgement together so a visit is saved once and acknowledged once. */
+  const drain = async () => {
+    const since = autoAdd ? await visitStore.lastSeq() : 0;
+    const reply = await collectorBridge.request(since);
+    next = isSnapshot(reply) ? reply : null;
+
+    if (next === null) {
+      collectedVisits = [];
+      collectedLegacyRows = [];
+      return;
+    }
+
+    if (autoAdd) {
+      if (next.reset === true) {
+        await visitStore.clear();
+        collectedVisits = [];
+      }
+      const incoming = (Array.isArray(next.visits) ? next.visits : []).map((visit) => ({
+        ...visit,
+        profileId: deviceId()
+      }));
+      if (incoming.length > 0) {
+        await visitStore.append(incoming);
+        await collectorBridge.ack(incoming.map((visit) => visit.seq));
+      }
+      collectedVisits = await visitStore.all();
+    } else {
+      collectedVisits = Array.isArray(next.visits) ? next.visits : [];
+    }
+    collectedLegacyRows = (next.items ?? []).filter((item) => item.legacy === true);
+  };
+
+  if (autoAdd && typeof navigator.locks?.request === 'function') {
+    await navigator.locks.request('bookmarks-visits-drain', drain);
+  } else {
+    await drain();
+  }
+
   /* Truthiness, not `!== null`: a bridge that is absent answers `undefined` on some paths, and `undefined !== null`
      was enough to show every control to a browser with nothing installed. */
   const wasPresent = collectorPresent;
   collectorPresent = Boolean(next);
   collectorOutdated = !collectorPresent && collectorBridge.outdated();
-
-  if (next !== null) {
-    if (next.reset === true) {
-      await visitStore.clear();
-      collectedVisits = [];
-    }
-    const incoming = Array.isArray(next.visits) ? next.visits : [];
-    if (incoming.length > 0) await visitStore.append(incoming);
-    collectedVisits = await visitStore.all();
-    collectedLegacyRows = (next.items ?? []).filter((item) => item.legacy === true);
-  } else {
-    collectedVisits = [];
-    collectedLegacyRows = [];
-  }
 
   const key = collectedKey(next);
   const countsMoved = applyOpenCounts(next);
@@ -4478,7 +4503,7 @@ collectorBridge.onChange(() => {
 /* Everything about collection is a vault preference: whether it runs, whether private windows count, which sites
    are excluded, and how the list is rolled up. It is sealed with the vault, travels with the phrase, and is pushed
    to the extension whenever it changes — the page is the only writer of that policy. */
-const COLLECTOR_DEFAULTS = { level: 'grouped', retentionDays: 365 };
+const COLLECTOR_DEFAULTS = { level: 'grouped', retentionDays: 365, autoAdd: false };
 const COLLECTOR_LEVELS = ['grouped', 'addresses', 'hosts', 'domains'];
 
 function collectorPrefs() {
@@ -4491,6 +4516,7 @@ function collectorPrefs() {
     grouped: prefs.grouped === true,
     level: COLLECTOR_LEVELS.includes(prefs.level) ? prefs.level : COLLECTOR_DEFAULTS.level,
     retentionDays: bounded(prefs.retentionDays, COLLECTOR_DEFAULTS.retentionDays),
+    autoAdd: prefs.autoAdd === true,
     exclude: Array.isArray(prefs.exclude) ? prefs.exclude : [],
     historyImportedAt: typeof prefs.historyImportedAt === 'string' ? prefs.historyImportedAt : null
   };
@@ -7717,6 +7743,12 @@ function openSettings() {
           collector.includeIncognito,
           (checked) => setCollectorPrefs({ includeIncognito: checked }),
           { disabled: incognitoAllowed === false }
+        ),
+        collectorToggle(
+          'Add collected links to the vault automatically',
+          'When the vault is open and unlocked, a new visit is saved here straight away instead of waiting in the browser’s buffer.',
+          collector.autoAdd,
+          (checked) => setCollectorPrefs({ autoAdd: checked })
         )
       ] : [
         /* Nothing is installed here, so nothing about collection is offered: one row says what this browser is

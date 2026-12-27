@@ -228,6 +228,53 @@ test('clearing forgets the visits and keeps collecting', async () => {
   assert.equal((await collector.list()).visits.length, 1);
 });
 
+test('ack removes exactly the named visits and reports how many went', async () => {
+  const { collector, enable } = build();
+  await enable();
+  for (const name of ['a', 'b', 'c']) await collector.capture(`https://${name}.example/`);
+  assert.deepEqual(await collector.ack([1, 3, 3]), { removed: 2 });
+  assert.deepEqual((await collector.list()).visits.map((visit) => visit.url), ['https://b.example/']);
+});
+
+test('ack leaves legacy rows, policy and promotion marks alone', async () => {
+  const persistent = memory();
+  await persistent.put('u:https://old.example/', {
+    url: 'https://old.example/',
+    host: 'old.example',
+    visits: 4,
+    firstSeenAt: '2026-01-01T00:00:00.000Z',
+    lastSeenAt: '2026-02-01T00:00:00.000Z',
+    private: false
+  });
+  const collector = createCollector({ persistent });
+  await collector.setPolicy({ enabled: true, includeIncognito: true });
+  await collector.capture('https://a.example/one');
+  await collector.capture('https://b.example/two');
+  await collector.promote(['https://b.example/two']);
+
+  assert.deepEqual(await collector.ack([1]), { removed: 1 });
+  const { items, policy } = await collector.list();
+  assert.deepEqual(items.map((item) => [item.url, item.legacy === true, item.promotedAt !== undefined]), [
+    ['https://b.example/two', false, true],
+    ['https://old.example/', true, false]
+  ]);
+  assert.equal(policy.enabled, true);
+  assert.equal(policy.includeIncognito, true);
+  assert.ok((await persistent.all())['u:https://old.example/']);
+  assert.ok((await persistent.all()).promoted['https://b.example/two']);
+});
+
+test('ack with unknown or non-integer sequences changes nothing', async () => {
+  const { collector, enable } = build();
+  await enable();
+  await collector.capture('https://a.example/one');
+  await collector.importVisits([{ url: 'https://b.example/x', visitedMs: 1_700_000_000_000, visitId: 7 }]);
+  assert.deepEqual(await collector.ack([99, '1', 1.5, null, undefined]), { removed: 0 });
+  assert.equal((await collector.list()).visits.length, 2);
+  assert.ok((await collector.list()).visits.find((visit) => visit.visitId === '7'));
+  assert.ok((await collector.list()).visits.find((visit) => visit.visitId === undefined));
+});
+
 test('imported visits are appended once per browser visit id', async () => {
   const { collector, enable } = build();
   await enable();
