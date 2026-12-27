@@ -24,6 +24,8 @@ export const DEFAULT_POLICY = Object.freeze({
   includeIncognito: false,
   /* A moment after which capture resumes. Zero means not paused; the app sets it, the collector reads it. */
   pausedUntil: 0,
+  /* A year by default, so the visit log does not grow without bound. Zero keeps rows until they are cleared. */
+  retentionDays: 365,
   exclude: Object.freeze([])
 });
 
@@ -148,6 +150,7 @@ export function normalizePolicy(raw) {
     enabled: source.enabled === true,
     includeIncognito: source.includeIncognito === true,
     pausedUntil: whole(source.pausedUntil, 0, 0),
+    retentionDays: whole(source.retentionDays, DEFAULT_POLICY.retentionDays, 0),
     exclude: kept.slice(0, MAX_EXCLUSIONS)
   };
 }

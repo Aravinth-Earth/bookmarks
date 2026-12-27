@@ -212,9 +212,9 @@ test('a tab whose vault was cleared by another tab asks to create, not to unlock
   assert.match(watch, /await lockVault\(\{ broadcast: false \}\)/, 'a lock without a clear still drops the key');
 });
 
-test('the collector defaults carry no cap and default to the grouped view', () => {
-  assert.match(APP, /const COLLECTOR_DEFAULTS = \{ level: 'grouped' \}/);
-  assert.doesNotMatch(APP, /maxEntries|retentionDays|dailyCap/, 'no cap or retention control is left');
+test('the collector defaults keep the grouped view and the year-long retention window', () => {
+  assert.match(APP, /const COLLECTOR_DEFAULTS = \{ level: 'grouped', retentionDays: 365 \}/);
+  assert.doesNotMatch(APP, /maxEntries|dailyCap|minVisits/, 'no recording rule or visit floor is left');
 });
 
 test('the bar writes its exclusions through the one function that knows the scopes', () => {

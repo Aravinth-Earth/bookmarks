@@ -25,10 +25,10 @@ function memory() {
   };
 }
 
-function build({ now = 1_700_000_000_000 } = {}) {
+function build({ now = 1_700_000_000_000, maxVisits } = {}) {
   let clock = now;
   const persistent = memory();
-  const collector = createCollector({ persistent, now: () => clock });
+  const collector = createCollector({ persistent, now: () => clock, maxVisits });
   const advance = (ms) => { clock += ms; };
   const enable = (patch = {}) => collector.setPolicy({ enabled: true, ...patch });
   return { collector, persistent, enable, advance };
@@ -266,15 +266,65 @@ test('an import with the policy off writes nothing', async () => {
   assert.equal((await collector.list()).visits.length, 0);
 });
 
-test('there is no cap and no retention window: tidy keeps the visits', async () => {
+const DAY = 86_400_000;
+
+test('tidy drops visits older than the retention window and keeps the newer ones', async () => {
   const { collector, enable, advance } = build();
-  await enable({ maxEntries: 2, retentionDays: 1, dailyCap: 1 });
-  for (let index = 0; index < 5; index += 1) {
-    await collector.capture(`https://a.example/${index}`);
-    advance(86_400_000 * 2);
+  await enable();
+  await collector.capture('https://old.example/');
+  advance(200 * DAY);
+  await collector.capture('https://mid.example/');
+  advance(200 * DAY);
+  await collector.tidy();
+  assert.deepEqual((await collector.list()).visits.map((visit) => visit.url), ['https://mid.example/']);
+});
+
+test('retentionDays 0 keeps visits until they are cleared', async () => {
+  const { collector, enable, advance } = build();
+  await enable({ retentionDays: 0 });
+  await collector.capture('https://old.example/');
+  advance(400 * DAY);
+  await collector.tidy();
+  assert.equal((await collector.list()).visits.length, 1);
+});
+
+test('tidy drops the oldest visits once the row cap is reached', async () => {
+  const { collector, enable, advance } = build({ maxVisits: 3 });
+  await enable();
+  for (const name of ['a', 'b', 'c', 'd', 'e']) {
+    await collector.capture(`https://${name}.example/`);
+    advance(1000);
   }
   await collector.tidy();
-  assert.equal((await collector.list()).visits.length, 5);
+  assert.deepEqual(
+    (await collector.list()).visits.map((visit) => visit.url),
+    ['https://c.example/', 'https://d.example/', 'https://e.example/']
+  );
+});
+
+test('tidy drops a legacy row whose last sighting is past the retention window', async () => {
+  const persistent = memory();
+  const now = Date.parse('2026-12-27T00:00:00.000Z');
+  await persistent.put('u:https://old.example/', {
+    url: 'https://old.example/',
+    host: 'old.example',
+    visits: 4,
+    firstSeenAt: '2025-01-01T00:00:00.000Z',
+    lastSeenAt: '2025-06-01T00:00:00.000Z',
+    private: false
+  });
+  await persistent.put('u:https://fresh.example/', {
+    url: 'https://fresh.example/',
+    host: 'fresh.example',
+    visits: 2,
+    firstSeenAt: '2026-12-01T00:00:00.000Z',
+    lastSeenAt: '2026-12-20T00:00:00.000Z',
+    private: false
+  });
+  const collector = createCollector({ persistent, now: () => now });
+  await collector.setPolicy({ enabled: true });
+  await collector.tidy();
+  assert.deepEqual((await collector.list()).items.map((item) => item.url), ['https://fresh.example/']);
 });
 
 test('a backup carries every visit, and restore puts the list back as it was', async () => {

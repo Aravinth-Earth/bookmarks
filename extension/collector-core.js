@@ -23,6 +23,8 @@
 
 import { canonicalUrl, DEFAULT_POLICY, isExcluded, normalizePolicy } from './policy.js';
 
+export const MAX_VISIT_ROWS = 10_000_000;
+
 export const LEGACY_PREFIX = 'u:';
 export const LEGACY_MAP_KEY = 'items';
 export const POLICY_KEY = 'policy';
@@ -31,6 +33,7 @@ export const VISIT_SEQ_KEY = 'seq';
 export const IMPORT_PREFIX = 'i:';
 export const PROMOTED_KEY = 'promoted';
 
+const DAY_MS = 86_400_000;
 const legacyKey = (url) => `${LEGACY_PREFIX}${url}`;
 
 function stamp(ms) {
@@ -45,7 +48,7 @@ function hostOf(url) {
   }
 }
 
-export function createCollector({ persistent, visits = persistent, now = Date.now, skipOrigins = [], skipHosts = [] }) {
+export function createCollector({ persistent, visits = persistent, now = Date.now, maxVisits = MAX_VISIT_ROWS, skipOrigins = [], skipHosts = [] }) {
   /* The vault's own pages are never a visit. The app is a public address like any other, so every reload of it was a
      visit the person never meant to count; the origins come from the manifest, not from a second list. A local vault
      runs on whichever port the developer's server picked, and a match pattern cannot name a port, so the host is
@@ -403,11 +406,40 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     return 0;
   }
 
-  /** Sweep what the current exclusions cover; no retention window and no row cap exists to apply. */
+  /**
+   * Apply what the policy and the store allow to keep: exclusions first, then the retention window and row cap.
+   * Capture and import stay append-only; the six-hourly tidy is what makes room.
+   */
   async function tidyInner() {
     const policy = await readPolicy();
     await sweepExclusions(policy);
-    return (await readVisits()).length;
+
+    let visitList = await readVisits();
+    if (policy.retentionDays > 0) {
+      const cutoff = now() - policy.retentionDays * DAY_MS;
+      const expiredVisits = visitList.filter((visit) => visit.visitedMs < cutoff);
+      if (expiredVisits.length > 0) {
+        await visits.removeMany(expiredVisits.map((visit) => `${VISIT_PREFIX}${visit.seq}`));
+        visitList = visitList.filter((visit) => visit.visitedMs >= cutoff);
+      }
+
+      /* A legacy row has no per-visit times, so its last sighting decides; an unparseable one is left alone. */
+      const legacy = await readLegacy();
+      const expiredLegacy = Object.keys(legacy).filter((url) => {
+        const seenAt = parseStamp(legacy[url].lastSeenAt);
+        return seenAt !== null && seenAt < cutoff;
+      });
+      if (expiredLegacy.length > 0) await persistent.removeMany(expiredLegacy.map(legacyKey));
+    }
+
+    if (visitList.length > maxVisits) {
+      /* Newest moment wins, with the higher sequence breaking ties, so a restored batch keeps its latest rows. */
+      const ordered = [...visitList].sort((left, right) => right.visitedMs - left.visitedMs || right.seq - left.seq);
+      const gone = ordered.slice(maxVisits).map((visit) => `${VISIT_PREFIX}${visit.seq}`);
+      if (gone.length > 0) await visits.removeMany(gone);
+      visitList = ordered.slice(0, maxVisits);
+    }
+    return visitList.length;
   }
 
   /**

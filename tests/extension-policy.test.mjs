@@ -20,8 +20,9 @@ import {
 test('the default captures every visit and carries no cap or recording rule', () => {
   assert.equal(DEFAULT_POLICY.enabled, false);
   assert.equal(DEFAULT_POLICY.includeIncognito, false);
+  assert.equal(DEFAULT_POLICY.retentionDays, 365);
   assert.deepEqual(DEFAULT_POLICY.exclude, []);
-  for (const gone of ['levels', 'dailyCap', 'maxEntries', 'retentionDays', 'minVisits']) {
+  for (const gone of ['levels', 'dailyCap', 'maxEntries', 'minVisits']) {
     assert.equal(gone in DEFAULT_POLICY, false, `${gone} is gone`);
   }
 });
@@ -43,16 +44,18 @@ test('a policy is clamped, never trusted, and never silently enables collection'
   assert.equal(normalizePolicy({ enabled: true }).enabled, true);
   assert.equal(normalizePolicy(null).enabled, false);
   assert.equal(normalizePolicy({ pausedUntil: 'x' }).pausedUntil, 0);
+  assert.equal(normalizePolicy({ retentionDays: 0 }).retentionDays, 0);
+  assert.equal(normalizePolicy({ retentionDays: 'x' }).retentionDays, 365);
+  assert.equal(normalizePolicy({ retentionDays: -5 }).retentionDays, 365);
 });
 
 test('unknown fields — recording rules and caps — are dropped, not carried forward', () => {
   const policy = normalizePolicy({
     levels: [{ site: 'youtube.com', level: 'host' }],
     maxEntries: 100,
-    retentionDays: 30,
     dailyCap: 5
   });
-  assert.deepEqual(Object.keys(policy).sort(), ['enabled', 'exclude', 'includeIncognito', 'pausedUntil']);
+  assert.deepEqual(Object.keys(policy).sort(), ['enabled', 'exclude', 'includeIncognito', 'pausedUntil', 'retentionDays']);
 });
 
 test('an exclusion names a scope, and a malformed one is dropped rather than widened', () => {

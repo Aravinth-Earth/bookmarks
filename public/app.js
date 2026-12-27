@@ -4478,7 +4478,7 @@ collectorBridge.onChange(() => {
 /* Everything about collection is a vault preference: whether it runs, whether private windows count, which sites
    are excluded, and how the list is rolled up. It is sealed with the vault, travels with the phrase, and is pushed
    to the extension whenever it changes — the page is the only writer of that policy. */
-const COLLECTOR_DEFAULTS = { level: 'grouped' };
+const COLLECTOR_DEFAULTS = { level: 'grouped', retentionDays: 365 };
 const COLLECTOR_LEVELS = ['grouped', 'addresses', 'hosts', 'domains'];
 
 function collectorPrefs() {
@@ -4490,6 +4490,7 @@ function collectorPrefs() {
     includeIncognito: prefs.includeIncognito === true,
     grouped: prefs.grouped === true,
     level: COLLECTOR_LEVELS.includes(prefs.level) ? prefs.level : COLLECTOR_DEFAULTS.level,
+    retentionDays: bounded(prefs.retentionDays, COLLECTOR_DEFAULTS.retentionDays),
     exclude: Array.isArray(prefs.exclude) ? prefs.exclude : [],
     historyImportedAt: typeof prefs.historyImportedAt === 'string' ? prefs.historyImportedAt : null
   };
@@ -4557,6 +4558,7 @@ function pushCollectorPolicy(attempt = 0) {
     enabled: prefs.enabled,
     includeIncognito: prefs.includeIncognito,
     exclude: prefs.exclude,
+    retentionDays: prefs.retentionDays,
     pausedUntil: pausedNow > Date.now() ? pausedNow : 0
   }).then((reply) => {
     /* No reply is what an absent extension looks like, and also what a missed message looks like. One retry costs
@@ -7647,6 +7649,18 @@ function openSettings() {
           ],
           collector.level,
           (value) => setCollectorPrefs({ level: value })
+        ),
+        collectorChoice(
+          'Keep collected links for',
+          [
+            ['7', 'A week'],
+            ['30', 'A month'],
+            ['60', 'Two months'],
+            ['365', 'A year'],
+            ['0', 'Until I clear them']
+          ],
+          String(collector.retentionDays),
+          (value) => setCollectorPrefs({ retentionDays: Number(value) })
         ),
         (() => {
           const paused = pausedNow > Date.now();
