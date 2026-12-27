@@ -494,45 +494,12 @@ test('the settings sheet names every control, including the collected-link ones'
     'Show collected links as',
     'Private windows',
     'Pause collecting',
-    'Keep collected links for',
-    'Exclude a site or a page'
+    'Keep collected links for'
   ]) {
     expect(
       names.some((name) => name.startsWith(wanted)),
       `Settings names "${wanted}" (saw: ${names.filter((name) => name !== '').slice(0, 20).join(' | ')})`
     ).toBe(true);
-  }
-});
-
-test('the exclusion dialog names its field and its scope, and gives focus back', async ({
-  page
-}) => {
-  await createVault(page);
-  await addBookmark(page, { url: 'https://example.com/one', name: 'One' });
-
-  const cases = [
-    {
-      item: /^Exclude a site or a page/,
-      title: 'Never collect this',
-      field: 'Site, hostname or path',
-      scope: 'What to exclude'
-    }
-  ];
-
-  for (const { item, title, field, scope } of cases) {
-    const modal = await openSettings(page);
-    await (await settingsItem(modal, item)).click();
-
-    const dialog = page.getByRole('dialog', { name: title });
-    await expect(dialog, `${title} is a named dialog`).toBeVisible();
-    await expect(page.getByRole('textbox', { name: field }), `${title} focuses its field`).toBeFocused();
-    await expect(page.getByRole('combobox', { name: scope }), `${title} names its scope`).toBeVisible();
-    expect(await unnamedControls(page), `unnamed controls in ${title}`).toEqual([]);
-
-    /* Escape leaves the dialog and puts the keyboard back on the Settings button that started it. */
-    await page.keyboard.press('Escape');
-    await expect(dialog).toHaveCount(0);
-    await expect(page.locator('#settings-button'), `${title} gives focus back`).toBeFocused();
   }
 });
 

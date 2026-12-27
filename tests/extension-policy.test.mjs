@@ -9,20 +9,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  DEFAULT_POLICY,
-  canonicalUrl,
-  isExcluded,
-  normalizeExclude,
-  normalizePolicy
-} from '../extension/policy.js';
+import { DEFAULT_POLICY, canonicalUrl, normalizePolicy } from '../extension/policy.js';
 
 test('the default captures every visit and carries no cap or recording rule', () => {
   assert.equal(DEFAULT_POLICY.enabled, false);
   assert.equal(DEFAULT_POLICY.includeIncognito, false);
   assert.equal(DEFAULT_POLICY.retentionDays, 365);
-  assert.deepEqual(DEFAULT_POLICY.exclude, []);
-  for (const gone of ['levels', 'dailyCap', 'maxEntries', 'minVisits']) {
+  for (const gone of ['levels', 'dailyCap', 'maxEntries', 'minVisits', 'exclude']) {
     assert.equal(gone in DEFAULT_POLICY, false, `${gone} is gone`);
   }
 });
@@ -55,104 +48,7 @@ test('unknown fields — recording rules and caps — are dropped, not carried f
     maxEntries: 100,
     dailyCap: 5
   });
-  assert.deepEqual(Object.keys(policy).sort(), ['enabled', 'exclude', 'includeIncognito', 'pausedUntil', 'retentionDays']);
-});
-
-test('an exclusion names a scope, and a malformed one is dropped rather than widened', () => {
-  assert.deepEqual(normalizeExclude({ scope: 'host', value: 'Bank.Example' }), {
-    scope: 'host',
-    value: 'bank.example'
-  });
-  assert.deepEqual(normalizeExclude({ scope: 'site', value: 'bank.example' }), {
-    scope: 'site',
-    value: 'bank.example'
-  });
-  assert.deepEqual(
-    normalizeExclude({ scope: 'subdomain', value: 'bank.example' }),
-    { scope: 'site', value: 'bank.example' },
-    'the word a policy used before scopes were named is read as the word now'
-  );
-  assert.deepEqual(normalizeExclude({ scope: 'path', value: 'bank.example/account' }), {
-    scope: 'path',
-    value: 'bank.example/account'
-  });
-  assert.equal(normalizeExclude({ scope: 'regex', value: '.*' }), null);
-  assert.equal(normalizeExclude({ scope: 'host', value: '' }), null);
-  assert.equal(normalizeExclude(null), null);
-});
-
-test('a site exclusion covers its subdomains, a host exclusion covers exactly one hostname', () => {
-  const exclude = normalizePolicy({
-    exclude: [
-      { scope: 'site', value: 'bank.example' },
-      { scope: 'host', value: 'mail.example' }
-    ]
-  }).exclude;
-
-  assert.equal(isExcluded('https://bank.example/x', exclude), true);
-  assert.equal(isExcluded('https://secure.bank.example/x', exclude), true);
-  assert.equal(isExcluded('https://notbank.example/x', exclude), false);
-
-  assert.equal(isExcluded('https://mail.example/inbox', exclude), true);
-  assert.equal(isExcluded('https://eu.mail.example/inbox', exclude), false);
-});
-
-test('a path written with a trailing slash excludes its children too', () => {
-  /* A page visited as `/orders/` produced a rule that only covered that exact URL, while `/orders` covered its
-     children: the same segment, two answers, and the slash is not something the person chose. */
-  const exclude = normalizePolicy({ exclude: [{ scope: 'path', value: 'shop.example/orders/' }] }).exclude;
-  assert.equal(exclude[0].value, 'shop.example/orders');
-  assert.equal(isExcluded('https://shop.example/orders/', exclude), true);
-  assert.equal(isExcluded('https://shop.example/orders/42', exclude), true);
-  assert.equal(isExcluded('https://shop.example/orders-old', exclude), false);
-});
-
-test('a path exclusion covers whole segments, never a prefix that only looks similar', () => {
-  const exclude = normalizePolicy({ exclude: [{ scope: 'path', value: 'shop.example/orders' }] }).exclude;
-
-  assert.equal(isExcluded('https://shop.example/orders', exclude), true);
-  assert.equal(isExcluded('https://shop.example/orders/42?x=1', exclude), true);
-  assert.equal(isExcluded('http://shop.example/orders', exclude), true, 'the scheme is not part of the match');
-  assert.equal(isExcluded('https://shop.example/orders-old', exclude), false);
-  assert.equal(isExcluded('https://shop.example/cart', exclude), false);
-  assert.equal(isExcluded('https://sub.shop.example/orders', exclude), false);
-});
-
-test('a page the extension cannot read is not captured at all', () => {
-  assert.equal(isExcluded('chrome://settings', []), true);
-  assert.equal(isExcluded('not a url', []), true);
-});
-
-test('a path exclusion keeps the case of the path and lowers only the host', () => {
-  assert.deepEqual(normalizeExclude({ scope: 'path', value: 'shop.example/Orders' }), {
-    scope: 'path',
-    value: 'shop.example/Orders'
-  });
-  const exclude = normalizePolicy({ exclude: [{ scope: 'path', value: 'Shop.Example/Orders' }] }).exclude;
-  assert.equal(isExcluded('https://shop.example/Orders/42', exclude), true);
-  assert.equal(isExcluded('https://shop.example/orders/42', exclude), false, 'two paths, two pages');
-});
-
-test('an exclusion pasted from a URL loses its port and keeps its host', () => {
-  const exclude = normalizePolicy({
-    exclude: [{ scope: 'host', value: 'https://bank.example:8443/login' }]
-  }).exclude;
-  assert.deepEqual(exclude, [{ scope: 'host', value: 'bank.example' }]);
-  assert.equal(isExcluded('https://bank.example/x', exclude), true);
-});
-
-test('the same exclusion written twice is stored once', () => {
-  const policy = normalizePolicy({
-    exclude: [
-      { scope: 'site', value: 'bank.example' },
-      { scope: 'subdomain', value: 'BANK.example' },
-      { scope: 'host', value: 'bank.example' }
-    ]
-  });
-  assert.deepEqual(policy.exclude, [
-    { scope: 'site', value: 'bank.example' },
-    { scope: 'host', value: 'bank.example' }
-  ]);
+  assert.deepEqual(Object.keys(policy).sort(), ['enabled', 'includeIncognito', 'pausedUntil', 'retentionDays']);
 });
 
 test('credentials and secret parameters are stripped before the address is stored', () => {

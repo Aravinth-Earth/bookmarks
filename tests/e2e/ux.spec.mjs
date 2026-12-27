@@ -457,7 +457,7 @@ test('a collected row is approved with a message, and the bar counts what is sel
   await expectCollected(page, 1);
   await expect(page.locator('#collected-bar')).toBeVisible();
   await expect(page.locator('#collected-bar-count')).toHaveText('1 collected');
-  for (const id of ['#collected-add', '#collected-dismiss', '#collected-exclude']) {
+  for (const id of ['#collected-add', '#collected-dismiss']) {
     await expect(page.locator(id)).toBeDisabled();
   }
 
@@ -487,7 +487,6 @@ test('switching views keeps the collected selection and the bar consistent', asy
   await page.locator('#collected-list [data-pick]').nth(1).check();
   await expect(page.locator('#collected-bar-count')).toHaveText('1 of 2 selected');
   await expect(page.locator('#collected-add')).toBeEnabled();
-  await expect(page.locator('#collected-exclude')).toBeEnabled();
 
   /* Pills are for reading; the bar is list furniture. */
   await showPillsView(page);

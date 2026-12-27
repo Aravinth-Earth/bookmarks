@@ -65,7 +65,7 @@ button.addEventListener('click', async () => {
     }
     const parts = [`${counts.imported} visits brought in`];
     if (counts.duplicate) parts.push(`${counts.duplicate} already in the list`);
-    if (counts.excluded) parts.push(`${counts.excluded} left out by your exclusions`);
+    if (counts.skipped) parts.push(`${counts.skipped} were the vault's own pages`);
     if (counts.invalid) parts.push(`${counts.invalid} unreadable`);
     say(
       `${parts.join(', ')}. Anything already in your vault is left out of its list. You can close this tab; the vault fills itself. The history permission has been handed back.`,

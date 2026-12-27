@@ -31,17 +31,17 @@
   <ul>
     <li>Only <strong>http and https</strong> addresses are kept.</li>
     <li>Every visit is kept with the moment it happened, not a count.</li>
-    <li>Addresses you have excluded, and ones already in the vault, are left out.</li>
+    <li>The vault's own pages are left out, and so is a visit already in the list.</li>
     <li>Nothing is sent anywhere: the visits land in the collected list on this device.</li>
     <li>The history permission is handed back when the read finishes. Importing again asks for it again.</li>
   </ul>
   <label class="range">
     <span>How far back?</span>
     <select id="range">
+      <option value="0" selected>Everything this profile holds</option>
       <option value="7">The last 7 days</option>
-      <option value="30" selected>The last 30 days</option>
+      <option value="30">The last 30 days</option>
       <option value="90">The last 90 days</option>
-      <option value="0">Everything this profile holds</option>
     </select>
   </label>
   <p id="status" role="status" aria-live="polite"></p>

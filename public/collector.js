@@ -101,7 +101,6 @@ export function createBridge({ window: host = window, timeout = REPLY_TIMEOUT_MS
     request: (since = 0) => send('request', { since }),
     promote: (urls) => send('promote', urls),
     dismiss: (urls) => send('dismiss', urls),
-    exclude: (entries, { keep = false } = {}) => send('exclude', { entries, keep }),
     clear: () => send('clear'),
     setPolicy: (policy) => send('policy', policy),
     importHistory: (options) => send('import-history', options),

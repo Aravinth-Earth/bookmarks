@@ -368,14 +368,6 @@ async function handle(message) {
     case TYPES.dismiss:
       return { ok: true, removed: await collector.dismiss(message.payload ?? []) };
 
-    case TYPES.exclude: {
-      /* The page sends `{ entries, keep }` since 0.2.12; an older page sends the bare list. */
-      const payload = message.payload;
-      const entries = Array.isArray(payload) ? payload : payload?.entries ?? [];
-      const keep = !Array.isArray(payload) && payload?.keep === true;
-      return { ok: true, policy: await collector.exclude(entries, { keep }) };
-    }
-
     case TYPES.clear:
       await collector.clear();
       return { ok: true, removed: 0 };

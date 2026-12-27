@@ -40,25 +40,6 @@ export function siteOf(host) {
   return SECOND_LEVEL.has(lastTwo) ? labels.slice(-3).join('.') : lastTwo;
 }
 
-/**
- * The value a bar exclusion writes for one visited address.
- *
- * “Site and subdomains” means the registrable site, not the host the visit happened on: excluding `www.shop.example`
- * under that scope used to write the hostname, which left `shop.example` and every sibling subdomain collected. The
- * path scope drops a trailing slash for the same reason: `/orders/` and `/orders` are one segment rule.
- */
-export function exclusionValue(url, scope) {
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return '';
-  }
-
-  const host = parsed.hostname;
-  if (scope === 'path') return `${host}${parsed.pathname.replace(/\/+$/, '') || '/'}`;
-  return scope === 'site' ? siteOf(host) : host;
-}
 
 /**
  * The label of one address: what the browser's own address bar shows, without the scheme.

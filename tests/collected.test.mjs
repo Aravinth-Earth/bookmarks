@@ -220,31 +220,6 @@ test('`example.com.` and `example.com` are one site’s visits, not two', async 
   assert.deepEqual(moved, [{ id: 'x', openCount: 4 }], 'a dotted count still reaches the bookmark it belongs to');
 });
 
-test('a bar exclusion writes the scope it says, not the host it was written on', async () => {
-  const { exclusionValue } = await import('../public/collected.js');
-
-  /* “Site and subdomains” from a www row used to write `www.shop.example`, which left the apex and every sibling
-     subdomain collected. */
-  assert.equal(exclusionValue('https://www.shop.example/cart', 'site'), 'shop.example');
-  assert.equal(exclusionValue('https://www.shop.example/cart', 'host'), 'www.shop.example');
-  assert.equal(exclusionValue('https://shop.example/', 'site'), 'shop.example');
-  /* A public suffix is not the site. */
-  assert.equal(exclusionValue('https://www.shop.co.uk/cart', 'site'), 'shop.co.uk');
-  assert.equal(exclusionValue('https://www.shop.github.io/x', 'site'), 'shop.github.io');
-  /* An IP is its own site, never its last two labels. */
-  assert.equal(exclusionValue('http://127.0.0.1:8788/a', 'site'), '127.0.0.1');
-
-  /* A port is not part of the name the extension compares against; it is not the site either. */
-  assert.equal(exclusionValue('http://localhost:8788/x', 'host'), 'localhost');
-  assert.equal(exclusionValue('http://localhost:8788/x', 'site'), 'localhost');
-  assert.equal(exclusionValue('http://localhost:8788/x/', 'path'), 'localhost/x');
-
-  /* A path keeps its case, loses a trailing slash, and keeps the root. */
-  assert.equal(exclusionValue('https://shop.example/Orders/', 'path'), 'shop.example/Orders');
-  assert.equal(exclusionValue('https://shop.example/', 'path'), 'shop.example/');
-  assert.equal(exclusionValue('https://Shop.Example/Orders/42?x=1', 'path'), 'shop.example/Orders/42');
-});
-
 test('a bookmark to a section shows the section in its address', () => {
   /* Two rows for one page differ by the fragment; without it they read as the same address. */
   assert.equal(addressLabel('https://pikto.app/#top'), 'pikto.app#top');

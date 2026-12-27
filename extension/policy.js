@@ -13,11 +13,6 @@
  */
 
 export const MAX_URL_LENGTH = 2048;
-export const MAX_EXCLUSIONS = 200;
-
-/* The same three words the vault's exclusion scopes use: a site, a host, a path. `subdomain` was the word before
-   the scopes existed and is still accepted, because a stored policy must keep working unedited. */
-export const SCOPES = Object.freeze(['site', 'host', 'path']);
 
 export const DEFAULT_POLICY = Object.freeze({
   enabled: false,
@@ -25,8 +20,7 @@ export const DEFAULT_POLICY = Object.freeze({
   /* A moment after which capture resumes. Zero means not paused; the app sets it, the collector reads it. */
   pausedUntil: 0,
   /* A year by default, so the visit log does not grow without bound. Zero keeps rows until they are cleared. */
-  retentionDays: 365,
-  exclude: Object.freeze([])
+  retentionDays: 365
 });
 
 /* A name that says it is a credential, whoever wrote it: `token`, `access_token`, `X-Amz-Security-Token`,
@@ -95,100 +89,15 @@ function whole(value, fallback, minimum) {
   return value;
 }
 
-/** One exclusion, normalised, or null when it does not name something that can be matched. */
-export function normalizeExclude(entry) {
-  if (!entry || typeof entry !== 'object') return null;
-
-  const named = entry.scope === 'subdomain' ? 'site' : entry.scope;
-  const scope = SCOPES.includes(named) ? named : null;
-  if (scope === null) return null;
-
-  const raw = typeof entry.value === 'string' ? entry.value.trim() : '';
-  if (raw === '') return null;
-
-  if (scope === 'path') {
-    /* The host is case-insensitive and the path is not, so only the host is lowered — lowering the whole value
-       made `shop.example/Orders` a rule that could never match the page it was written for. A trailing slash is
-       spelling, not a different path: `/orders/` and `/orders` are one segment rule, and keeping the slash made the
-       written rule cover only the exact URL while `/orders/42` was still collected. */
-    const url = canonicalUrl(raw.includes('://') ? raw : `https://${raw}`);
-    if (!url) return null;
-    const parsed = new URL(url);
-    const path = parsed.pathname.replace(/\/+$/, '') || '/';
-    return { scope, value: `${parsed.hostname.toLowerCase()}${path}`, ...(entry.keepRows === true ? { keepRows: true } : {}) };
-  }
-
-  /* A pasted URL brings a path, a query and sometimes a port; a host rule is about the hostname alone, and the
-     port is not part of the name the browser compares against. */
-  const host = raw
-    .toLowerCase()
-    .replace(/^[a-z][a-z0-9+.-]*:\/\//, '')
-    .replace(/[/?#].*$/, '')
-    .replace(/:\d+$/, '');
-
-  if (!host.includes('.') && host !== 'localhost') return null;
-  return { scope, value: host, ...(entry.keepRows === true ? { keepRows: true } : {}) };
-}
-
 /** A policy as the extension will hold it. Unknown fields are dropped, not carried forward. */
 export function normalizePolicy(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
-  const exclude = Array.isArray(source.exclude) ? source.exclude : [];
-
-  const seen = new Set();
-  const kept = [];
-  for (const entry of exclude) {
-    const normalized = normalizeExclude(entry);
-    if (normalized === null) continue;
-    const key = `${normalized.scope}|${normalized.value}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    kept.push(normalized);
-  }
 
   return {
     enabled: source.enabled === true,
     includeIncognito: source.includeIncognito === true,
     pausedUntil: whole(source.pausedUntil, 0, 0),
-    retentionDays: whole(source.retentionDays, DEFAULT_POLICY.retentionDays, 0),
-    exclude: kept.slice(0, MAX_EXCLUSIONS)
+    retentionDays: whole(source.retentionDays, DEFAULT_POLICY.retentionDays, 0)
   };
 }
 
-/**
- * Whether a URL is excluded.
- *
- * The match is over the host and the path, never the scheme, so an exclusion written from a plain-http visit still
- * covers the secure page — the two are the same site, and a guard that let one through would be the bug it exists
- * to prevent. A path is whole segments: excluding `/orders` must not also exclude `/orders-old`. A URL that cannot
- * be canonicalised is treated as excluded, because there is no reason to store something that can never be opened
- * again — and `capture` reaches this only after its own refusal, so the rule holds on both paths.
- */
-export function isExcluded(url, exclude = []) {
-  const canonical = canonicalUrl(url);
-  if (canonical === null) return true;
-
-  const parsed = new URL(canonical);
-  const host = parsed.hostname;
-
-  for (const entry of exclude) {
-    if (!entry) continue;
-
-    if (entry.scope === 'host' && host === entry.value) return true;
-
-    if (entry.scope === 'site' && (host === entry.value || host.endsWith(`.${entry.value}`))) return true;
-
-    if (entry.scope === 'path') {
-      const slash = entry.value.indexOf('/');
-      const entryHost = slash === -1 ? entry.value : entry.value.slice(0, slash);
-      const entryPath = slash === -1 ? '/' : entry.value.slice(slash);
-      const whole =
-        entryPath === '/' ||
-        parsed.pathname === entryPath ||
-        parsed.pathname.startsWith(`${entryPath}/`);
-      if (host === entryHost && whole) return true;
-    }
-  }
-
-  return false;
-}

@@ -104,7 +104,7 @@ import { SyncClient, SyncError, describeSyncFailure } from './sync.js';
 import { DEFAULT_VIEW, VIEW_NAMES, isView, nextView, viewToggleState } from './views.js';
 import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp } from './stamps.js';
 import { createBridge, isSnapshot } from './collector.js';
-import { DEFAULT_ORDER, ORDERS, addressLabel, barState, exclusionValue, openCounts, siteOf } from './collected.js';
+import { DEFAULT_ORDER, ORDERS, addressLabel, barState, openCounts, siteOf } from './collected.js';
 import { createVisitStore } from './visit-store.js';
 import { DAY_PARTS, deltaSummary, displayRows, findSurprise, foldVisits, inRange, legacyTotal, movers, profileSplit, rediscover, rhythmHeatmap, routines, saveWorthy, siteTimeMatrix, summariseVisits } from './visits.js';
 
@@ -382,10 +382,8 @@ const collectedList = $('collected-list');
 const collectedCount = $('collected-count');
 const collectedBar = $('collected-bar');
 const collectedBarCount = $('collected-bar-count');
-const collectedScope = $('collected-scope');
 const collectedAddButton = $('collected-add');
 const collectedDismissButton = $('collected-dismiss');
-const collectedExcludeButton = $('collected-exclude');
 const collectedLevel = $('collected-level');
 const collectedLegacy = $('collected-legacy');
 const collectedHint = $('collected-hint');
@@ -637,8 +635,6 @@ function applyAppearance() {
   /* The collected section is the same rows in the same two views, and the bar belongs to the list: toggling has to
      repaint it now rather than waiting for the next render. */
   if (state.document) renderCollected();
-  /* Rules are reference material for the table view only; the pill view stays a clean wall of pages. */
-  renderRules();
 }
 
 /**
@@ -4409,7 +4405,6 @@ function render() {
   }
 
   renderCollected();
-  renderRules();
   applyListRoles();
   updateStatusLine();
   updateViewHint(visible.length);
@@ -4630,9 +4625,9 @@ collectorBridge.onChange(() => {
   }, 200);
 });
 
-/* Everything about collection is a vault preference: whether it runs, whether private windows count, which sites
-   are excluded, and how the list is rolled up. It is sealed with the vault, travels with the phrase, and is pushed
-   to the extension whenever it changes — the page is the only writer of that policy. */
+/* Everything about collection is a vault preference: whether it runs, the retention window, automatic add and how
+   the list is rolled up. It is sealed with the vault, travels with the phrase, and is pushed to the extension
+   whenever it changes — the page is the only writer of that policy. */
 const COLLECTOR_DEFAULTS = { level: 'grouped', retentionDays: 365, autoAdd: false };
 const COLLECTOR_LEVELS = ['grouped', 'addresses', 'hosts', 'domains'];
 
@@ -4646,7 +4641,6 @@ function collectorPrefs() {
     level: COLLECTOR_LEVELS.includes(prefs.level) ? prefs.level : COLLECTOR_DEFAULTS.level,
     retentionDays: bounded(prefs.retentionDays, COLLECTOR_DEFAULTS.retentionDays),
     autoAdd: prefs.autoAdd === true,
-    exclude: Array.isArray(prefs.exclude) ? prefs.exclude : [],
     historyImportedAt: typeof prefs.historyImportedAt === 'string' ? prefs.historyImportedAt : null
   };
 }
@@ -4712,7 +4706,6 @@ function pushCollectorPolicy(attempt = 0) {
   return collectorBridge.setPolicy({
     enabled: prefs.enabled,
     includeIncognito: incognitoAllowed === true,
-    exclude: prefs.exclude,
     retentionDays: prefs.retentionDays,
     pausedUntil: pausedNow > Date.now() ? pausedNow : 0
   }).then((reply) => {
@@ -4733,8 +4726,6 @@ function pushCollectorPolicy(attempt = 0) {
 const SORT_TO_ORDER = { clicks: 'visits', lastClicked: 'recent', recent: 'recent', name: 'name' };
 
 /* The vault's words for the three exclusion scopes, used by Settings. */
-const EXCLUDE_LABELS = { site: 'the site and its subdomains', host: 'this hostname', path: 'this path and below' };
-
 function collectedOrder() {
   return SORT_TO_ORDER[sortInput.value] ?? 'visits';
 }
@@ -4804,20 +4795,20 @@ async function importProfileHistory() {
 
   /* A count this page cannot read is not an import. It used to reach the sentence as `undefined` and still stamp the
      device as "history already brought in", which then hid the row that would have tried again. */
-  const keys = ['imported', 'duplicate', 'excluded', 'invalid'];
+  const keys = ['imported', 'duplicate', 'skipped', 'invalid'];
   const usable = keys.every((key) => Number.isInteger(reply.counts[key]) && reply.counts[key] >= 0);
   if (!usable) {
     announce('The extension sent counts this page cannot read. Update it, then try again.', { duration: 8000 });
     return;
   }
 
-  const { imported, duplicate, excluded, invalid } = reply.counts;
+  const { imported, duplicate, skipped, invalid } = reply.counts;
   track('bm:history_import', 'done');
   setCollectorPrefs({ historyImportedAt: new Date().toISOString() });
   announce(
     `History: ${imported} visits brought in` +
       (duplicate ? `, ${duplicate} already in the list` : '') +
-      (excluded ? `, ${excluded} left out by your exclusions` : '') +
+      (skipped ? `, ${skipped} left out (the vault's own pages)` : '') +
       (invalid ? `, ${invalid} unreadable` : '') +
       '.'
   );
@@ -5023,7 +5014,7 @@ function updateCollectedBar(rows = collectedRows()) {
   if (!bar.showing) return;
 
 
-  for (const button of [collectedAddButton, collectedDismissButton, collectedExcludeButton]) {
+  for (const button of [collectedAddButton, collectedDismissButton]) {
     button.disabled = false;
   }
 }
@@ -5109,40 +5100,6 @@ function pickedRows() {
   return rows.filter((row) => collectedPicked.has(row.url));
 }
 
-/* One exclusion per selected row, at the scope the bar names. A path exclusion keeps the host and the path; the
-   other two keep the host alone, because that is what those scopes match. */
-async function excludeMany(rows, scope) {
-  const entries = new Map();
-  for (const row of rows) {
-    /* “Site and subdomains” is the registrable site, not the host the visit happened on; a path drops its trailing
-       slash. Both rules live in `exclusionValue` so the extension's matching has one spelling to expect. */
-    const value = exclusionValue(row.url, scope) || hostOf(row.url);
-    entries.set(`${scope}|${value}`, { scope, value });
-  }
-
-  const values = [...entries.values()];
-  const choice = await askKeepOrDelete(values.length === 1 ? values[0].value : `${values.length} sites`);
-  if (choice === null) return;
-  const keepRows = choice === 'keep';
-  const rules = [...collectorPrefs().exclude];
-  for (const entry of values) {
-    if (rules.some((rule) => rule.scope === entry.scope && rule.value === entry.value)) continue;
-    rules.push({ ...entry, ...(keepRows ? { keepRows: true } : {}) });
-  }
-
-  /* Through `setCollectorPrefs`, not the bridge alone: the rule has to live in the vault, or the next policy push
-     (any preference change) sends the old list and the exclusion quietly disappears. */
-  setCollectorPrefs({ exclude: rules });
-  collectedPicked.clear();
-  updateCollectedBar();
-  void loadCollected();
-  announce(
-    keepRows
-      ? `No longer collecting ${values.length} ${values.length === 1 ? 'site' : 'sites'}. What was counted stays.`
-      : `No longer collecting ${values.length} ${values.length === 1 ? 'site' : 'sites'}, and the counted visits are deleted.`
-  );
-}
-
 collectedBar.addEventListener('click', (event) => {
   const picked = pickedRows();
   if (picked.length === 0) return;
@@ -5180,9 +5137,6 @@ collectedBar.addEventListener('click', (event) => {
     return;
   }
 
-  if (event.target === collectedExcludeButton) {
-    void excludeMany(picked, collectedScope.value);
-  }
 });
 
 collectedLevel?.addEventListener('change', () => {
@@ -5207,42 +5161,6 @@ collectedList.addEventListener('change', (event) => {
   else collectedPicked.delete(box.dataset.pick);
   updateCollectedBar();
 });
-
-/* ---- exclusions, where the list is ------------------------------------------------------- */
-
-const rulesSection = $('rules');
-const rulesList = $('rules-list');
-
-function exclusionRow(rule) {
-  return el('div', { class: 'settings-item settings-rule' }, [
-    el('strong', { text: rule.value }),
-    el('span', {
-      text: `never collect ${rule.scope === 'path' ? 'this path' : rule.scope === 'host' ? 'this hostname' : 'this site'}${
-        rule.keepRows ? ' · what was counted stays' : ''
-      }`
-    }),
-    el('span', { class: 'rule-tools' }, [
-      ruleRemove(`Stop excluding ${rule.value}`, () => {
-        setCollectorPrefs({ exclude: collectorPrefs().exclude.filter((entry) => entry !== rule) });
-      })
-    ])
-  ]);
-}
-
-function renderRules() {
-  if (!rulesSection) return;
-  const prefs = collectorPrefs();
-  if (!state.document || !collectorPresent || currentView !== 'list') {
-    rulesSection.hidden = true;
-    return;
-  }
-  rulesList.replaceChildren(
-    ...(prefs.exclude.length > 0
-      ? prefs.exclude.map(exclusionRow)
-      : [el('p', { class: 'field-hint', text: 'Nothing is excluded. Every visit is kept on this device until you clear it.' })])
-  );
-  rulesSection.hidden = false;
-}
 
 function renderLegacyBlock() {
   if (!collectedLegacy) return;
@@ -5638,8 +5556,8 @@ function renderCollected() {
 
   if (collectedHint) {
     collectedHint.textContent = prefs.autoAdd
-      ? 'Kept by the browser extension: one row per visit with its address and time. Automatic add is on — each new visit is saved in this vault while it is open and unlocked. The ⋯ menu on a row can stop its site or remove it.'
-      : 'Kept by the browser extension: one row per visit with its address and time. Visits stay in this browser until you add them. The ⋯ menu on a row can stop its site or remove it.';
+      ? 'Kept by the browser extension: one row per visit with its address and time. Automatic add is on — each new visit is saved in this vault while it is open and unlocked. The ⋯ menu on a row can remove it.'
+      : 'Kept by the browser extension: one row per visit with its address and time. Visits stay in this browser until you add them. The ⋯ menu on a row can remove it.';
   }
 
   renderLegacyBlock();
@@ -5649,9 +5567,6 @@ function renderCollected() {
     collectedCount.textContent = '';
     collectedPicked.clear();
     updateCollectedBar(rows);
-    /* The rules are drawn only in render(), and an answer from the extension may arrive after it: a person with no
-       collected rows would never see the section at all until they changed something. */
-    renderRules();
     return;
   }
 
@@ -5686,7 +5601,6 @@ function renderCollected() {
     totals.total
   } ${totals.total === 1 ? 'visit' : 'visits'}`;
   updateCollectedBar(rows);
-  renderRules();
   applyListRoles();
 }
 
@@ -5758,35 +5672,9 @@ function closeCollectedMenu() {
  * exclusion covers, the counts already collected under it go with it, which is why the question says so before it is
  * answered.
  */
-/* Two answers, because they are two different decisions: stop counting it, and — separately — whether the visits
-   already counted under it should go. The row menu and the bar ask the same question with the same words. */
-function askKeepOrDelete(value) {
-  return new Promise((resolve) => {
-    const finish = (choice) => {
-      closeModal();
-      resolve(choice);
-    };
-    const keep = el('button', { class: 'button button-quiet', type: 'button', text: 'Keep what is there' });
-    const drop = el('button', { class: 'button button-danger', type: 'button', text: 'Delete what is there' });
-    keep.addEventListener('click', () => finish('keep'));
-    drop.addEventListener('click', () => finish('delete'));
-    openModal({
-      title: `Never collect ${value}?`,
-      body: [
-        el('p', {
-          class: 'modal-note',
-          text: 'The rule stops counting it from now on. What was already counted is a separate question — keeping it leaves the visits in the collected list; deleting them removes those rows on this device. Bookmarks in your vault are untouched either way.'
-        })
-      ],
-      actions: [keep, drop]
-    });
-  });
-}
-
 function openCollectedMenu(button, row) {
   const url = row.dataset.url;
   const host = row.dataset.host || hostOf(url);
-  const site = siteOf(host);
   const label = row.dataset.label || host;
   const visits = Number(row.dataset.visits) || 0;
 
@@ -5805,25 +5693,12 @@ function openCollectedMenu(button, row) {
   };
 
   
-  const stop = async (scope, value) => {
-    const choice = await askKeepOrDelete(value);
-    if (choice === null) return;
-    const keepRows = choice === 'keep';
-    setCollectorPrefs({
-      exclude: [...collectorPrefs().exclude, { scope, value, ...(keepRows ? { keepRows: true } : {}) }]
-    });
-    await loadCollected();
-    announce(keepRows ? `No longer collecting ${value}. The visits already counted stay.` : `No longer collecting ${value}, and its counted visits are deleted.`);
-  };
-
   const menu = el('div', { class: 'row-menu', role: 'menu', 'aria-label': `Actions for ${label}` }, [
     /* A sighted reader gets one line naming the row; the menu's own accessible name already carries it. */
     el('p', { class: 'row-menu-title', 'aria-hidden': 'true', text: label }),
     entry('Add to vault', `${visits} ${visits === 1 ? 'visit' : 'visits'} travel with it`, () =>
       approveCollected(url, visits, label)
     ),
-    entry(`Never collect ${site}`, 'the site and every subdomain', () => stop('site', site), { danger: true }),
-    entry(`Never collect ${host}`, 'this hostname only', () => stop('host', host), { danger: true }),
     entry('Remove from collected', 'forget these visits on this device', async () => {
       await collectorBridge.dismiss([url]);
       await loadCollected();
@@ -7605,40 +7480,6 @@ function openSettings() {
     return button;
   };
 
-  const askForRule = async ({ title, fieldLabel, placeholder, options, selectLabel, confirmLabel }) => {
-    const field = el('input', { type: 'text', placeholder, 'aria-label': fieldLabel });
-    /* The select has no visible label of its own — the dialog title is the question — so it carries
-       the same kind of name the field does, instead of being announced as "combo box" and nothing. */
-    const select = el('select', { 'aria-label': selectLabel }, options.map(([value, text]) => el('option', { value, text })));
-    const sure = await askModal({ title, body: [field, select], confirmLabel });
-    if (!sure) return null;
-
-    const value = field.value.trim().toLowerCase();
-    if (value === '') return null;
-    return { value, choice: select.value };
-  };
-
-  async function addExclusion() {
-    const answer = await askForRule({
-      title: 'Never collect this',
-      fieldLabel: 'Site, hostname or path',
-      placeholder: 'bank.example',
-      options: [
-        ['site', 'The site and every subdomain'],
-        ['host', 'Exactly this hostname'],
-        ['path', 'This hostname and this path']
-      ],
-      selectLabel: 'What to exclude',
-      confirmLabel: 'Exclude'
-    });
-    if (answer === null) return;
-
-    setCollectorPrefs({
-      exclude: [...collector.exclude, { scope: answer.choice, value: answer.value }]
-    });
-    repaintSettings();
-  }
-
   /* A fact about the account, not an action: no press, and a dash where the vault has no such
      moment. Both are read on this device's clock, so the hour is the hour the owner sees. The
      value element is kept so it can be filled when the account answers later. */
@@ -7927,23 +7768,6 @@ function openSettings() {
               void importProfileHistory();
             }
           )
-        ]),
-        heading('Exclusions'),
-        el('div', { class: 'settings-list' }, [
-          ...collector.exclude.map((rule) => {
-            const row = el('div', { class: 'settings-item settings-rule' }, [
-              el('strong', { text: rule.value }),
-              el('span', { text: `never collect — ${EXCLUDE_LABELS[rule.scope] ?? rule.scope}` })
-            ]);
-            row.append(
-              collectorRemove(`Stop excluding ${rule.value}`, () => {
-                setCollectorPrefs({ exclude: collector.exclude.filter((entry) => entry !== rule) });
-                row.remove();
-              })
-            );
-            return row;
-          }),
-          item('Exclude a site or a page', 'Never collect a site, a hostname, or one path.', addExclusion)
         ]),
         heading('Danger'),
         el('div', { class: 'settings-list settings-danger' }, [

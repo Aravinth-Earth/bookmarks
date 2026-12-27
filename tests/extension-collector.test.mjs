@@ -126,26 +126,6 @@ test('a pause stops new visits and ends by itself', async () => {
   assert.equal(await collector.capture('https://a.example/x'), 'captured');
 });
 
-test('an excluded site is refused, and an exclusion sweeps the visits already held', async () => {
-  const { collector, enable } = build();
-  await enable();
-  await collector.capture('https://bank.example/one');
-  await collector.capture('https://other.example/two');
-  await collector.setPolicy({ exclude: [{ scope: 'site', value: 'bank.example' }] });
-  assert.equal(await collector.capture('https://secure.bank.example/x'), 'excluded');
-  const { visits } = await collector.list();
-  assert.deepEqual(visits.map((visit) => visit.url), ['https://other.example/two']);
-});
-
-test('an exclusion with keepRows stops new visits and keeps what was there', async () => {
-  const { collector, enable } = build();
-  await enable();
-  await collector.capture('https://bank.example/one');
-  await collector.exclude([{ scope: 'site', value: 'bank.example' }], { keep: true });
-  assert.equal(await collector.capture('https://bank.example/two'), 'excluded');
-  assert.equal((await collector.list()).visits.length, 1);
-});
-
 test('legacy rows are kept once, marked legacy, and never expanded into visits', async () => {
   const persistent = memory();
   await persistent.put('u:https://old.example/', {
@@ -282,28 +262,28 @@ test('imported visits are appended once per browser visit id', async () => {
     { url: 'https://a.example/x', visitedMs: 1_700_000_000_000, visitId: 11 },
     { url: 'https://a.example/x', visitedMs: 1_700_000_500_000, visitId: 12 }
   ]);
-  assert.deepEqual(first.counts, { imported: 2, duplicate: 0, excluded: 0, invalid: 0 });
+  assert.deepEqual(first.counts, { imported: 2, duplicate: 0, skipped: 0, invalid: 0 });
 
   const again = await collector.importVisits([
     { url: 'https://a.example/x', visitedMs: 1_700_000_000_000, visitId: 11 },
     { url: 'https://a.example/x', visitedMs: 1_700_000_900_000, visitId: 13 }
   ]);
-  assert.deepEqual(again.counts, { imported: 1, duplicate: 1, excluded: 0, invalid: 0 });
+  assert.deepEqual(again.counts, { imported: 1, duplicate: 1, skipped: 0, invalid: 0 });
   const { visits } = await collector.list();
   assert.equal(visits.length, 3);
   assert.equal(visits.filter((visit) => visit.source === 'import').length, 3);
 });
 
-test('an imported visit is subject to the same exclusions and refusals as a live one', async () => {
-  const { collector, enable } = build();
-  await enable({ exclude: [{ scope: 'site', value: 'bank.example' }] });
+test('an imported visit is subject to the same refusals as a live one, and the vault skips its own pages', async () => {
+  const collector = createCollector({ persistent: memory(), now: () => 1_700_000_000_000, skipHosts: ['http://127.0.0.1'] });
+  await collector.setPolicy({ enabled: true });
   const { counts } = await collector.importVisits([
-    { url: 'https://bank.example/x', visitedMs: 1_700_000_000_000, visitId: 1 },
+    { url: 'http://127.0.0.1:8791/x', visitedMs: 1_700_000_000_000, visitId: 1 },
     { url: 'chrome://settings', visitedMs: 1_700_000_000_000, visitId: 2 },
     { url: 'https://a.example/x', visitedMs: Number.NaN, visitId: 3 },
     { url: 'https://a.example/x', visitedMs: 1_700_000_000_000, visitId: 4 }
   ]);
-  assert.deepEqual(counts, { imported: 1, duplicate: 0, excluded: 1, invalid: 2 });
+  assert.deepEqual(counts, { imported: 1, duplicate: 0, skipped: 1, invalid: 2 });
 });
 
 test('an import with the policy off writes nothing', async () => {

@@ -138,28 +138,6 @@ test('dismissing a row removes it and leaves the vault alone', async ({ page, co
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(0);
 });
 
-test('an exclusion stops collection and takes the rows it covered with it', async ({ page, context }) => {
-  await createVault(page);
-  await enableCollection(page);
-  await showCollectedAs(page, 'addresses');
-
-  await visit(context, '/excluded-page');
-  await expectCollectedCount(page, 1);
-
-  const modal = await openSettings(page);
-  await (await settingsItem(modal, /exclude a site or a page/i)).click();
-  await page.locator('#modal-root input[type=text]').fill('e2e.local');
-  await page.locator('#modal-root select').selectOption('site');
-  await page.locator('#modal-root').getByRole('button', { name: /^exclude$/i }).click();
-  await closeSettings(page);
-
-  await expect(page.locator('#collected')).toBeHidden({ timeout: 20_000 });
-
-  await visit(context, '/after-exclusion');
-  await page.waitForTimeout(4_000);
-  await expect(page.locator('#collected')).toBeHidden();
-});
-
 test('the grouped view nests site, host and page, and the rollup switches without losing visits', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);

@@ -75,13 +75,6 @@ test('a sheet that asks for the phrase keeps its confirmation above the bar', ()
   );
 });
 
-test('the collected bar exclusion goes through the vault, not the bridge alone', () => {
-  const exclude = body(APP, 'excludeMany');
-  assert.match(exclude, /askKeepOrDelete\(/, 'keep or delete is asked');
-  assert.match(exclude, /setCollectorPrefs\(\s*\{\s*exclude/, 'the rule is written into the vault');
-  assert.doesNotMatch(exclude, /collectorBridge\.exclude\(/, 'the bridge-only path is what let the next push erase it');
-});
-
 test('one screen asks for an add once', () => {
   const form = body(APP, 'setAddForm');
   assert.match(form, /textContent = open \? 'Close' : 'Add'/);
@@ -96,19 +89,6 @@ test('the count follows the text size with the name', () => {
   }
 });
 
-test('the rules section appears when the extension answers, not only on the next render', () => {
-  const collected = body(APP, 'renderCollected');
-  assert.match(collected, /renderRules\(\)/, 'the collected paint also paints the rules');
-  assert.ok((collected.match(/renderRules\(\)/g) ?? []).length >= 2, 'both the empty and the drawn paths');
-});
-
-test('an exclusion row removes the exclusion and keeps the list in step', () => {
-  const row = body(APP, 'exclusionRow');
-  assert.match(row, /ruleRemove\(/, 'an exclusion row carries Remove');
-  assert.match(row, /setCollectorPrefs\(\{ exclude:/, 'removing rewrites the exclusion list');
-  assert.doesNotMatch(APP, /function ruleRow\(/, 'the recording-rule row is gone');
-});
-
 test('a rule row gives its explanation the full card on a phone', () => {
   assert.match(
     CSS,
@@ -120,11 +100,6 @@ test('a rule row gives its explanation the full card on a phone', () => {
     /\.settings-rule > \.rule-tools\s*\{[^}]*grid-column: 2/,
     'the tools stay beside the site name'
   );
-});
-
-test('an exclusion keeps its keep choice in the row text', () => {
-  const row = body(APP, 'exclusionRow');
-  assert.match(row, /rule\.keepRows \? ' · what was counted stays'/, 'the keep choice is still named');
 });
 
 test('a preference that changes the pane status repaints it', () => {
@@ -141,14 +116,6 @@ test('two pages of one host are told apart in the pills view', () => {
   assert.match(paint, /currentView === 'pills' && repeated\.has\(pillName\(row\)\)/, 'the pill view knows which names repeat');
   const row = body(APP, 'collectedRowFor');
   assert.match(row, /disambiguate \? item\.label : host/, 'a repeated host names the page itself');
-});
-
-test('the settings pane lists exclusions and repaints in place', () => {
-  const settings = body(APP, 'openSettings');
-  assert.match(settings, /heading\('Exclusions'\)/, 'exclusions have their own heading');
-  assert.match(settings, /collector\.exclude\.map/, 'each exclusion is drawn');
-  assert.match(settings, /repaintSettings\(\)/, 'and the pane is redrawn in place');
-  assert.doesNotMatch(settings, /addSiteRule/, 'no recording rule is offered');
 });
 
 test('the collected checkbox is a 24 px target around a 13 px box', () => {
@@ -215,20 +182,6 @@ test('a tab whose vault was cleared by another tab asks to create, not to unlock
 test('the collector defaults keep the grouped view and the year-long retention window', () => {
   assert.match(APP, /const COLLECTOR_DEFAULTS = \{ level: 'grouped', retentionDays: 365, autoAdd: false \}/);
   assert.doesNotMatch(APP, /maxEntries|dailyCap|minVisits/, 'no recording rule or visit floor is left');
-});
-
-test('the bar writes its exclusions through the one function that knows the scopes', () => {
-  const exclude = body(APP, 'excludeMany');
-  /* Site → the registrable site, path → no trailing slash: both are in `exclusionValue`, and its behaviour is
-     tested in collected.test.mjs. */
-  assert.match(exclude, /exclusionValue\(row\.url, scope\)/);
-});
-
-test('an exclusion saved from Settings stays on the pane that asked for it', () => {
-  const settings = body(APP, 'openSettings');
-  const exclusion = settings.slice(settings.indexOf('async function addExclusion'), settings.indexOf('async function addExclusion') + 900);
-  assert.doesNotMatch(exclusion, /modal\.close\(\)/, 'adding an exclusion does not shut the page and clear its route');
-  assert.match(settings, /repaintSettings\(\)/, 'the pane is redrawn in place');
 });
 
 test('an extension from another protocol version is named as out of date', () => {

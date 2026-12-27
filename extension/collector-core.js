@@ -21,7 +21,7 @@
  * makes "collected links are local only" true without a single conditional about sync.
  */
 
-import { canonicalUrl, DEFAULT_POLICY, isExcluded, normalizePolicy } from './policy.js';
+import { canonicalUrl, DEFAULT_POLICY, normalizePolicy } from './policy.js';
 
 export const MAX_VISIT_ROWS = 10_000_000;
 
@@ -168,29 +168,6 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     return byUrl;
   }
 
-  /** Delete the visits and legacy rows an exclusion covers, unless the exclusion said to keep what is there. */
-  async function sweepExclusions(policy) {
-    const blocking = (policy.exclude ?? []).filter((entry) => entry?.keepRows !== true);
-    if (blocking.length === 0) return 0;
-
-    const gone = [];
-    for (const visit of await readVisits()) {
-      if (isExcluded(visit.url, blocking)) gone.push(`${VISIT_PREFIX}${visit.seq}`);
-    }
-    const legacy = await readLegacy();
-    for (const url of Object.keys(legacy)) {
-      if (isExcluded(url, blocking)) gone.push(legacyKey(url));
-    }
-
-    if (gone.length > 0) {
-      const visitKeys = gone.filter((key) => key.startsWith(VISIT_PREFIX));
-      const legacyKeys = gone.filter((key) => key.startsWith(LEGACY_PREFIX));
-      if (visitKeys.length > 0) await visits.removeMany(visitKeys);
-      if (legacyKeys.length > 0) await persistent.removeMany(legacyKeys);
-    }
-    return gone.length;
-  }
-
   /**
    * One visit. Returns a word, never throws: a tab event handler that throws is a tab the person cannot use, and a
    * refusal here is an answer, not an error.
@@ -204,7 +181,6 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     if (seen === null) return 'invalid';
     if (isSkipped(seen)) return 'skipped';
     if (incognito && !policy.includeIncognito) return 'incognito';
-    if (isExcluded(seen, policy.exclude)) return 'excluded';
 
     const seq = (await headSeq()) + 1;
     await visits.putMany({
@@ -221,16 +197,13 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     return 'captured';
   }
 
-  /** What the page shows: the derived per-address rows at or above the visit floor. */
+  /** What the page shows: the derived per-address rows for every visit on the store. */
   async function listInner() {
     const policy = await readPolicy();
     const legacy = await readLegacy();
-    const blocking = (policy.exclude ?? []).filter((entry) => entry?.keepRows !== true);
-    const visitList = (await readVisits()).filter((visit) => !isExcluded(visit.url, blocking));
+    const visitList = await readVisits();
     const promoted = await readPromoted();
-    const items = [...deriveItems(visitList, legacy, promoted).values()]
-      .filter((item) => !isExcluded(item.url, blocking))
-      .map((item) => ({ ...item }));
+    const items = [...deriveItems(visitList, legacy, promoted).values()].map((item) => ({ ...item }));
 
     return { policy, items, visits: visitList, seq: await headSeq() };
   }
@@ -308,7 +281,7 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
    * import idempotent, so re-running a history import adds only what is new. Returns counts, never throws.
    */
   async function importVisitsInner(entries) {
-    const counts = { imported: 0, duplicate: 0, excluded: 0, invalid: 0 };
+    const counts = { imported: 0, duplicate: 0, skipped: 0, invalid: 0 };
     const policy = await readPolicy();
     if (!policy.enabled) return { counts };
 
@@ -326,11 +299,7 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
         continue;
       }
       if (isSkipped(seen)) {
-        counts.excluded += 1;
-        continue;
-      }
-      if (isExcluded(seen, policy.exclude)) {
-        counts.excluded += 1;
+        counts.skipped += 1;
         continue;
       }
 
@@ -369,27 +338,10 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     return { counts };
   }
 
-  /**
-   * Change the policy and apply its exclusions to what is already held: an exclusion that only stopped future
-   * visits would leave the visits the person just decided to hide in the list. A change of grouping is not a
-   * policy change at all — nothing is stored per rule.
-   */
+  /** Change the policy: what counts, whether private windows count, the pause and the retention window. */
   async function setPolicyInner(patch) {
     const current = await readPolicy();
-    const next = await writePolicy({ ...current, ...(patch && typeof patch === 'object' ? patch : {}) });
-    await sweepExclusions(next);
-    return next;
-  }
-
-  async function excludeInner(entries, { keep = false } = {}) {
-    const current = await readPolicy();
-    const added = Array.isArray(entries) ? entries : [];
-    const next = await writePolicy({
-      ...current,
-      exclude: [...current.exclude, ...added.map((entry) => (keep ? { ...entry, keepRows: true } : entry))]
-    });
-    await sweepExclusions(next);
-    return next;
+    return writePolicy({ ...current, ...(patch && typeof patch === 'object' ? patch : {}) });
   }
 
   /**
@@ -428,7 +380,6 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
    */
   async function tidyInner() {
     const policy = await readPolicy();
-    await sweepExclusions(policy);
 
     let visitList = await readVisits();
     if (policy.retentionDays > 0) {
@@ -558,7 +509,6 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     importVisits: (entries) => exclusive(() => importVisitsInner(entries)),
     dismiss: (urls) => exclusive(() => forgetInner(urls)),
     setPolicy: (patch) => exclusive(() => setPolicyInner(patch)),
-    exclude: (entries, options) => exclusive(() => excludeInner(entries, options)),
     clear: () => exclusive(() => clearInner()),
     tidy: () => exclusive(() => tidyInner())
   };
