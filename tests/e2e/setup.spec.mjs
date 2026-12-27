@@ -33,9 +33,9 @@ test('an install link opens the vault and asks before anything is counted', asyn
   await page.goto(SETUP);
   await unlockVault(page, phrase);
 
-  await expect(page.getByRole('dialog', { name: 'Set up collected links' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Collect on this device' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Keep it off' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Bring in this browser’s history?' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Bring in history' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Not now' })).toBeVisible();
 
   /* The address bar is cleaned at once: a reload is a page load, and must not ask a second time. */
   expect(page.url()).not.toContain('collector=');
@@ -46,15 +46,12 @@ test('answering the question turns collection on and asks for the defaults', asy
 
   await page.goto(SETUP);
   await unlockVault(page, phrase);
-  await page.getByRole('button', { name: 'Collect on this device' }).click();
+  await page.getByRole('button', { name: 'Not now' }).click();
 
-  const defaults = page.getByRole('dialog', { name: 'What will it keep?' });
-  await expect(defaults).toBeVisible();
-  /* The dialog says what a visit keeps and asks whether private windows count; grouping is chosen later. */
-  await expect(defaults.getByText('Include private windows')).toBeVisible();
-
-  await defaults.getByRole('button', { name: 'Done' }).click();
-  await expect(defaults).toBeHidden();
+  const choice = page.getByRole('dialog', { name: 'Save future visits in this vault?' });
+  await expect(choice).toBeVisible();
+  await choice.getByRole('button', { name: 'Collect and add to the vault' }).click();
+  await expect(choice).toBeHidden();
 
   /* What the extension now believes, read from its own storage. */
   await expect.poll(async () => (await extensionPolicy(context))?.enabled).toBe(true);

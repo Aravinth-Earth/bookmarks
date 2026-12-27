@@ -87,8 +87,9 @@ the vault already decided instead of starting from the defaults.
 
 ## Private windows
 
-Off by default, and it takes two steps: allow this extension in Incognito at `brave://extensions` → Details, **and**
-turn on **Include private windows** in the vault's Settings → Collected links.
+Off by default, and the browser's own setting decides it: allow this extension in private windows at
+`brave://extensions` → Details (**Allow in Incognito**) or `about:addons` → Permissions in Firefox. Once allowed
+there, a private-window visit is counted like any other.
 
 ## Exporting and restoring
 

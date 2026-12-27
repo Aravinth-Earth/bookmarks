@@ -492,9 +492,9 @@ test('the settings sheet names every control, including the collected-link ones'
   const names = (await axTree(page)).map((node) => node.name);
   for (const wanted of [
     'Show collected links as',
-    'Include private windows',
+    'Private windows',
     'Pause collecting',
-    'Show rows seen at least',
+    'Keep collected links for',
     'Exclude a site or a page'
   ]) {
     expect(

@@ -27,8 +27,8 @@ export const EXTENSION_RELEASE = {
   version: EXTENSION_VERSION,
   date: '2026-12-27',
   file: EXTENSION_FILE,
-  bytes: 90403,
-  sha256: '63243778bd37589a432bcdd3cbc2026a88fb3125436deef76f96b3b95d492e6b',
+  bytes: 90478,
+  sha256: '85c35900ca9ae99134b10e0bd7c597dd55cdb289356334259b92a33451d1fd3c',
   tag: EXTENSION_TAG,
   page: `https://github.com/${EXTENSION_REPO}/releases/tag/${EXTENSION_TAG}`,
   download: `https://github.com/${EXTENSION_REPO}/releases/download/${EXTENSION_TAG}/${EXTENSION_FILE}`

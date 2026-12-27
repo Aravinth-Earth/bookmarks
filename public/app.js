@@ -388,6 +388,7 @@ const collectedDismissButton = $('collected-dismiss');
 const collectedExcludeButton = $('collected-exclude');
 const collectedLevel = $('collected-level');
 const collectedLegacy = $('collected-legacy');
+const collectedHint = $('collected-hint');
 const insightsButton = $('insights-button');
 const insightsView = $('insights-view');
 const insightsBody = $('insights-body');
@@ -2647,6 +2648,8 @@ function enter({
   searchInput.value = '';
 
   render();
+  /* The browser's own allowance decides whether private windows count, so it is asked before the policy goes out. */
+  void loadIncognitoState();
   /* The policy reaches the extension on the first paint, not on the first change: the default rules are part of it, and
      a vault opened today should count github and youtube the way the list is already drawing them. */
   pushCollectorPolicy();
@@ -2701,80 +2704,140 @@ function takeCollectorSetupLink() {
 function maybeCollectorSetup() {
   if (!collectorSetupPending || !state.document) return;
   collectorSetupPending = false;
-  askAboutCollection();
+  void startCollectionOnboarding();
 }
 
-function askAboutCollection() {
-  const modal = openModal({
-    title: 'Set up collected links',
+/**
+ * The one collection question, asked once the vault exists: bring in this browser's history, then say what a
+ * future page should do. Private windows are the browser's own setting — the page offers no toggle for them.
+ */
+async function startCollectionOnboarding() {
+  if (!state.document) return;
+
+  await loadCollected();
+
+  if (!collectorPresent) {
+    const modal = openModal({
+      title: 'Set up collection',
+      body: [
+        el('p', {
+          text: 'The companion extension “Bookmarks — collected links” keeps one row per visit: the address of the ' +
+            'page and the moment it opened. It stays on this device.'
+        }),
+        el('p', {
+          text: 'Private windows are counted only if you allow the extension in private windows in the browser’s own ' +
+            'extensions page.'
+        }),
+        collectorOutdated
+          ? el('p', {
+              text: 'The extension in this browser is older than this page — update it from the releases page, then reload.'
+            })
+          : el('p', {}, [
+              el('a', {
+                href: '/docs/releases',
+                target: '_blank',
+                rel: 'noopener',
+                text: 'Install steps for Chrome, Brave and Firefox'
+              })
+            ])
+      ],
+      actions: [
+        el('button', {
+          class: 'button button-quiet',
+          type: 'button',
+          text: 'Skip for now',
+          onclick: () => {
+            track('bm:handoff', 'declined');
+            modal.close();
+          }
+        }),
+        el('button', {
+          class: 'button button-primary',
+          type: 'button',
+          text: 'Check again',
+          onclick: () => {
+            modal.close();
+            void startCollectionOnboarding();
+          }
+        })
+      ]
+    });
+    return;
+  }
+
+  const historyModal = openModal({
+    title: 'Bring in this browser’s history?',
     body: [
       el('p', {
-        text: '“Bookmarks — collected links” is installed. It can keep each page this browser opens with the moment ' +
-          'it opened, so the pages you really use are here to keep.'
+        text: 'Every page in this browser’s history has an address and a time. Bringing them in keeps one row per visit ' +
+          'with its moment, with no limit — the same rows a page you open from now on will make.'
       }),
-      el('ul', {}, [
-        el('li', { text: 'The address and the time of each visit: no titles, no page contents, no referrer.' }),
-        el('li', {
-          text: 'It stays on this device. Nothing reaches this vault until you add it, and nothing leaves the device ' +
-            'at all.'
-        }),
-        el('li', { text: 'All of it can be changed or cleared later, in Settings.' })
-      ])
+      el('p', { text: 'The extension asks for the history permission on its own page, once.' })
     ],
     actions: [
       el('button', {
         class: 'button button-quiet',
         type: 'button',
-        text: 'Keep it off',
+        text: 'Not now',
         onclick: () => {
-          track('bm:handoff', 'declined');
-          modal.close();
+          historyModal.close();
+          askAboutAutoAdd();
         }
       }),
       el('button', {
         class: 'button button-primary',
         type: 'button',
-        text: 'Collect on this device',
+        text: 'Bring in history',
         onclick: () => {
-          track('bm:handoff', 'enabled');
-          modal.close();
-          askAboutDefaults();
+          historyModal.close();
+          void (async () => {
+            await importProfileHistory();
+            askAboutAutoAdd();
+          })();
         }
       })
     ]
   });
 }
 
-/** The one choice worth asking beside the switch: whether private windows count too. */
-function askAboutDefaults() {
-  setCollectorPrefs({ enabled: true });
-
-  const privateBox = el('input', { type: 'checkbox' });
-  privateBox.checked = collectorPrefs().includeIncognito;
-  privateBox.addEventListener('change', () => setCollectorPrefs({ includeIncognito: privateBox.checked }));
-
+/** Whether a new visit is saved straight into the vault while it is open, or waits in this browser. */
+function askAboutAutoAdd() {
   const modal = openModal({
-    title: 'What will it keep?',
+    title: 'Save future visits in this vault?',
     body: [
       el('p', {
-        text: 'Every page you open is kept as one visit, with its address and the moment it happened. The list groups ' +
-          'them by site, hostname and page when you read it, and you can choose a different grouping in the list. ' +
-          'A site, a hostname or a path can be left out entirely.'
-      }),
-      el('label', { class: 'settings-item settings-control' }, [
-        el('strong', { text: 'Include private windows' }),
-        el('span', { text: 'The browser also has to allow this extension in private windows.' }),
-        privateBox
-      ])
+        text: 'While this vault is open and unlocked, each new page you open can be saved here straight away with its ' +
+          'time. With automatic add off, new visits stay in this browser until you add them.'
+      })
     ],
     actions: [
       el('button', {
+        class: 'button button-quiet',
+        type: 'button',
+        text: 'Not now',
+        onclick: () => {
+          track('bm:handoff', 'declined');
+          modal.close();
+        }
+      }),
+      el('button', {
+        class: 'button button-quiet',
+        type: 'button',
+        text: 'Collect, keep in the browser only',
+        onclick: () => {
+          setCollectorPrefs({ enabled: true, autoAdd: false });
+          modal.close();
+          announce('Collection is on. Visits stay in this browser until you add them.');
+        }
+      }),
+      el('button', {
         class: 'button button-primary',
         type: 'button',
-        text: 'Done',
+        text: 'Collect and add to the vault',
         onclick: () => {
+          setCollectorPrefs({ enabled: true, autoAdd: true });
           modal.close();
-          announce('Collection is on. Open a page and it appears below.');
+          announce('Collection is on. Each new visit is saved in this vault.');
         }
       })
     ]
@@ -3769,6 +3832,7 @@ async function commitNewVault(prepared) {
   });
   announce('Vault created. Add a bookmark, or import a file from Settings.');
   maybeAskUsage();
+  void startCollectionOnboarding();
 }
 
 function pickFile(accept) {
@@ -4512,7 +4576,6 @@ function collectorPrefs() {
 
   return {
     enabled: prefs.enabled === true,
-    includeIncognito: prefs.includeIncognito === true,
     grouped: prefs.grouped === true,
     level: COLLECTOR_LEVELS.includes(prefs.level) ? prefs.level : COLLECTOR_DEFAULTS.level,
     retentionDays: bounded(prefs.retentionDays, COLLECTOR_DEFAULTS.retentionDays),
@@ -4582,7 +4645,7 @@ function pushCollectorPolicy(attempt = 0) {
   const prefs = collectorPrefs();
   void collectorBridge.setPolicy({
     enabled: prefs.enabled,
-    includeIncognito: prefs.includeIncognito,
+    includeIncognito: incognitoAllowed === true,
     exclude: prefs.exclude,
     retentionDays: prefs.retentionDays,
     pausedUntil: pausedNow > Date.now() ? pausedNow : 0
@@ -4631,8 +4694,11 @@ async function loadIncognitoState() {
     : reply.allowed === true
       ? 'Allowed: visits in private windows are counted like any other.'
       : reply.allowed === false
-        ? 'Off. Turn on “Allow in Incognito” in the browser’s extensions page to count them.'
+        ? 'Not counted. Allow this extension in private windows in the browser’s extensions page to count them.'
         : 'The extension did not say. Open its page from the browser’s extensions list to check.';
+  /* The extension only counts a private window when the browser allows it and the policy says so: the browser's
+     answer is the switch, so the policy is pushed again now that the answer is in. */
+  if (state.document) pushCollectorPolicy();
   if (settingsPageOpen) repaintSettings();
   else render();
 }
@@ -5497,6 +5563,12 @@ function renderCollected() {
 
   collectedList.dataset.view = currentView;
   collected.hidden = rows.length === 0 && legacy.visits === 0;
+
+  if (collectedHint) {
+    collectedHint.textContent = prefs.autoAdd
+      ? 'Kept by the browser extension: one row per visit with its address and time. Automatic add is on — each new visit is saved in this vault while it is open and unlocked. The ⋯ menu on a row can stop its site or remove it.'
+      : 'Kept by the browser extension: one row per visit with its address and time. Visits stay in this browser until you add them. The ⋯ menu on a row can stop its site or remove it.';
+  }
 
   renderLegacyBlock();
 
@@ -7724,25 +7796,20 @@ function openSettings() {
           ]);
         })(),
         item(
-          'Incognito',
-          incognitoNote ?? 'Checking whether this browser allows the extension in Incognito…',
+          'Private windows',
+          incognitoAllowed === true
+            ? 'Allowed: a visit in a private window is counted like any other. To stop, turn off “Allow in private windows” in the browser’s extensions page.'
+            : incognitoAllowed === false
+              ? 'Not counted. To count private-window visits, allow this extension in private windows in the browser’s extensions page (brave://extensions → Details), then reload this page.'
+              : incognitoNote ?? 'Checking whether this browser allows the extension in private windows…',
           () => {
             modal.close();
             announce(
               incognitoAllowed === true
-                ? 'Incognito is allowed for this extension.'
-                : 'Open brave://extensions (or chrome://extensions) and turn on “Allow in Incognito”.'
+                ? 'Private windows are allowed for this extension.'
+                : 'Open brave://extensions (or chrome://extensions) and turn on “Allow in private windows”.'
             );
           }
-        ),
-        collectorToggle(
-          'Include private windows',
-          incognitoAllowed === false
-            ? 'This browser does not allow the extension in private windows. Turn on “Allow in Incognito” at brave://extensions, then reload this page.'
-            : 'Off by default. Counts a private-window visit like any other.',
-          collector.includeIncognito,
-          (checked) => setCollectorPrefs({ includeIncognito: checked }),
-          { disabled: incognitoAllowed === false }
         ),
         collectorToggle(
           'Add collected links to the vault automatically',
