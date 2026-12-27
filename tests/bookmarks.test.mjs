@@ -9,7 +9,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  MAX_BOOKMARKS,
   MAX_CATEGORY_LENGTH,
   MAX_NAME_LENGTH,
   MAX_URL_LENGTH,
@@ -120,10 +119,7 @@ test('addBookmark refuses a duplicate URL and names the existing record', () => 
   assert.equal(document.bookmarks.length, 1, 'the refusal changes nothing');
 });
 
-test('addBookmark refuses a full vault and a bad name or count', () => {
-  const full = doc(Array.from({ length: MAX_BOOKMARKS }, (_, index) => record({ id: `id-${index}` })));
-  assert.throws(() => addBookmark(full, { url: 'extra.com' }, at(T2)), /at most 500/);
-
+test('addBookmark refuses a bad name or count', () => {
   const empty = createDocument();
   assert.throws(
     () => addBookmark(empty, { url: 'a.com', name: 'x'.repeat(MAX_NAME_LENGTH + 1) }, at(T2)),

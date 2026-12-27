@@ -11,7 +11,6 @@
  */
 
 export const SCHEMA = 1;
-export const MAX_BOOKMARKS = 500;
 export const MAX_URL_LENGTH = 2048;
 export const MAX_NAME_LENGTH = 120;
 /* A category is one short label, not prose: it caps the pill the list draws and the key the
@@ -451,9 +450,6 @@ function nextId() {
  */
 export function addBookmark(document, input, now = Date.now) {
   assertDocument(document, 'the document');
-  if (document.bookmarks.length >= MAX_BOOKMARKS) {
-    throw fail('LIMIT', `a vault holds at most ${MAX_BOOKMARKS} bookmarks`);
-  }
 
   const { url, hostname, origin } = normalizeUrl(input?.url);
   const existing = findByUrl(document, url);

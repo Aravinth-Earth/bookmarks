@@ -236,11 +236,6 @@ test('the device retry map is pruned when it is read, not when a sweep happens',
   assert.match(load, /if \(pruned\.dropped > 0\)[\s\S]*?iconStore[\s\S]*?\.remember\(/, 'and written back at once');
 });
 
-test('the ceiling sentence counts distinct addresses, not lines', () => {
-  assert.match(APP, /const placeable = Math\.max\(0, held - repeats\.length - unreadable\)/, 'a repeat or an unreadable line is not another address');
-  assert.match(APP, /so \$\{overCap\} of \$\{placeable\} do not fit/, 'the cap sentence uses it');
-});
-
 test('a vault row with a fragment is not labelled like the page without it', () => {
   assert.match(APP, /addressLabel\(bookmark\.url\)/, 'the row label comes from the one function');
   const source = readFileSync(new URL('../public/collected.js', import.meta.url), 'utf8');
@@ -250,7 +245,6 @@ test('a vault row with a fragment is not labelled like the page without it', () 
 test('the import dialog names each repeated address once and counts addresses, not lines', () => {
   assert.match(APP, /const repeatUrls = \[\.\.\.new Set\(repeats\.map\(\(repeat\) => repeat\.url\)/, 'one line per address');
   assert.match(APP, /repeatUrls\s*\.slice\(0, 2\)/, 'the example uses the unique list');
-  assert.match(APP, /held - repeats\.length - unreadable/, 'an unreadable line is not an address that could fit');
 });
 
 test('adopting the newer copy also adopts its collector preferences', () => {

@@ -21,7 +21,6 @@ import {
   fitActivity,
   fitIconTries,
   listCategories,
-  MAX_BOOKMARKS,
   MAX_CATEGORY_LENGTH,
   MAX_URL_LENGTH,
   mergeDocuments,
@@ -5913,9 +5912,6 @@ function refusalFor(url, error) {
   const typed = url.length > 60 ? `${url.slice(0, 60)}…` : url;
   const said = clean(error?.message ?? '');
 
-  if (error?.code === 'LIMIT') {
-    return `This vault holds at most ${MAX_BOOKMARKS} bookmarks. Delete one to add another.`;
-  }
   if (error?.code === 'INVALID_URL' && /at most/.test(said)) {
     return `That address is too long to keep — ${MAX_URL_LENGTH} characters is the limit.`;
   }
@@ -7009,14 +7005,8 @@ async function handleImport({ onFilePicked } = {}) {
   const unreadable = parsed.statistics.skipped ?? 0;
   /* Nothing was wrong with these entries: the vault has no room. Said apart from `unreadable`, because "could not be
      read" about a perfectly good address sends the reader looking for a fault in their file. */
-  const overCap = parsed.statistics.overCap ?? 0;
-  if (overCap > 0) track('bm:import_failed', 'cap');
-  /* What the file held, not what survived it: a 1,000-line file reported as holding 500 was the sentence that made
-     this dialog contradict itself. */
-  const held = Math.max(parsed.statistics.seen ?? 0, incoming.length + unreadable + overCap);
-  /* The ceiling counts distinct addresses, and a repeat is not another address. "100 of 620 do not fit" described a
-     file whose twentieth line was the first one again. */
-  const placeable = Math.max(0, held - repeats.length - unreadable);
+  /* What the file held, not what survived it. */
+  const held = Math.max(parsed.statistics.seen ?? 0, incoming.length + unreadable);
   /* One line per address in the example, however many times the file repeated it. */
   const repeatUrls = [...new Set(repeats.map((repeat) => repeat.url).filter(Boolean))];
 
@@ -7076,14 +7066,6 @@ async function handleImport({ onFilePicked } = {}) {
               el('p', {
                 class: 'modal-note',
                 text: `${unreadable} in that file ${unreadable === 1 ? 'is not an address this vault can hold' : 'are not addresses this vault can hold'} — only http and https links are kept, so ${unreadable === 1 ? 'it is' : 'they are'} left out.`
-              })
-            ]),
-        ...(overCap === 0
-          ? []
-          : [
-              el('p', {
-                class: 'modal-note',
-                text: `A vault holds at most ${MAX_BOOKMARKS} bookmarks, so ${overCap} of ${placeable} do not fit and are left out.`
               })
             ]),
         el('p', {

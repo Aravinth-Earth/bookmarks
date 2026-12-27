@@ -12,7 +12,6 @@
  */
 
 import {
-  MAX_BOOKMARKS,
   SCHEMA,
   TOMBSTONE_DAYS,
   activityEvent,
@@ -41,7 +40,7 @@ const KDFS = new Set(['argon2id', 'pbkdf2']);
 
 /* An import is a file a person chose, not a stream: the whole text has to be in memory anyway,
    so it is refused before it is parsed or scanned. Eight mebibytes is far beyond a real bookmark
-   file (the vault holds at most 500 records) and small enough that a hostile one cannot freeze
+   file (a few hundred records at most in practice) and small enough that a hostile one cannot freeze
    the tab. A JavaScript string's length counts UTF-16 units, each at least one byte in UTF-8, so
    the character check is never looser than the byte check the caller makes before reading. */
 export const MAX_IMPORT_BYTES = 8 * 1024 * 1024;
@@ -373,19 +372,6 @@ export function importPlain(payload, now = Date.now, options = {}) {
           url: typeof entry.url === 'string' ? entry.url.trim() : '',
           name: legacyName(entry)
         });
-      } else if (error.code === 'LIMIT') {
-        /* A good record the vault has no room for. Counted apart, because telling the reader it "could not be read"
-           sends them looking for a fault in a file that has none. A repeat that happens to arrive after the ceiling is
-           still a repeat: "no repeats inside the file" was false for exactly this case. */
-        if (repeated) {
-          statistics.duplicates += 1;
-          statistics.repeats.push({
-            url: typeof entry.url === 'string' ? entry.url.trim() : '',
-            name: legacyName(entry)
-          });
-        } else {
-          statistics.overCap += 1;
-        }
       } else {
         statistics.skipped += 1;
       }
@@ -507,10 +493,6 @@ export function mergeInto(existing, incoming, now = Date.now, options = {}) {
       continue;
     }
 
-    if (bookmarks.length >= MAX_BOOKMARKS) {
-      statistics.overCap += 1;
-      continue;
-    }
     bookmarks.push(record);
     byUrl.set(record.url, record);
     addedIds.add(record.id);

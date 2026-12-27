@@ -10,7 +10,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  MAX_BOOKMARKS,
   addBookmark,
   createDocument,
   deleteBookmark,
@@ -152,52 +151,6 @@ test('merging an import matches by URL and applies the same rules as a sync', ()
   assert.equal(example.clickCount, 5);
 
   assert.ok(document.bookmarks.some((bookmark) => bookmark.hostname === 'new.example.org'));
-});
-
-test('a file over the ceiling reports the ceiling, not a fault in its entries', () => {
-  const rows = Array.from({ length: MAX_BOOKMARKS + 7 }, (_, index) => ({
-    url: `https://over-${index}.example/`,
-    name: `Over ${index}`
-  }));
-
-  const { statistics, document } = importPlain(rows, now);
-
-  assert.equal(document.bookmarks.length, MAX_BOOKMARKS);
-  assert.equal(statistics.overCap, 7, 'the seven past the ceiling are counted as not fitting');
-  assert.equal(statistics.skipped, 0, 'none of them is called unreadable');
-  assert.equal(statistics.seen, MAX_BOOKMARKS + 7, 'the file is counted at what it held');
-});
-
-test('a merge stops at the limit and reports what it left out', () => {
-  const full = {
-    schema: 1,
-    tombstones: [],
-    prefs: { iconOnly: false },
-    bookmarks: Array.from({ length: MAX_BOOKMARKS }, (_, index) => ({
-      id: `id-${index}`,
-      url: `https://site-${index}.example/`,
-      hostname: `site-${index}.example`,
-      origin: `https://site-${index}.example`,
-      name: '',
-      clickCount: 0,
-      pinned: false,
-      hideLabel: false,
-      icon: null,
-      color: null,
-      createdAt: new Date(NOW).toISOString(),
-      updatedAt: new Date(NOW).toISOString(),
-      lastClickedAt: null
-    }))
-  };
-  const incoming = importPlain([{ url: 'one-more.example' }], now).document;
-
-  const { document, statistics } = mergeInto(full, incoming, now);
-  assert.equal(statistics.added, 0);
-  /* Nothing was wrong with the entry: the vault has no room. The dialog says the two apart, so the counters are
-     separate too. */
-  assert.equal(statistics.skipped, 0);
-  assert.equal(statistics.overCap, 1);
-  assert.equal(document.bookmarks.length, MAX_BOOKMARKS);
 });
 
 test('a browser bookmark file imports, decoding entities and keeping the added date', () => {
@@ -632,19 +585,16 @@ test('a folder in a browser file names no bookmark, and a repeated title keeps i
   assert.equal(document.bookmarks.some((bookmark) => /Folder|Deeper/.test(bookmark.name)), false);
 });
 
-test('a repeat that arrives after the ceiling is still a repeat', () => {
-  /* 600 distinct addresses, then 20 of the first repeated: the vault fills at 500, so the repeats arrive while it has
-     no room. They were counted only as "does not fit", and the dialog said the file held no repeats. */
+test('a file larger than the old ceiling imports every distinct address, and repeats are counted once', () => {
   const entries = [];
   for (let index = 0; index < 600; index += 1) entries.push({ url: `https://site${index}.example/page`, name: `Site ${index}` });
   for (let index = 0; index < 20; index += 1) entries.push({ url: `https://site${index}.example/page`, name: `Site ${index} again` });
 
   const { document, statistics } = importPlain(entries, now);
-  assert.equal(document.bookmarks.length, MAX_BOOKMARKS);
-  assert.equal(statistics.imported, MAX_BOOKMARKS);
+  assert.equal(document.bookmarks.length, 600);
+  assert.equal(statistics.imported, 600);
   assert.equal(statistics.duplicates, 20, 'the file repeats twenty addresses');
   assert.equal(statistics.repeats.length, 20);
-  assert.equal(statistics.overCap, 100, 'and a hundred distinct addresses do not fit');
 });
 
 test('a category round-trips through a plain export and import', () => {
