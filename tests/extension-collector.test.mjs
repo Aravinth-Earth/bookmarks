@@ -277,9 +277,9 @@ test('there is no cap and no retention window: tidy keeps the visits', async () 
   assert.equal((await collector.list()).visits.length, 5);
 });
 
-test('a backup carries visits a visit floor hides, and restore puts the list back as it was', async () => {
+test('a backup carries every visit, and restore puts the list back as it was', async () => {
   const source = build();
-  await source.enable({ minVisits: 3 });
+  await source.enable();
   await source.collector.capture('https://a.example/');
   source.advance(1000);
   await source.collector.capture('https://b.example/');
@@ -287,13 +287,12 @@ test('a backup carries visits a visit floor hides, and restore puts the list bac
   await source.collector.capture('https://b.example/');
   source.advance(1000);
   await source.collector.capture('https://b.example/');
-  assert.deepEqual((await source.collector.list()).items.map((item) => item.host), ['b.example']);
 
   const backup = await source.collector.backup();
   assert.deepEqual(
     backup.map((item) => item.url),
     ['https://a.example/', 'https://b.example/', 'https://b.example/', 'https://b.example/'],
-    'the backup keeps every visit, including the address the visit floor hides, sorted by address'
+    'the backup keeps every visit, sorted by address'
   );
 
   const target = build();

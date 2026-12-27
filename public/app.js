@@ -4478,7 +4478,7 @@ collectorBridge.onChange(() => {
 /* Everything about collection is a vault preference: whether it runs, whether private windows count, which sites
    are excluded, and how the list is rolled up. It is sealed with the vault, travels with the phrase, and is pushed
    to the extension whenever it changes — the page is the only writer of that policy. */
-const COLLECTOR_DEFAULTS = { minVisits: 1, level: 'grouped' };
+const COLLECTOR_DEFAULTS = { level: 'grouped' };
 const COLLECTOR_LEVELS = ['grouped', 'addresses', 'hosts', 'domains'];
 
 function collectorPrefs() {
@@ -4491,7 +4491,6 @@ function collectorPrefs() {
     grouped: prefs.grouped === true,
     level: COLLECTOR_LEVELS.includes(prefs.level) ? prefs.level : COLLECTOR_DEFAULTS.level,
     exclude: Array.isArray(prefs.exclude) ? prefs.exclude : [],
-    minVisits: Number.isInteger(prefs.minVisits) && prefs.minVisits >= 1 ? prefs.minVisits : COLLECTOR_DEFAULTS.minVisits,
     historyImportedAt: typeof prefs.historyImportedAt === 'string' ? prefs.historyImportedAt : null
   };
 }
@@ -4558,7 +4557,6 @@ function pushCollectorPolicy(attempt = 0) {
     enabled: prefs.enabled,
     includeIncognito: prefs.includeIncognito,
     exclude: prefs.exclude,
-    minVisits: prefs.minVisits,
     pausedUntil: pausedNow > Date.now() ? pausedNow : 0
   }).then((reply) => {
     /* No reply is what an absent extension looks like, and also what a missed message looks like. One retry costs
@@ -4673,7 +4671,6 @@ function collectedRows() {
     mode: prefs.level,
     order: collectedOrder(),
     held: collectedHeld(),
-    minVisits: prefs.minVisits,
     query: searchInput.value
   });
 }
@@ -7757,12 +7754,7 @@ function openSettings() {
             );
             return row;
           }),
-          item('Exclude a site or a page', 'Never collect a site, a hostname, or one path.', addExclusion),
-          item('Show rows seen at least', `Hide rows under this many visits in the list. It is a view filter: the visits stay on this device. (${collector.minVisits})`, () => {
-            const next = collector.minVisits === 1 ? 2 : collector.minVisits === 2 ? 3 : 1;
-            setCollectorPrefs({ minVisits: next });
-            repaintSettings();
-          })
+          item('Exclude a site or a page', 'Never collect a site, a hostname, or one path.', addExclusion)
         ]),
         heading('Danger'),
         el('div', { class: 'settings-list settings-danger' }, [

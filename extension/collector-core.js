@@ -227,7 +227,6 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     const promoted = await readPromoted();
     const items = [...deriveItems(visitList, legacy, promoted).values()]
       .filter((item) => !isExcluded(item.url, blocking))
-      .filter((item) => (Number.isInteger(item.visits) ? item.visits : 0) >= policy.minVisits)
       .map((item) => ({ ...item }));
 
     return { policy, items, visits: visitList, seq: await headSeq() };

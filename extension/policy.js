@@ -22,7 +22,6 @@ export const SCOPES = Object.freeze(['site', 'host', 'path']);
 export const DEFAULT_POLICY = Object.freeze({
   enabled: false,
   includeIncognito: false,
-  minVisits: 1,
   /* A moment after which capture resumes. Zero means not paused; the app sets it, the collector reads it. */
   pausedUntil: 0,
   exclude: Object.freeze([])
@@ -148,7 +147,6 @@ export function normalizePolicy(raw) {
   return {
     enabled: source.enabled === true,
     includeIncognito: source.includeIncognito === true,
-    minVisits: whole(source.minVisits, DEFAULT_POLICY.minVisits, 1),
     pausedUntil: whole(source.pausedUntil, 0, 0),
     exclude: kept.slice(0, MAX_EXCLUSIONS)
   };

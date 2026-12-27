@@ -224,11 +224,10 @@ function searchMatch(visit, needle) {
  *
  * `mode` is the rollup the person chose: `grouped` nests site → host → page, and the three flat modes show one
  * level each. `held` is the vault's own addresses, dropped here so an address never appears in both sections.
- * The visit floor is a view filter: rows under it are hidden, not deleted.
  */
 export function displayRows(
   visits,
-  { mode = 'grouped', order = 'visits', held = [], minVisits = 1, from = null, to = null, profileId = null, query = '' } = {}
+  { mode = 'grouped', order = 'visits', held = [], from = null, to = null, profileId = null, query = '' } = {}
 ) {
   const heldSet = new Set((Array.isArray(held) ? held : []).map((url) => canonicalUrl(url)));
   const needle = String(query ?? '').trim().toLowerCase();
@@ -238,12 +237,7 @@ export function displayRows(
     (visit) => !heldSet.has(visit.url) && searchMatch(visit, needle)
   );
   if (usable.length === 0) return [];
-
-  /* The visit floor is per address: a site keeps every visit of the addresses that passed the floor. */
-  const perAddress = new Map();
-  for (const visit of usable) perAddress.set(visit.url, (perAddress.get(visit.url) ?? 0) + 1);
-  const kept = usable.filter((visit) => perAddress.get(visit.url) >= Math.max(1, Number(minVisits) || 1));
-  if (kept.length === 0) return [];
+  const kept = usable;
 
   function unitOf(key, kind, parent, rows) {
     let visitsCount = 0;

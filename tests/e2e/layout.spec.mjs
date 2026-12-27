@@ -121,8 +121,7 @@ async function fillCollected(page) {
       policy: {
         enabled: true,
         includeIncognito: false,
-        exclude: [],
-        minVisits: 1
+        exclude: []
       }
     };
 

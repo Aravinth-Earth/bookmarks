@@ -19,10 +19,9 @@ import {
 
 test('the default captures every visit and carries no cap or recording rule', () => {
   assert.equal(DEFAULT_POLICY.enabled, false);
-  assert.equal(DEFAULT_POLICY.minVisits, 1);
   assert.equal(DEFAULT_POLICY.includeIncognito, false);
   assert.deepEqual(DEFAULT_POLICY.exclude, []);
-  for (const gone of ['levels', 'dailyCap', 'maxEntries', 'retentionDays']) {
+  for (const gone of ['levels', 'dailyCap', 'maxEntries', 'retentionDays', 'minVisits']) {
     assert.equal(gone in DEFAULT_POLICY, false, `${gone} is gone`);
   }
 });
@@ -42,9 +41,8 @@ test('a policy is clamped, never trusted, and never silently enables collection'
   assert.equal(normalizePolicy({}).enabled, false);
   assert.equal(normalizePolicy({ enabled: 'yes' }).enabled, false);
   assert.equal(normalizePolicy({ enabled: true }).enabled, true);
-  assert.equal(normalizePolicy({ minVisits: 0 }).minVisits, 1);
-  assert.equal(normalizePolicy({ minVisits: -3 }).minVisits, 1);
-  assert.equal(normalizePolicy(null).minVisits, 1);
+  assert.equal(normalizePolicy(null).enabled, false);
+  assert.equal(normalizePolicy({ pausedUntil: 'x' }).pausedUntil, 0);
 });
 
 test('unknown fields — recording rules and caps — are dropped, not carried forward', () => {
@@ -54,7 +52,7 @@ test('unknown fields — recording rules and caps — are dropped, not carried f
     retentionDays: 30,
     dailyCap: 5
   });
-  assert.deepEqual(Object.keys(policy).sort(), ['enabled', 'exclude', 'includeIncognito', 'minVisits', 'pausedUntil']);
+  assert.deepEqual(Object.keys(policy).sort(), ['enabled', 'exclude', 'includeIncognito', 'pausedUntil']);
 });
 
 test('an exclusion names a scope, and a malformed one is dropped rather than widened', () => {

@@ -213,7 +213,7 @@ test('a tab whose vault was cleared by another tab asks to create, not to unlock
 });
 
 test('the collector defaults carry no cap and default to the grouped view', () => {
-  assert.match(APP, /const COLLECTOR_DEFAULTS = \{ minVisits: 1, level: 'grouped' \}/);
+  assert.match(APP, /const COLLECTOR_DEFAULTS = \{ level: 'grouped' \}/);
   assert.doesNotMatch(APP, /maxEntries|retentionDays|dailyCap/, 'no cap or retention control is left');
 });
 

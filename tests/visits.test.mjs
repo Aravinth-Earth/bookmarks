@@ -171,10 +171,9 @@ test('the flat rollups show one level each and hold every visit', () => {
   assert.deepEqual(displayRows(visits, { mode: 'domains' }).map((row) => row.kind), ['site', 'site']);
 });
 
-test('held addresses, the visit floor and the search box are view filters', () => {
+test('held addresses and the search box are view filters', () => {
   const { displayRows } = visitsModule;
   assert.equal(displayRows(visits, { mode: 'addresses', held: ['https://pikto.app/pricing'] }).reduce((sum, row) => sum + row.visits, 0), 3);
-  assert.equal(displayRows(visits, { mode: 'addresses', minVisits: 2 }).length, 1, 'only the twice-visited page survives the floor');
   assert.equal(displayRows(visits, { mode: 'domains', query: 'kaviya' }).length, 1);
   assert.deepEqual(displayRows(visits, { mode: 'grouped', query: 'nothing-matches' }), []);
 });

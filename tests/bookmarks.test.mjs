@@ -468,7 +468,7 @@ test('newerPrefs keeps a preference the winning copy has never carried', () => {
     iconOnly: false,
     view: 'pills',
     updatedAt: T1,
-    collector: { enabled: true, minVisits: 1, sites: [], exclude: [] }
+    collector: { enabled: true, sites: [], exclude: [] }
   };
   const newerWithoutIt = { iconOnly: false, view: 'pills', sort: 'name', updatedAt: T2 };
 
