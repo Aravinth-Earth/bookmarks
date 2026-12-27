@@ -30,6 +30,22 @@ test('the page store appends visits once and reports the last sequence', async (
   assert.deepEqual(await store.all(), []);
 });
 
+test('a visit the page made itself is kept beside the extension rows, keyed by its own id', async () => {
+  const store = createVisitStore({ indexedDB: null });
+  await store.append([{ seq: 1, url: 'https://a.example/', visitedMs: 1_700_000_000_000 }]);
+  await store.appendLocal({ id: 'v-one', url: 'https://b.example/', visitedMs: 1_700_000_005_000, source: 'manual' });
+  await store.appendLocal({ id: 'v-one', url: 'https://b.example/', visitedMs: 1_700_000_005_000, source: 'manual' });
+
+  assert.equal(await store.lastSeq(), 1, 'a page visit is not an extension sequence');
+  assert.deepEqual((await store.localAll()).map((visit) => visit.id), ['v-one']);
+  assert.deepEqual((await store.all()).map((visit) => visit.seq), [1]);
+
+  await store.clear();
+  assert.deepEqual((await store.localAll()).map((visit) => visit.id), ['v-one'], 'a reset from the extension leaves page visits');
+  await store.clearLocal();
+  assert.deepEqual(await store.localAll(), []);
+});
+
 test('the extension log is IndexedDB when available and null in Node', () => {
   assert.equal(createIdbPersistent({ indexedDB: null }), null);
 });

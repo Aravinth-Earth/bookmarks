@@ -5,13 +5,17 @@
  * grouping and the insights are queries over local rows and never a request to the extension. Visits arrive as
  * `{ seq, url, host, visitedMs, private, source }` and are appended once, keyed by `seq`.
  *
+ * A visit the page itself makes — a bookmark opened from the list, or one added by hand — has no extension
+ * sequence: it is kept in its own store, keyed by its own id, and never moves the extension cursor.
+ *
  * Plain text on this device, like the vault's other local records: the page is opened by the phrase, and nothing
  * here is sent anywhere unless the person turns sync on, where the sealed vault travels and this log does not.
  */
 
 const DB_NAME = 'bookmarks-visits';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const VISITS = 'visits';
+const LOCAL = 'local';
 const META = 'meta';
 const SEQ_KEY = 'seq';
 
@@ -32,6 +36,7 @@ function done(tx) {
 
 function memoryStore() {
   const visits = new Map();
+  const locals = new Map();
   let seq = 0;
   return {
     async append(list) {
@@ -50,6 +55,16 @@ function memoryStore() {
     async clear() {
       visits.clear();
       seq = 0;
+    },
+    async appendLocal(visit) {
+      if (!visit || typeof visit.id !== 'string' || visit.id === '') return;
+      locals.set(visit.id, { ...visit });
+    },
+    async localAll() {
+      return [...locals.values()].sort((left, right) => left.visitedMs - right.visitedMs);
+    },
+    async clearLocal() {
+      locals.clear();
     }
   };
 }
@@ -65,6 +80,7 @@ export function createVisitStore({ indexedDB: provider = globalThis.indexedDB, n
         req.onupgradeneeded = () => {
           const database = req.result;
           if (!database.objectStoreNames.contains(VISITS)) database.createObjectStore(VISITS, { keyPath: 'seq' });
+          if (!database.objectStoreNames.contains(LOCAL)) database.createObjectStore(LOCAL, { keyPath: 'id' });
           if (!database.objectStoreNames.contains(META)) database.createObjectStore(META);
         };
         req.onsuccess = () => resolve(req.result);
@@ -110,6 +126,29 @@ export function createVisitStore({ indexedDB: provider = globalThis.indexedDB, n
       const tx = database.transaction([VISITS, META], 'readwrite');
       tx.objectStore(VISITS).clear();
       tx.objectStore(META).delete(SEQ_KEY);
+      await done(tx);
+    },
+
+    /* A visit the page made itself — a bookmark opened from the list or added by hand. */
+    async appendLocal(visit) {
+      if (!visit || typeof visit.id !== 'string' || visit.id === '') return;
+      const database = await db();
+      const tx = database.transaction(LOCAL, 'readwrite');
+      tx.objectStore(LOCAL).put(visit);
+      await done(tx);
+    },
+
+    async localAll() {
+      const database = await db();
+      const tx = database.transaction(LOCAL, 'readonly');
+      const rows = await request(tx.objectStore(LOCAL).getAll());
+      return rows.sort((left, right) => left.visitedMs - right.visitedMs);
+    },
+
+    async clearLocal() {
+      const database = await db();
+      const tx = database.transaction(LOCAL, 'readwrite');
+      tx.objectStore(LOCAL).clear();
       await done(tx);
     }
   };

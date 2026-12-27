@@ -4456,6 +4456,38 @@ function applyOpenCounts(snapshot) {
   return true;
 }
 
+/** One list of visits, oldest first: the extension's rows and the ones this page made itself. */
+function mergeVisits(...lists) {
+  return lists.flat().sort((left, right) => left.visitedMs - right.visitedMs);
+}
+
+/**
+ * Record a visit the vault page made itself: a bookmark opened from the list, or one added by hand.
+ *
+ * While the collector is counting this browser the page load is already a visit the extension writes, so the page
+ * does not add a second one beside it.
+ */
+async function recordManualVisit(url, { onlyIfNone = false } = {}) {
+  if (!state.document) return;
+  if (onlyIfNone && collectedVisits.some((visit) => visit.url === url)) return;
+  const id = typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `manual-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const visit = {
+    id,
+    url,
+    host: hostOf(url),
+    visitedMs: Date.now(),
+    private: false,
+    source: 'manual',
+    profileId: deviceId()
+  };
+  await visitStore.appendLocal(visit);
+  collectedVisits = mergeVisits(collectedVisits, [visit]);
+  if (insightsPageOpen) drawInsights();
+  renderCollected();
+}
+
 /* Whether an extension answered on this page. A browser without it gets no collected section, rather than a set of
    controls for something that is not installed. */
 let collectorPresent = false;
@@ -4474,7 +4506,7 @@ async function loadCollected() {
     next = isSnapshot(reply) ? reply : null;
 
     if (next === null) {
-      collectedVisits = [];
+      collectedVisits = await visitStore.localAll();
       collectedLegacyRows = [];
       return;
     }
@@ -4492,9 +4524,9 @@ async function loadCollected() {
         await visitStore.append(incoming);
         await collectorBridge.ack(incoming.map((visit) => visit.seq));
       }
-      collectedVisits = await visitStore.all();
+      collectedVisits = mergeVisits(await visitStore.all(), await visitStore.localAll());
     } else {
-      collectedVisits = Array.isArray(next.visits) ? next.visits : [];
+      collectedVisits = mergeVisits(Array.isArray(next.visits) ? next.visits : [], await visitStore.localAll());
     }
     collectedLegacyRows = (next.items ?? []).filter((item) => item.legacy === true);
   };
@@ -5903,6 +5935,8 @@ async function handleAdd(event) {
     announce(`Added ${labelOf(bookmark)}`);
     track('bm:item_added', 'manual');
     fetchAndStoreIcon(bookmark.id, bookmark.hostname);
+    /* Adding a page by hand is a visit when nothing has recorded one for it yet on this profile. */
+    void recordManualVisit(bookmark.url, { onlyIfNone: true });
 
     /* Submitting before the suggestion arrived leaves the host as the label; if the site does
        have a name, put it in — unless one was typed meanwhile. */
@@ -6930,6 +6964,8 @@ function countLinkVisit(event) {
   }, 900);
 
   saveNow();
+  /* With nothing counting this browser, the open is still a visit: the page writes its own row. */
+  if (!counting) void recordManualVisit(bookmark.url);
 }
 
 /* One right-click can arrive as both `contextmenu` and `auxclick`, in either order. Count it once: the next press
