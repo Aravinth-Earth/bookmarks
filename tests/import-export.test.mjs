@@ -328,7 +328,30 @@ test('the plain export names its format and carries the document untouched', () 
   assert.equal(envelope.format, PLAIN_FORMAT);
   assert.equal(envelope.document, document);
   assert.equal(envelope.exported_at, new Date(NOW).toISOString());
+  assert.equal(envelope.collected, undefined, 'a vault-only export has no collected section');
   assert.deepEqual(createDocument().bookmarks, []);
+});
+
+test('a plain export carries collected rows beside the vault and returns them on import', () => {
+  const document = importPlain(LEGACY, now).document;
+  const collected = [
+    {
+      url: 'https://collected.example/',
+      host: 'collected.example',
+      visits: 4,
+      firstSeenAt: '2025-12-26T10:30:00.000Z',
+      lastSeenAt: '2025-12-27T15:45:00.000Z',
+      private: false
+    }
+  ];
+
+  const envelope = exportPlain(document, now, collected);
+  assert.deepEqual(envelope.collected, collected, 'the collected rows ride beside the document');
+
+  const back = importPlain(JSON.stringify(envelope), now);
+  assert.equal(back.document.bookmarks.length, 3, 'collected rows are not turned into bookmarks');
+  assert.deepEqual(back.collected, collected, 'the collected rows come back out unchanged');
+  assert.equal(importPlain(exportPlain(document, now), now).collected.length, 0);
 });
 
 test('a plain export brought back into an empty vault is the vault it was taken from', () => {

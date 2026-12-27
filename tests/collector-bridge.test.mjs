@@ -41,6 +41,22 @@ const snapshot = {
   items: [{ url: 'https://a.example/', host: 'a.example', visits: 2 }]
 };
 
+test('backup and restore use their own bridge messages', async () => {
+  const { host, posted, deliver } = fakeWindow();
+  const bridge = createBridge({ window: host });
+
+  const backup = bridge.backup();
+  assert.equal(posted[0].type, 'backup');
+  deliver(answer(posted[0].id, { ok: true, items: snapshot.items }));
+  assert.deepEqual(await backup, { ok: true, items: snapshot.items });
+
+  const restore = bridge.restore(snapshot.items);
+  assert.equal(posted[1].type, 'restore');
+  assert.deepEqual(posted[1].payload, snapshot.items);
+  deliver(answer(posted[1].id, { ok: true, counts: { added: 1, merged: 0, skipped: 0 } }));
+  assert.deepEqual(await restore, { ok: true, counts: { added: 1, merged: 0, skipped: 0 } });
+});
+
 test('a request is answered by whatever the extension replies with', async () => {
   const { host, posted, deliver } = fakeWindow();
   const bridge = createBridge({ window: host });

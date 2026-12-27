@@ -411,10 +411,100 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     return (await readVisits()).length;
   }
 
+  /**
+   * The collected rows in the store, sorted by address so a backup file is stable from one export to the next.
+   *
+   * A backup carries what the collector holds: every visit row with its own time, and every legacy row (the counted
+   * rows written before the visit log). `list()` is not used — the backup keeps the rows a visit floor or a view
+   * setting hides too.
+   */
+  async function backupInner() {
+    const legacy = await readLegacy();
+    const visits = await readVisits();
+    const rows = [
+      ...Object.values(legacy).map((row) => ({ ...row })),
+      ...visits.map((visit) => ({ ...visit }))
+    ];
+    return rows.sort(
+      (left, right) => left.url.localeCompare(right.url) || (left.visitedMs ?? 0) - (right.visitedMs ?? 0)
+    );
+  }
+
+  /**
+   * Put the rows of a backup back.
+   *
+   * A surfaced row from before the visit log has `visits` and is restored as a legacy row (the larger count wins,
+   * as it always did). A visit carries its own `visitedMs` and is appended as a visit; one already held at the same
+   * address and moment is not added twice, so restoring the same file twice changes nothing.
+   */
+  async function restoreInner(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    const legacyEntries = [];
+    const visitEntries = [];
+    for (const raw of list) {
+      const entry = raw && typeof raw === 'object' ? raw : null;
+      if (entry === null) continue;
+      if (Number.isFinite(entry.visitedMs)) visitEntries.push(entry);
+      else legacyEntries.push(entry);
+    }
+
+    const legacy = await readLegacy();
+    const { items, counts } = restoreRows({ entries: legacyEntries, items: legacy });
+    const writes = {};
+    for (const [url, row] of Object.entries(items)) {
+      const before = legacy[url];
+      if (before && JSON.stringify(before) === JSON.stringify(row)) continue;
+      writes[legacyKey(url)] = row;
+    }
+    if (Object.keys(writes).length > 0) await persistent.putMany(writes);
+
+    const held = new Set((await readVisits()).map((visit) => `${visit.url}|${visit.visitedMs}`));
+    let seq = await headSeq();
+    const visitWrites = {};
+    let addedVisits = 0;
+    let skippedVisits = 0;
+    for (const entry of visitEntries) {
+      const url = canonicalUrl(entry.url);
+      const when = entry.visitedMs;
+      if (url === null || !Number.isFinite(when) || when < 0) {
+        skippedVisits += 1;
+        continue;
+      }
+      const atMs = Math.trunc(when);
+      const stampKey = `${url}|${atMs}`;
+      if (held.has(stampKey)) {
+        skippedVisits += 1;
+        continue;
+      }
+      held.add(stampKey);
+      seq += 1;
+      visitWrites[`${VISIT_PREFIX}${seq}`] = {
+        seq,
+        url,
+        host: hostOf(url),
+        visitedMs: atMs,
+        private: entry.private === true,
+        source: typeof entry.source === 'string' && entry.source !== '' ? entry.source : 'capture'
+      };
+      addedVisits += 1;
+    }
+    if (addedVisits > 0) await visits.putMany({ ...visitWrites, [VISIT_SEQ_KEY]: seq });
+
+    return {
+      counts: {
+        added: counts.added + addedVisits,
+        merged: counts.merged,
+        skipped: counts.skipped + skippedVisits
+      }
+    };
+  }
+
   return {
     capture: (url, options) => exclusive(() => captureInner(url, options)),
     list: () => exclusive(() => listInner()),
     snapshot: (options) => exclusive(() => snapshotInner(options)),
+    backup: () => exclusive(() => backupInner()),
+    restore: (entries) => exclusive(() => restoreInner(entries)),
     forget: (urls) => exclusive(() => forgetInner(urls)),
     promote: (urls) => exclusive(() => markPromotedInner(urls)),
     importVisits: (entries) => exclusive(() => importVisitsInner(entries)),
@@ -425,3 +515,102 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     tidy: () => exclusive(() => tidyInner())
   };
 }
+/** A timestamp string (or epoch milliseconds) from a backup, or null when it is not a time. */
+function parseStamp(value) {
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  return null;
+}
+
+/**
+ * Put the rows of a backup back, keeping each address where it was rather than folding it under today's rules.
+ *
+ * A restore is not a history import: the file is the list this collector itself wrote, so the row's own URL,
+ * count, first and last dates and private flag cross as they were. Re-importing the same file does not double a
+ * count — an address already held takes the larger count, the earlier first sighting and the later last sighting —
+ * so a backup can be restored over a working list without turning its numbers into fiction.
+ */
+export function restoreRows({ entries = [], items = {} } = {}) {
+  const counts = { added: 0, merged: 0, skipped: 0 };
+  const rows = {};
+  for (const [key, row] of Object.entries(items && typeof items === 'object' ? items : {})) {
+    if (row && typeof row === 'object' && typeof row.url === 'string') rows[key] = row;
+  }
+
+  for (const raw of Array.isArray(entries) ? entries : []) {
+    const entry = raw && typeof raw === 'object' ? raw : null;
+    const url = canonicalUrl(entry?.url);
+    const visits = entry?.visits;
+    if (url === null || !Number.isInteger(visits) || visits < 1) {
+      counts.skipped += 1;
+      continue;
+    }
+
+    const firstMs = parseStamp(entry.firstSeenAt);
+    const lastMs = parseStamp(entry.lastSeenAt);
+    if (firstMs === null || lastMs === null) {
+      counts.skipped += 1;
+      continue;
+    }
+    const firstSeenAt = stamp(Math.min(firstMs, lastMs));
+    const lastSeenAt = stamp(Math.max(firstMs, lastMs));
+    const priv = entry.private === true;
+
+    let promotedAt;
+    let promotedVisits;
+    const promotedMs = parseStamp(entry.promotedAt);
+    if (promotedMs !== null && Number.isInteger(entry.promotedVisits) && entry.promotedVisits >= 0) {
+      promotedAt = stamp(promotedMs);
+      promotedVisits = Math.min(entry.promotedVisits, visits);
+    }
+
+    const existing = rows[url];
+    if (existing === undefined) {
+      rows[url] = {
+        url,
+        host: new URL(url).hostname,
+        visits,
+        firstSeenAt,
+        lastSeenAt,
+        private: priv,
+        ...(promotedAt ? { promotedAt, promotedVisits } : {})
+      };
+      counts.added += 1;
+      continue;
+    }
+
+    const beforeVisits = Number.isInteger(existing.visits) ? existing.visits : 0;
+    const existingFirst = parseStamp(existing.firstSeenAt);
+    const existingLast = parseStamp(existing.lastSeenAt);
+    const mergedFirst =
+      existingFirst === null ? firstSeenAt : stamp(Math.min(existingFirst, Date.parse(firstSeenAt)));
+    const mergedLast =
+      existingLast === null ? lastSeenAt : stamp(Math.max(existingLast, Date.parse(lastSeenAt)));
+
+    let mergedPromotedAt = typeof existing.promotedAt === 'string' ? existing.promotedAt : undefined;
+    let mergedPromotedVisits = Number.isInteger(existing.promotedVisits) ? existing.promotedVisits : undefined;
+    if (promotedAt) {
+      if (!mergedPromotedAt || Date.parse(promotedAt) < Date.parse(mergedPromotedAt)) mergedPromotedAt = promotedAt;
+      mergedPromotedVisits = Math.max(mergedPromotedVisits ?? 0, promotedVisits ?? 0);
+    }
+
+    const latestWins = existingLast === null || Date.parse(lastSeenAt) >= existingLast;
+    rows[url] = {
+      ...existing,
+      url,
+      host: typeof existing.host === 'string' && existing.host !== '' ? existing.host : new URL(url).hostname,
+      visits: Math.max(beforeVisits, visits),
+      firstSeenAt: mergedFirst,
+      lastSeenAt: mergedLast,
+      private: latestWins ? priv : existing.private === true,
+      ...(mergedPromotedAt ? { promotedAt: mergedPromotedAt, promotedVisits: mergedPromotedVisits ?? 0 } : {})
+    };
+    counts.merged += 1;
+  }
+
+  return { items: rows, counts };
+}
+

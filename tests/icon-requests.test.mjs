@@ -145,6 +145,48 @@ test('the page starts a sweep only from a request, and never on unlock', () => {
   assert.equal(source.includes('scheduleIconTopUp'), false, 'the page runs an icon sweep nobody asked for');
 });
 
+test('editing an address to another host drops the old picture and asks again', () => {
+  /* The edit sheet used to keep whatever icon the row had, so a typo fixed to the real site still
+     painted the old host's favicon. The hostname change is the signal: the icon is per site. */
+  const source = readFileSync(join(publicDir, 'app.js'), 'utf8');
+
+  assert.match(
+    source,
+    /edited\.hostname\s*!==\s*bookmark\.hostname/,
+    'the edit save does not notice that the host changed'
+  );
+  assert.match(
+    source,
+    /setBookmarkIcon\(next,\s*bookmark\.id,\s*null\)/,
+    'the edit save keeps the old host’s icon on the bookmark'
+  );
+  assert.match(
+    source,
+    /fetchAndStoreIcon\(bookmark\.id,\s*edited\.hostname,\s*\{\s*fresh:\s*true\s*\}\)/,
+    'the edit save does not ask for the new host’s icon'
+  );
+  assert.match(
+    source,
+    /bookmark\.hostname\s*!==\s*hostname/,
+    'a late icon answer for the old host can still land on the edited bookmark'
+  );
+});
+
+test('the icon button counts only the hosts an explicit run would ask', () => {
+  /* After a sweep, a host that answered "no icon" is stamped and not asked again for a week. Counting
+     every bookmark without an icon kept the button on screen under a host already settled. */
+  const source = readFileSync(join(publicDir, 'app.js'), 'utf8');
+  const start = source.indexOf('function updateIconSuggestion(');
+  assert.notEqual(start, -1, 'updateIconSuggestion is missing from app.js');
+  const next = source.indexOf('\nfunction ', start + 1);
+  const fn = source.slice(start, next === -1 ? undefined : next);
+
+  assert.match(fn, /hostKey\(bookmark\.hostname\)/, 'the button does not check the stamp of each missing host');
+  assert.match(fn, /ICON_NONE_MS/, 'the button does not know the season a stamp is good for');
+  assert.match(fn, /if \(askable === 0\)\s*\{\s*iconSuggestion\.hidden = true;/, 'the button stays with nothing left to ask');
+  assert.match(fn, /drawIconSuggestion\(askable\)/, 'a partly stamped list still shows the old count');
+});
+
 test('an import keeps a stored icon, and a row without one still draws its letter', () => {
   const { document: start, bookmark } = addBookmark(
     createDocument(),

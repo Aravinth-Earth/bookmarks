@@ -28,6 +28,7 @@ import {
   normaliseActivity,
   normaliseCategory,
   normalizeManualOrder,
+  normalizeUrl,
   recordClick,
   recordOpenHere,
   searchNarrowsList,
@@ -293,8 +294,14 @@ let iconsBusy = false;
 /* The live count of a sweep. It is separate from the sync sentence: icon saves are local and do
    not push, so the sync line must not repaint as if a sync were moving while they run. */
 let iconProgress = null;
+/* Bumped on every draw of the icon button so a late host-key answer cannot repaint a newer one. */
+let iconSuggestionCheck = 0;
 /* True once a name has been typed for the bookmark being added, so a suggestion never wins. */
 let nameTouched = false;
+/* How long the edit sheet waits after the last keystroke in the address before asking the new host
+   what it is called: long enough not to ask for a half-typed name, short enough to feel like a reply
+   to the edit. */
+const TITLE_SUGGEST_DELAY_MS = 450;
 let lastSyncedAt = 0;
 /* How many places are signed in to this account, as of the last sign-in or the last check. */
 let placesCount = null;
@@ -1014,22 +1021,48 @@ function updateSyncIndicator() {
  * the person asking — so the way to get them is visible instead of buried in Settings.
  */
 function updateIconSuggestion() {
+  iconSuggestionCheck += 1;
   if (!iconSuggestion) return;
-  const missing = state.document?.bookmarks.filter((bookmark) => !bookmark.icon).length ?? 0;
-  if (!state.key || missing === 0) {
+  const doc = state.document;
+  const missing = doc?.bookmarks.filter((bookmark) => !bookmark.icon) ?? [];
+  if (!state.key || missing.length === 0) {
     iconSuggestion.hidden = true;
     iconSuggestion.replaceChildren();
     return;
   }
-  /* The mark is decoration and the span carries the words, so the button's accessible name stays the
-     exact sentence a screen reader read before. The count is an action, not a floating label. */
+  drawIconSuggestion(missing.length);
+  if (iconProgress) return;
+
+  /* A host that answered "no icon" this week is not asked again, so counting it as something to
+     fetch left the button under a sweep that had already settled it. Once the keys are known, the
+     count is the hosts an explicit run would really ask. */
+  const check = iconSuggestionCheck;
+  const tries = doc?.iconTries && typeof doc.iconTries === 'object' ? doc.iconTries : {};
+  const now = Date.now();
+  Promise.all(missing.map((bookmark) => hostKey(bookmark.hostname)))
+    .then((keys) => {
+      if (check !== iconSuggestionCheck || state.document !== doc || state.key == null || iconProgress) return;
+      const askable = keys.filter((key) => !(now - Number(tries[key]) < ICON_NONE_MS)).length;
+      if (askable === 0) {
+        iconSuggestion.hidden = true;
+        iconSuggestion.replaceChildren();
+      } else if (askable !== missing.length) {
+        drawIconSuggestion(askable);
+      }
+    })
+    .catch(() => {});
+}
+
+/* The mark is decoration and the span carries the words, so the button's accessible name stays the
+   exact sentence a screen reader read before. The count is an action, not a floating label. */
+function drawIconSuggestion(count) {
   iconSuggestion.replaceChildren(
     icon('sparkle'),
     el('span', {
       class: 'icon-suggestion-text',
       text: iconProgress
         ? `Fetching icons… ${iconProgress.done}/${iconProgress.total}`
-        : `Fetch ${missing} missing icon${missing === 1 ? '' : 's'}`
+        : `Fetch ${count} missing icon${count === 1 ? '' : 's'}`
     })
   );
   iconSuggestion.hidden = false;
@@ -3927,7 +3960,9 @@ async function handleRestore() {
 /* -------------------------------------------------------------------- render */
 
 function findBookmark(id) {
-  return state.document.bookmarks.find((bookmark) => bookmark.id === id) ?? null;
+  /* A lock clears the document while icon and title answers can still be on their way back: an
+     answer that lands after the lock has no bookmark to find, and that is not an error. */
+  return state.document?.bookmarks.find((bookmark) => bookmark.id === id) ?? null;
 }
 
 function actionButton(action, label, iconName, { pressed = null } = {}) {
@@ -5887,13 +5922,16 @@ function removeBookmark(bookmark) {
   });
 }
 
-async function fetchAndStoreIcon(id, hostname) {
-  const outcome = await fetchIconOutcome(hostname);
+async function fetchAndStoreIcon(id, hostname, { fresh = false } = {}) {
+  const outcome = await fetchIconOutcome(hostname, { fresh });
   if (outcome.kind !== OUTCOME_VALUE) return;
 
   const icon = outcome.value;
   const bookmark = findBookmark(id);
   if (!bookmark || bookmark.icon) return;
+  /* The address may have been edited while the request was out: the answer for the old site must
+     not be painted on the new one. */
+  if (bookmark.hostname !== hostname) return;
 
   state.document = setBookmarkIcon(state.document, id, icon);
   localIcons = { ...localIcons, icons: { ...localIcons.icons, [hostname]: icon } };
@@ -6108,6 +6146,26 @@ function openEditModal(bookmark) {
   const pinned = el('input', { type: 'checkbox', checked: bookmark.pinned });
   const iconOnly = el('input', { type: 'checkbox', checked: bookmark.hideLabel });
 
+  /* The page's own title, offered when the address is edited. A name belongs to the site it came
+     from; moving the address to another site used to leave the old name on the new link with no
+     way to know it was out of date. The offer is a decision, never a replacement: the person picks
+     Use or Keep. Only the sentence is the live region; the choices around it are ordinary buttons,
+     so a screen reader hears the offer once and the buttons keep their own names. */
+  const titleHintText = el('span', {
+    class: 'title-hint-text',
+    role: 'status',
+    'aria-live': 'polite'
+  });
+  const useTitle = el('button', { class: 'button button-quiet title-hint-action', type: 'button', text: 'Use' });
+  const keepTitle = el('button', { class: 'button button-quiet title-hint-action', type: 'button', text: 'Keep' });
+  useTitle.setAttribute('aria-label', 'Use the new site name');
+  keepTitle.setAttribute('aria-label', 'Keep the current name');
+  const titleHint = el('div', { class: 'title-hint', hidden: true }, [
+    titleHintText,
+    useTitle,
+    keepTitle
+  ]);
+
   const error = el('p', { class: 'form-error', hidden: true });
 
   const saveButton = el('button', { class: 'button button-primary', type: 'button', text: 'Save' });
@@ -6117,6 +6175,18 @@ function openEditModal(bookmark) {
     text: 'Delete'
   });
   const cancelButton = el('button', { class: 'button button-quiet', type: 'button', text: 'Cancel' });
+
+  /* Address → title look-ups for this sheet. `titleSeq` discards an answer that a later address
+     overtook; `dismissedAt` remembers a name the person chose to keep so the offer does not come
+     back for that same address; `lookupRun` is the look-up Save waits for so a fast Save cannot
+     slip past the offer. */
+  let titleTimer = 0;
+  let titleSeq = 0;
+  let offeredTitle = '';
+  let dismissedAt = '';
+  let lookupRun = null;
+  let lookupTarget = '';
+  let sheetClosed = false;
 
   const modal = openModal({
     title: 'Edit bookmark',
@@ -6129,6 +6199,7 @@ function openEditModal(bookmark) {
         el('span', { class: 'field-label', text: 'Name' }),
         name
       ]),
+      titleHint,
       el('div', { class: 'field' }, [
         el('span', { class: 'field-label', text: 'Category' }),
         categoryField
@@ -6163,15 +6234,119 @@ function openEditModal(bookmark) {
       ]),
       error
     ],
-    actions: [deleteButton, cancelButton, saveButton]
+    actions: [deleteButton, cancelButton, saveButton],
+    onClose: () => {
+      sheetClosed = true;
+      clearTimeout(titleTimer);
+      titleTimer = 0;
+      titleSeq += 1;
+    }
   });
 
   cancelButton.addEventListener('click', () => modal.close());
 
-  saveButton.addEventListener('click', () => {
-    error.hidden = true;
+  function hideTitleHint() {
+    titleHint.hidden = true;
+    titleHintText.textContent = '';
+    offeredTitle = '';
+  }
+
+  function lookupEditedTitle() {
+    if (titleTimer) {
+      clearTimeout(titleTimer);
+      titleTimer = 0;
+    }
+    let next;
     try {
-      state.document = updateBookmark(
+      next = normalizeUrl(url.value);
+    } catch {
+      /* An address that does not parse has no site to ask about; Save will say what is wrong. */
+      titleSeq += 1;
+      hideTitleHint();
+      return Promise.resolve();
+    }
+    if (next.url === bookmark.url || next.url === dismissedAt) {
+      titleSeq += 1;
+      hideTitleHint();
+      return Promise.resolve();
+    }
+    /* A look-up already asking about this address is the answer Save should wait for, not a second ask. */
+    if (lookupRun && lookupTarget === next.url) return lookupRun;
+    const seq = ++titleSeq;
+    const hostname = next.hostname.replace(/^www\./i, '');
+    lookupTarget = next.url;
+    lookupRun = fetchPageTitle(hostname)
+      .catch(() => null)
+      .then((title) => {
+        if (seq !== titleSeq || sheetClosed) return;
+        let current;
+        try {
+          current = normalizeUrl(url.value);
+        } catch {
+          return;
+        }
+        if (current.url !== next.url) return;
+        const label = title ? shortenTitle(title) : '';
+        if (label === '' || label === name.value.trim()) {
+          hideTitleHint();
+          return;
+        }
+        /* Nothing typed to lose: the add form fills an empty name the same way. */
+        if (name.value.trim() === '') {
+          name.value = label;
+          hideTitleHint();
+          return;
+        }
+        offeredTitle = label;
+        titleHintText.textContent = `${hostname} calls itself “${label}”.`;
+        titleHint.hidden = false;
+      });
+    return lookupRun;
+  }
+
+  url.addEventListener('input', () => {
+    clearTimeout(titleTimer);
+    titleTimer = setTimeout(lookupEditedTitle, TITLE_SUGGEST_DELAY_MS);
+  });
+
+  name.addEventListener('input', () => {
+    /* Typing a name is already the decision; an offer left on screen would only argue with it. */
+    if (!titleHint.hidden) hideTitleHint();
+  });
+
+  useTitle.addEventListener('click', () => {
+    if (offeredTitle === '') return;
+    name.value = offeredTitle;
+    hideTitleHint();
+    name.focus();
+  });
+
+  keepTitle.addEventListener('click', () => {
+    try {
+      dismissedAt = normalizeUrl(url.value).url;
+    } catch {
+      /* Nothing to dismiss: the address does not parse. */
+    }
+    titleSeq += 1;
+    hideTitleHint();
+  });
+
+  saveButton.addEventListener('click', async () => {
+    if (saveButton.disabled) return;
+    error.hidden = true;
+    /* Enter or Save can arrive inside the pause the look-up waits out, or while the answer is on
+       its way. Save waits for that answer instead of writing the old site's name over the new one:
+       when the answer is an offer, the sheet stays open for Use or Keep. */
+    const pending = titleTimer ? lookupEditedTitle() : lookupRun;
+    if (pending && titleHint.hidden) {
+      saveButton.disabled = true;
+      await pending.catch(() => {});
+      if (sheetClosed) return;
+      saveButton.disabled = false;
+      if (!titleHint.hidden) return;
+    }
+    try {
+      const next = updateBookmark(
         state.document,
         bookmark.id,
         {
@@ -6184,12 +6359,24 @@ function openEditModal(bookmark) {
         },
         Date.now
       );
+      const edited = next.bookmarks.find((entry) => entry.id === bookmark.id);
+      /* A picture belongs to the site it came from. When the address now points at another host,
+         the old site's icon is not this one's: drop it and ask for the new host's. */
+      const hostChanged = Boolean(edited) && edited.hostname !== bookmark.hostname;
+      state.document = hostChanged ? setBookmarkIcon(next, bookmark.id, null) : next;
       modal.close();
       render();
       saveNow();
       announce('Saved.');
+      if (hostChanged) fetchAndStoreIcon(bookmark.id, edited.hostname, { fresh: true });
     } catch (problem) {
-      error.textContent = clean(problem.message);
+      /* An offer beside an address that cannot be saved would only invite a click that fails with it. */
+      hideTitleHint();
+      const existing =
+        problem?.code === 'DUPLICATE' && problem.existingId ? findBookmark(problem.existingId) : null;
+      error.textContent = existing
+        ? `That address is already kept as “${labelOf(existing)}”.`
+        : clean(problem.message);
       error.hidden = false;
     }
   });
@@ -6689,10 +6876,20 @@ async function exportSealedBackup() {
   announce('Sealed backup downloaded.');
 }
 
-function exportPlainFile() {
+async function exportPlainFile() {
   /* The same list the sealed copy carries: pictures and the local log are this device's, and a plain file that carried
      them would be several times larger for data a browser has no use for. */
-  const envelope = exportPlain(documentForSeal(state.document));
+  const document = documentForSeal(state.document);
+
+  /* The collected list lives in the extension, not the vault, so it is fetched fresh when the extension answers. An
+     older extension that does not know the backup message still has its last snapshot on the page; a browser with no
+     extension has neither and gets a vault-only file, exactly as before. */
+  let collected;
+  const reply = await collectorBridge.backup();
+  if (reply?.ok === true && Array.isArray(reply.items)) collected = reply.items;
+  else if (Array.isArray(collectedSnapshot?.items)) collected = collectedSnapshot.items;
+
+  const envelope = exportPlain(document, Date.now, collected);
   download(`bookmarks-${today()}.json`, JSON.stringify(envelope, null, 2), 'application/json');
   track('bm:export', 'plain');
   announce('Plain export downloaded. It is not encrypted.');
@@ -6741,8 +6938,9 @@ async function handleImport({ onFilePicked } = {}) {
      through the same rule once more, so a file cannot reach the list through a reader that ever
      grows laxer than `normalizeUrl`. */
   const { document: parsedDocument, dropped } = sanitizeDocument(parsed.document);
+  const collected = Array.isArray(parsed.collected) ? parsed.collected : [];
 
-  if (parsedDocument.bookmarks.length === 0) {
+  if (parsedDocument.bookmarks.length === 0 && collected.length === 0) {
     importFlowOpen = false;
     track('bm:import_failed', 'empty');
     announce(
@@ -6789,26 +6987,41 @@ async function handleImport({ onFilePicked } = {}) {
       body: [
         el('p', {
           class: 'modal-note',
-          text: `That file holds ${held} bookmark${held === 1 ? '' : 's'}.`
-        }),
-        el('p', {
-          class: 'modal-note',
           text:
-            repeats.length === 0
-              ? 'No repeats inside the file.'
-              : `${repeats.length} of them ${repeats.length === 1 ? 'is' : 'are'} the same site twice, so ${repeats.length === 1 ? 'it is' : 'they are'} kept once: ${repeatUrls
-                  .slice(0, 2)
-                  .join(', ')}${repeatUrls.length > 2 ? ', …' : ''}.`
+            held === 0 && collected.length > 0
+              ? `That file holds ${collected.length} collected ${collected.length === 1 ? 'link' : 'links'} and no bookmarks.`
+              : `That file holds ${held} bookmark${held === 1 ? '' : 's'}.`
         }),
-        el('p', {
-          class: 'modal-note',
-          text:
-            alreadyHere === 0
-              ? 'None of them are in this vault yet.'
-              : fresh === 0
-                ? `All ${alreadyHere} are already in this vault — nothing new to add.`
-                : `${alreadyHere} ${alreadyHere === 1 ? 'is' : 'are'} already in this vault; Merge keeps your copy and adds the other ${fresh}.`
-        }),
+        ...(held === 0
+          ? []
+          : [
+              el('p', {
+                class: 'modal-note',
+                text:
+                  repeats.length === 0
+                    ? 'No repeats inside the file.'
+                    : `${repeats.length} of them ${repeats.length === 1 ? 'is' : 'are'} the same site twice, so ${repeats.length === 1 ? 'it is' : 'they are'} kept once: ${repeatUrls
+                        .slice(0, 2)
+                        .join(', ')}${repeatUrls.length > 2 ? ', …' : ''}.`
+              }),
+              el('p', {
+                class: 'modal-note',
+                text:
+                  alreadyHere === 0
+                    ? 'None of them are in this vault yet.'
+                    : fresh === 0
+                      ? `All ${alreadyHere} are already in this vault — nothing new to add.`
+                      : `${alreadyHere} ${alreadyHere === 1 ? 'is' : 'are'} already in this vault; Merge keeps your copy and adds the other ${fresh}.`
+              })
+            ]),
+        ...(collected.length === 0
+          ? []
+          : [
+              el('p', {
+                class: 'modal-note',
+                text: `It also holds ${collected.length} collected ${collected.length === 1 ? 'link' : 'links'}. They go back to the collected list, not the vault.`
+              })
+            ]),
         ...(unreadable === 0
           ? []
           : [
@@ -6894,9 +7107,37 @@ async function handleImport({ onFilePicked } = {}) {
   importFlowOpen = false;
   track('bm:import_ok', choice);
   track('bm:item_added', 'import');
-  announce(
-    `Imported ${parsedDocument.bookmarks.length} bookmarks.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}`
-  );
+
+  /* The collected rows go back to the extension, not into the vault: they are the same rows the plain export took
+     from it. The vault's collection settings travel with the document, so the policy is pushed again as well. Try the
+     bridge even when no reply has arrived yet: a waking worker looks absent until it answers, and skipping the
+     restore there would lose the rows from a file that has them. */
+  let restoreReply;
+  if (collected.length > 0) restoreReply = await collectorBridge.restore(collected);
+  if (collectorPresent || restoreReply?.ok === true) pushCollectorPolicy();
+  if (restoreReply?.ok === true) await loadCollected();
+
+  const bookmarkCount = parsedDocument.bookmarks.length;
+  let message =
+    bookmarkCount > 0
+      ? `Imported ${bookmarkCount} bookmarks.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}`
+      : 'No bookmarks in that file.';
+  if (collected.length > 0) {
+    const counts = restoreReply?.ok === true ? restoreReply.counts : null;
+    const valid =
+      counts &&
+      ['added', 'merged', 'skipped'].every((key) => Number.isInteger(counts[key]) && counts[key] >= 0);
+    if (valid) {
+      const accepted = counts.added + counts.merged;
+      message += ` Restored ${accepted} collected ${accepted === 1 ? 'link' : 'links'}.`;
+      if (counts.skipped > 0) message += ` ${counts.skipped} could not be read.`;
+    } else if (collectorOutdated || restoreReply?.error === 'refused') {
+      message += ` ${collected.length} collected links were not restored — update the extension, then import the file again.`;
+    } else {
+      message += ` ${collected.length} collected links were not restored — install the extension, then import the file again.`;
+    }
+  }
+  announce(message, { duration: collected.length > 0 ? 8000 : undefined });
 
   /* An imported file carries no icons of its own, and the rows keep their letters. Asking here
      would name every host in the file to the server, one request at a time, for a list the person
@@ -7347,8 +7588,8 @@ function openSettings() {
         item('Sealed backup', 'Encrypted. Restores with the same phrase.', async () => {
           await exportSealedBackup();
         }, { action: 'Download' }),
-        item('Plain JSON', 'Unencrypted. Portable, and readable by anyone who has the file.', () => {
-          exportPlainFile();
+        item('Plain JSON', 'Unencrypted. Bookmarks, settings and collected links, readable by anyone who has the file.', async () => {
+          await exportPlainFile();
         }, { action: 'Download' }),
         item('Browser bookmarks', 'An HTML file any browser can import.', () => {
           exportBrowserFile();

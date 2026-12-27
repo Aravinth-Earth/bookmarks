@@ -29,8 +29,10 @@ ones worth keeping can be added. It is a separate, opt-in install: the vault wor
 
 Nothing collected is in the vault until it is added. The visit log lives in the extension's own local storage
 (IndexedDB), is never synced, and cannot reach the sealed blob on its own — so it is local only whether or not sync
-is on. Turning it on, what is never collected, and whether private windows count are decided in Settings →
-Collected links inside the vault, sealed with the vault and pushed to the extension.
+is on. A plain JSON export from Settings includes the collected visits beside the bookmarks when the extension is
+installed; importing that file puts the rows back in the collected log, not the vault. Turning it on, what is never
+collected, and whether private windows count are decided in Settings → Collected links inside the vault, sealed with
+the vault and pushed to the extension.
 
 Every visit is stored as its own row: the full address and the UTC moment it loaded. Nothing is folded or capped at
 capture. The list groups the visits by site, subdomain and page when it is read, and the view selector switches
