@@ -1255,6 +1255,9 @@ async function saveNow({ push = true } = {}) {
   if (savedOk && push) scheduleSync();
 }
 
+/* How many automatic reconciliations one stale spell gets: two tabs saving in a loop must not ping-pong for ever. */
+let staleRecoveries = 0;
+
 function handleStaleWrite() {
   staleWrite = true;
   updateStatusLine();
@@ -1263,6 +1266,42 @@ function handleStaleWrite() {
     duration: 15000,
     onAction: () => void adoptNewestCopy()
   });
+  if (staleRecoveries < 3) {
+    staleRecoveries += 1;
+    void recoverFromStaleWrite();
+  }
+}
+
+/**
+ * Another tab saved while this one was writing. Rather than leaving this tab behind until the offer is pressed, read
+ * the copy that won, merge this tab's changes into it the way sync merges and write the result. Bounded: after three
+ * tries the offer stays for a person to decide.
+ */
+async function recoverFromStaleWrite() {
+  if (!state.key || !state.accountId) return;
+  try {
+    const stored = await store.load(state.accountId);
+    if (!stored.sealed) return;
+    const remoteDocument = await openVault(state.key, stored.sealed, state.accountId, localSealVersion(stored), {
+      allowLegacy: true
+    });
+    const { document: safeRemote } = sanitizeDocument(remoteDocument);
+    const merged = mergeDocuments(state.document, safeRemote, Date.now, { device: deviceId() }).document;
+    state.document = applyIcons(merged, deviceIcons());
+    /* The version the device holds is the one this write follows; the server's number is untouched by a local race. */
+    state.version = stored.version;
+    state.sealed = stored.sealed;
+    staleWrite = false;
+    applyPrefs();
+    render();
+    await saveNow();
+    if (!staleWrite) {
+      staleRecoveries = 0;
+      announce('Merged with the newer copy another tab saved.');
+    }
+  } catch {
+    /* The offer to load the copy by hand is still on the status line. */
+  }
 }
 
 /**
