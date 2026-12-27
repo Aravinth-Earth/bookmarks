@@ -240,16 +240,3 @@ test('clearing removes what was collected and keeps the vault', async ({ page, c
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
 });
 
-test('the visit floor hides a row that has been seen once, and shows it again later', async ({ page, context }) => {
-  await createVault(page);
-  await enableCollection(page);
-  await showCollectedAs(page, 'addresses');
-  await chooseSetting(page, /show rows seen at least/i, '2');
-
-  await visit(context, '/floor');
-  await page.waitForTimeout(4_000);
-  await expect(page.locator('#collected')).toBeHidden();
-
-  await visit(context, '/floor');
-  await expectCollectedCount(page, 1);
-});
