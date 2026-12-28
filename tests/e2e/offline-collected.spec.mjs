@@ -40,6 +40,9 @@ test('collection off by default; turning it on fills the section with the three 
   await visitSample(context);
   await expect(page.locator('#collected')).toBeVisible({ timeout: 30_000 });
   await expect(page.locator('#collected-list .row:not(.row-head)').first()).toBeVisible({ timeout: 30_000 });
+  /* Visits arrive as the extension reports them: let the sample settle before the folds are compared, so the
+     first fold does not capture a total that grows a paint later. */
+  await page.waitForTimeout(1_500);
 
   const levels = await page.locator('#collected-level option').evaluateAll((nodes) => nodes.map((n) => n.value));
   expect(levels).toEqual(['pages', 'hosts', 'domains']);
@@ -50,24 +53,39 @@ test('collection off by default; turning it on fills the section with the three 
   expect(pages.map((row) => row.depth)[0]).toBe(0);
   expect(pages.every((row) => [0, 1, 2].includes(row.depth))).toBe(true);
 
-  /* Switching to domains folds every row to the site grain and loses no visits. */
+  /* Switching to domains folds every row to the site grain and loses no visits. Each fold is polled for its shape
+     and its total together: a snapshot that lands mid-switch can draw a subset for one paint. */
+  const totalOf = (list, maxDepth = 0) =>
+    list.filter((row) => row.depth <= maxDepth).reduce((sum, row) => sum + row.visits, 0);
+
   await page.locator('#collected-level').selectOption('domains');
-  await expect.poll(async () => (await collectedRows(page)).every((row) => row.depth === 0)).toBe(true);
-  const domains = await collectedRows(page);
-  expect(domains.length).toBeGreaterThan(0);
+  let domainTotal = -1;
+  await expect
+    .poll(async () => {
+      const list = await collectedRows(page);
+      if (list.length === 0 || !list.every((row) => row.depth === 0)) return -1;
+      domainTotal = list.reduce((sum, row) => sum + row.visits, 0);
+      return domainTotal;
+    })
+    .toBeGreaterThan(0);
 
   /* Switching to hosts folds to sites and subdomains: no depth 2 rows, and the site totals are the same. */
-  const domainTotal = domains.reduce((sum, row) => sum + row.visits, 0);
   await page.locator('#collected-level').selectOption('hosts');
-  await expect.poll(async () => (await collectedRows(page)).every((row) => row.depth <= 1)).toBe(true);
-  const hosts = await collectedRows(page);
-  expect(hosts.filter((row) => row.depth === 0).reduce((sum, row) => sum + row.visits, 0)).toBe(domainTotal);
+  await expect
+    .poll(async () => {
+      const list = await collectedRows(page);
+      return list.length > 0 && list.every((row) => row.depth <= 1) ? totalOf(list) : -1;
+    })
+    .toBe(domainTotal);
 
-  /* Back to pages: the same total again. */
+  /* Back to pages: the same total again, with the pages under their host. */
   await page.locator('#collected-level').selectOption('pages');
-  await expect.poll(async () => (await collectedRows(page)).some((row) => row.depth === 2)).toBe(true);
-  const pagesAgain = await collectedRows(page);
-  expect(pagesAgain.filter((row) => row.depth === 0).reduce((sum, row) => sum + row.visits, 0)).toBe(domainTotal);
+  await expect
+    .poll(async () => {
+      const list = await collectedRows(page);
+      return list.some((row) => row.depth === 2) ? totalOf(list) : -1;
+    })
+    .toBe(domainTotal);
 });
 
 test('adding a collected row to the vault moves it there and keeps its derived visits', async ({ page, context }) => {

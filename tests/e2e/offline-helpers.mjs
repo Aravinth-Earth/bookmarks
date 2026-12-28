@@ -174,11 +174,12 @@ export async function statusText(page) {
 export async function seedVisits(page, records) {
   await page.evaluate(async (items) => {
     await new Promise((resolve, reject) => {
-      const request = indexedDB.open('bookmarks-visit-log', 2);
+      const request = indexedDB.open('bookmarks-visit-log', 3);
       request.onupgradeneeded = () => {
         const db = request.result;
         if (!db.objectStoreNames.contains('visits')) db.createObjectStore('visits');
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
+        if (!db.objectStoreNames.contains('legacy')) db.createObjectStore('legacy');
       };
       request.onsuccess = () => {
         const db = request.result;

@@ -198,8 +198,8 @@ test('a legacy sites.json array imports its dates, colours and names', async ({ 
   await importText(page, { text: legacy });
   await expect(page.locator('#status')).toContainText(/imported 1 bookmark/i, { timeout: 15_000 });
   await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['Legacy']);
-  /* A count carried by an old file is not turned into stored counts: the row starts with none. */
-  expect((await rows(page))[0].visits).toBe(0);
+  /* The count an old file carried is kept as earlier visits, never as stored counts on the record. */
+  await expect.poll(async () => (await rows(page))[0].visits).toBe(42);
 });
 
 test('a browser bookmarks HTML file imports, decoding entities and keeping the added date', async ({ page }) => {
