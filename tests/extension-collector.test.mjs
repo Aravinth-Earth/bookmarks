@@ -346,11 +346,11 @@ test('a backup carries every visit, and restore puts the list back as it was', a
 
   const target = build();
   const { counts } = await target.collector.restore(backup);
-  assert.deepEqual(counts, { added: 3, merged: 0, skipped: 0 });
+  assert.deepEqual(counts, { added: 3, merged: 0, skipped: 0, duplicate: 0 });
   assert.deepEqual(await target.collector.backup(), backup);
 
   const again = await target.collector.restore(backup);
-  assert.deepEqual(again.counts, { added: 0, merged: 0, skipped: 3 });
+  assert.deepEqual(again.counts, { added: 0, merged: 0, skipped: 0, duplicate: 3 });
   assert.deepEqual(await target.collector.backup(), backup, 'a second import does not double a visit');
 });
 
@@ -368,7 +368,7 @@ test('restore keeps each legacy row with its dates, private flag and promotion',
     }
   ];
   const { collector } = build();
-  assert.deepEqual((await collector.restore(rows)).counts, { added: 1, merged: 0, skipped: 0 });
+  assert.deepEqual((await collector.restore(rows)).counts, { added: 1, merged: 0, skipped: 0, duplicate: 0 });
   assert.deepEqual(await collector.backup(), rows);
 });
 
@@ -380,7 +380,7 @@ test('restore skips a malformed row and keeps the rest', async () => {
     { url: 'https://date.example/', visits: 2, firstSeenAt: 'not a time', lastSeenAt: '2025-01-01T00:00:00.000Z' },
     { url: 'https://ok.example/', visits: 2, firstSeenAt: '2025-01-01T00:00:00.000Z', lastSeenAt: '2025-01-02T00:00:00.000Z' }
   ]);
-  assert.deepEqual(counts, { added: 1, merged: 0, skipped: 3 });
+  assert.deepEqual(counts, { added: 1, merged: 0, skipped: 3, duplicate: 0 });
   assert.deepEqual((await collector.backup()).map((row) => row.url), ['https://ok.example/']);
 });
 

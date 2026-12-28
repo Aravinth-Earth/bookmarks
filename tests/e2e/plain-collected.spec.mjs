@@ -88,8 +88,12 @@ test('plain JSON exports collected rows and import restores both lists without d
 
   const exported = JSON.parse(readFileSync(file, 'utf8'));
   expect(exported.document.bookmarks.map((bookmark) => bookmark.name)).toContain('Kept');
-  expect(exported.collected).toHaveLength(1);
-  expect(exported.collected[0]).toMatchObject({ url: 'https://e2e.local/', visits: 2 });
+  /* The backup carries visits, not counts: one row per visit with its address and time. */
+  expect(exported.collected).toHaveLength(2);
+  for (const visit of exported.collected) {
+    expect(visit).toMatchObject({ url: 'https://e2e.local/restore-me' });
+    expect(Number.isFinite(visit.visitedMs)).toBe(true);
+  }
 
   await (await settingsItem(settings, /clear collected links/i)).click();
   await page.getByRole('dialog', { name: 'Clear what was collected?' }).getByRole('button', { name: 'Clear' }).click();
@@ -108,19 +112,21 @@ test('plain JSON exports collected rows and import restores both lists without d
     const dialog = page.getByRole('dialog', { name: 'Import bookmarks' });
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText(/holds 1 bookmark/i);
-    await expect(dialog).toContainText(/also holds 1 collected link/i);
+    await expect(dialog).toContainText(/also holds 2 collected links/i);
     await dialog.getByRole('button', { name: 'Merge' }).click();
   }
 
   await importFile();
-  await expect(page.locator('#status')).toContainText(/imported 1 bookmarks/i);
-  await expect(page.locator('#status')).toContainText(/restored 1 collected link/i, { timeout: 20_000 });
+  await expect(page.locator('#status')).toContainText(/imported 1 bookmark/i);
+  await expect(page.locator('#status')).toContainText(/restored 2 collected links/i, { timeout: 20_000 });
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
-  await expect(page.locator('#collected-list .row:not(.row-head)')).toHaveCount(1, { timeout: 30_000 });
-  expect((await collectedRows(page))[0]).toMatchObject({ url: 'https://e2e.local/', visits: 2 });
+  await expect(page.locator('#collected-list .row[data-kind="address"]')).toHaveCount(1, { timeout: 30_000 });
+  const restored = (await collectedRows(page)).find((row) => row.depth === 2);
+  expect(restored).toMatchObject({ url: 'https://e2e.local/restore-me', visits: 2 });
 
+  /* A second import of the same file finds its visits already here and does not double them. */
   await importFile();
-  await expect(page.locator('#status')).toContainText(/restored 1 collected link/i, { timeout: 20_000 });
-  await expect(page.locator('#collected-list .row:not(.row-head)')).toHaveCount(1, { timeout: 30_000 });
-  expect((await collectedRows(page))[0].visits).toBe(2);
+  await expect(page.locator('#status')).toContainText(/already here/i, { timeout: 20_000 });
+  await expect(page.locator('#collected-list .row[data-kind="address"]')).toHaveCount(1, { timeout: 30_000 });
+  expect((await collectedRows(page)).find((row) => row.depth === 2).visits).toBe(2);
 });

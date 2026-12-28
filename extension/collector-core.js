@@ -324,6 +324,7 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     const visitWrites = {};
     let addedVisits = 0;
     let skippedVisits = 0;
+    let duplicateVisits = 0;
     for (const entry of visitEntries) {
       const url = canonicalUrl(entry.url);
       const when = entry.visitedMs;
@@ -334,7 +335,8 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
       const atMs = Math.trunc(when);
       const key = visitKey(url, atMs);
       if (held.has(key)) {
-        skippedVisits += 1;
+        /* Already in the buffer: not an unreadable row, just one this device already has. */
+        duplicateVisits += 1;
         continue;
       }
       held.add(key);
@@ -347,7 +349,8 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
       counts: {
         added: counts.added + addedVisits,
         merged: counts.merged,
-        skipped: counts.skipped + skippedVisits
+        skipped: counts.skipped + skippedVisits,
+        duplicate: (counts.duplicate ?? 0) + duplicateVisits
       }
     };
   }

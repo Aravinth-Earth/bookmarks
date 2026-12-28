@@ -100,7 +100,7 @@ or clear `.wrangler/local-state` to start from an empty server.
 | `theme.spec.mjs` | dark regardless of the system setting, a light theme saved by an older build, and the picker |
 | `setup.spec.mjs` | the install link, the consent question, the defaults, "keep it off", and that the question is asked once |
 
-188 tests in twenty-eight files: 79 offline, 4 local-sync, the rest against the full Worker. A full run against
+189 tests in twenty-seven files: 79 offline, 4 local-sync, the rest against the full Worker. A full run against
 `wrangler dev` takes about eight minutes on four workers, about twenty on one (`E2E_WORKERS=1`); the offline suite
 alone is about twelve minutes on one worker and about six on two.
  Every test opens its own browser profile, so running them side by side is safe; the performance

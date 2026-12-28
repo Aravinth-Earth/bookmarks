@@ -4651,8 +4651,9 @@ function collectorStatusText() {
   /* The pane's one status line carries the size of the list it is talking about, so a person can
      tell an empty collection from a full one without scrolling to the rows. */
   const count = (() => {
-    if (collectedVisits.length === 0) return '';
-    const totals = summariseVisits(collectedVisits);
+    const shown = collectedShownVisits();
+    if (shown.length === 0) return '';
+    const totals = summariseVisits(shown);
     const addresses = `${totals.addresses} ${totals.addresses === 1 ? 'address' : 'addresses'}`;
     const visits = `${totals.total} ${totals.total === 1 ? 'visit' : 'visits'}`;
     return ` · ${addresses} · ${visits}`;
@@ -4807,6 +4808,13 @@ async function importProfileHistory() {
 
 function collectedHeld() {
   return (state.document?.bookmarks ?? []).map((bookmark) => bookmark.url);
+}
+
+/** The visits the collected section shows: addresses the vault already holds are hidden there, so their visits are
+    not counted in its totals either, and the count matches the rows a person can see. */
+function collectedShownVisits() {
+  const held = new Set(collectedHeld());
+  return collectedVisits.filter((visit) => !held.has(visit.url));
 }
 
 /** How many times this device has seen an address: its visit rows plus any legacy count kept for it. */
@@ -5582,7 +5590,7 @@ function renderCollected() {
   collectedList.replaceChildren(head, ...rows.map((row) => collectedRowFor(row, {
     disambiguate: currentView === 'pills' && repeated.has(pillName(row))
   })));
-  const totals = summariseVisits(collectedVisits);
+  const totals = summariseVisits(collectedShownVisits());
   collectedCount.textContent = `${totals.addresses} ${totals.addresses === 1 ? 'address' : 'addresses'} · ${
     totals.total
   } ${totals.total === 1 ? 'visit' : 'visits'}`;
@@ -7104,11 +7112,19 @@ async function handleImport({ onFilePicked } = {}) {
     const counts = restoreReply?.ok === true ? restoreReply.counts : null;
     const valid =
       counts &&
-      ['added', 'merged', 'skipped'].every((key) => Number.isInteger(counts[key]) && counts[key] >= 0);
+      ['added', 'merged', 'skipped'].every((key) => Number.isInteger(counts[key]) && counts[key] >= 0) &&
+      (counts.duplicate === undefined || (Number.isInteger(counts.duplicate) && counts.duplicate >= 0));
     if (valid) {
       const accepted = counts.added + counts.merged;
-      message += ` Restored ${accepted} collected ${accepted === 1 ? 'link' : 'links'}.`;
+      const duplicate = Number.isInteger(counts.duplicate) && counts.duplicate >= 0 ? counts.duplicate : 0;
+      if (accepted > 0) message += ` Restored ${accepted} collected ${accepted === 1 ? 'link' : 'links'}.`;
+      if (duplicate > 0) {
+        message += accepted > 0
+          ? ` ${duplicate} already here.`
+          : ` ${duplicate === 1 ? 'That collected link is' : `Those ${duplicate} collected links are`} already here.`;
+      }
       if (counts.skipped > 0) message += ` ${counts.skipped} could not be read.`;
+      if (accepted === 0 && duplicate === 0 && counts.skipped === 0) message += ' No collected links were in that file.';
     } else if (collectorOutdated || restoreReply?.error === 'refused') {
       message += ` ${collected.length} collected links were not restored — update the extension, then import the file again.`;
     } else {
