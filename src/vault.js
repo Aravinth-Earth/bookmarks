@@ -1446,7 +1446,9 @@ export class Vault {
     /* The PBKDF2 count is part of the record now: a device that fetches this blob must derive at the same number, and
        the number cannot be inferred from the ciphertext. Optional, because blobs written before it existed carry none. */
     let count = null;
-    if (iterations !== undefined) {
+    /* A PBKDF2 vault carries its work count. An argon2id vault has none: a client that fills the field with 0
+       means "no PBKDF2 count" and stores nothing, while a count that is present must be one this server will accept. */
+    if (iterations !== undefined && iterations !== 0) {
       if (!Number.isInteger(iterations) || iterations < 210_000 || iterations > 5_000_000) {
         return json({ error: 'bad_iterations' }, 400);
       }

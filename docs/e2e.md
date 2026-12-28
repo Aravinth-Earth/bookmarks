@@ -62,6 +62,22 @@ unless one is already answering there (so an existing `python3 -m http.server 87
 | `offline-hardening.spec.mjs` | markup rendered as text, unsafe schemes, link targets and no render fetches, locked page hygiene, own-origin scripts, skip link, control names, focus management and rings, table roles, reduced motion, three viewports, live region, text contrast on the lock screen and list, cold-load timing, 200 bookmarks and 20,000 visits inside budgets |
 | `offline-edge.spec.mjs` | URL normalisation edge cases, unicode search, `/` and `n` shortcuts, manual reorder with Alt+Arrow, category grouping, stay-unlocked, service-worker offline reload, browser HTML export, a corrupt stored record |
 
+## The local sync suite
+
+`local-*.spec.mjs` runs against the real Worker in local mode: `npm run local` on 127.0.0.1:8791 (a loopback request
+plus `LOCAL=true`). It covers what needs the Durable Object — creating an account from a phrase and pushing the first
+sealed copy, a second device loading the server copy with its phrase, visits crossing between the two devices as
+sealed chunks, and turning sync off without losing the local vault.
+
+```sh
+npm run local &                       # in another terminal, on 8791
+npm run test:e2e:local                # playwright.local.config.mjs; one worker
+```
+
+The sign-in limiter allows twenty requests a minute from 127.0.0.1 and each test creates an account, so a run may
+wait out one minute window on its way to "Synced". The server keeps its Durable Object state between runs; stop it
+or clear `.wrangler/local-state` to start from an empty server.
+
 ## What is covered
 
 | File | Flows |
@@ -84,7 +100,7 @@ unless one is already answering there (so an existing `python3 -m http.server 87
 | `theme.spec.mjs` | dark regardless of the system setting, a light theme saved by an older build, and the picker |
 | `setup.spec.mjs` | the install link, the consent question, the defaults, "keep it off", and that the question is asked once |
 
-184 tests in twenty-seven files, 79 of them the offline suite above. A full run against
+188 tests in twenty-eight files: 79 offline, 4 local-sync, the rest against the full Worker. A full run against
 `wrangler dev` takes about eight minutes on four workers, about twenty on one (`E2E_WORKERS=1`); the offline suite
 alone is about twelve minutes on one worker and about six on two.
  Every test opens its own browser profile, so running them side by side is safe; the performance

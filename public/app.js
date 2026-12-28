@@ -4447,9 +4447,14 @@ async function syncVisits() {
       if (incoming.length > 0) {
         await visitStore.merge(incoming);
         collectedVisits = await visitStore.all();
-        renderCollected();
+        /* The vault rows derive their counts from this log, so a pulled chunk redraws the list as well. */
+        if (state.document) render();
+        else renderCollected();
         if (insightsPageOpen) drawInsights();
       }
+      /* A pulled visit is already on the server: moving the cursors past what came in is what stops this device
+         from pushing the other device's visits back up as a chunk of its own. */
+      cursors = advanceCursors(cursors, incoming);
       if (afterSeq >= feed.head || feed.chunks.length < 20) break;
     }
 
@@ -4461,7 +4466,9 @@ async function syncVisits() {
       cursors = advanceCursors(cursors, chunk);
       await writeVisitSync({ cursors, afterSeq });
     }
-    if (chunks.length === 0 && afterSeq !== meta.afterSeq) await writeVisitSync({ cursors, afterSeq });
+    if (chunks.length === 0 && (afterSeq !== meta.afterSeq || JSON.stringify(cursors) !== JSON.stringify(meta.cursors))) {
+      await writeVisitSync({ cursors, afterSeq });
+    }
   } catch {
     /* the next tick or unlock tries again */
   } finally {

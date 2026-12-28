@@ -161,3 +161,37 @@ test('a visit chunk needs a session and carries only an iv and a ciphertext', as
   const feed = await (await vault.fetch(request('/visits?after=0'))).json();
   assert.deepEqual(feed, { head: 0, chunks: [] });
 });
+
+test('a vault sealed with argon2id (no PBKDF2 count) is accepted, and a nonsense count is refused', async () => {
+  const { storage, vault } = objectUnderTest();
+  await seedSession(storage);
+
+  const body = (iterations) => ({
+    method: 'PUT',
+    body: {
+      baseVersion: 0,
+      iv: 'A'.repeat(16),
+      ct: 'c'.repeat(120),
+      ...(iterations === undefined ? {} : { iterations })
+    }
+  });
+
+  /* A strong vault sends zero (or nothing): it has no PBKDF2 work factor to store. */
+  for (const iterations of [0, undefined]) {
+    const response = await vault.fetch(request('/vault', body(iterations)));
+    assert.equal(response.status, 200, `iterations ${iterations} is accepted`);
+    const stored = storage.raw.get('vault');
+    assert.equal(stored.iterations, undefined, 'no count is stored for an argon2id vault');
+    /* Reset the version so the next pass starts from an empty store shape. */
+    await storage.delete('vault');
+  }
+
+  /* A count inside the PBKDF2 range is kept, and one outside it is still refused. */
+  const withCount = await vault.fetch(request('/vault', body(600_000)));
+  assert.equal(withCount.status, 200);
+  assert.equal(storage.raw.get('vault').iterations, 600_000);
+
+  const bad = await vault.fetch(request('/vault', body(1_000)));
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json()).error, 'bad_iterations');
+});

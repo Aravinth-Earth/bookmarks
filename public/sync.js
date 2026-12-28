@@ -656,7 +656,14 @@ export class SyncClient {
       token: this.token,
       /* The count the box was sealed at rides with it: the blob cannot be opened without knowing it, and a device
          that has to fetch this copy first has no local record to ask. */
-      body: { baseVersion, iv: sealed.iv, ct: sealed.ct, ...(Number.isInteger(sealed.iterations) ? { iterations: sealed.iterations } : {}) }
+      /* A PBKDF2 vault sends its work count so a new device derives at the same one. An argon2id vault has no count
+         (its cost is the memory and passes, not an iteration number), so it sends none. */
+      body: {
+        baseVersion,
+        iv: sealed.iv,
+        ct: sealed.ct,
+        ...(Number.isInteger(sealed.iterations) && sealed.iterations > 0 ? { iterations: sealed.iterations } : {})
+      }
     });
 
     if (response.status === 401) {
