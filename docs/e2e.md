@@ -36,6 +36,31 @@ the fixture mints a code per profile instead of opening a second creation path. 
 refusal answers. Pointed at someone else's server (`E2E_BASE_URL`), nothing is removed and no var is changed; supply
 `E2E_INVITE` if that server must create accounts.
 
+## The offline suite
+
+`offline-*.spec.mjs` runs the local vault with no Worker and no network at all: the static files in `public/` are
+served as they are, the API answers nothing, and every page a test "visits" is a Playwright route on `e2e.local`.
+It is the place for offline behaviour — the derived-count visit model, import/export, the sealed backup, the wipe,
+keyboard and accessibility, layout at three widths, XSS through a name, and generous performance budgets.
+
+```sh
+python3 -m http.server 8792 --bind 127.0.0.1 --directory public &
+E2E_BASE_URL=http://127.0.0.1:8792 E2E_WORKERS=1 npx playwright test tests/e2e/offline-*.spec.mjs
+```
+
+`E2E_BASE_URL` is what stops Playwright from starting its own `wrangler dev` build; the origin must be the static
+server so the extension built by `tests/e2e/fixtures.mjs` is pointed at it for the collection tests.
+
+| File | Flows |
+|---|---|
+| `offline-helpers.mjs` | the shared harness: fresh browser context per test, create/unlock/lock, settings pane walking, add form, list rows, visit-log seeding |
+| `offline-vault.spec.mjs` | create, normalise, invalid and duplicate refusals, edit and cancel, delete and Undo, pin, search, sort, category filter, pills vs list, view/sort persistence, lock and wrong phrase, no plaintext after lock, settings panes |
+| `offline-visits.spec.mjs` | derived counts from the local visit log, manual and opened visits, reload and unlock, most-used and last-used order, seeded log and malformed records, the insights page, no collection without the extension |
+| `offline-io.spec.mjs` | plain JSON export/import round trip, Replace/Merge, invalid JSON, unsafe schemes skipped, legacy `sites.json`, browser HTML file, sealed backup restore on a new device and merge over a newer list, wrong phrase, non-backup file, clear this device |
+| `offline-collected.spec.mjs` | the extension pointed at the static origin: three fold levels and their rollups, add-to-vault, auto-add, pause, clear, every request staying on the local origin |
+| `offline-hardening.spec.mjs` | markup rendered as text, unsafe schemes, link targets and no render fetches, locked page hygiene, own-origin scripts, skip link, control names, focus management and rings, table roles, reduced motion, three viewports, live region, 200 bookmarks and 20,000 visits inside budgets |
+| `offline-edge.spec.mjs` | URL normalisation edge cases, unicode search, `/` and `n` shortcuts, manual reorder with Alt+Arrow, category grouping, stay-unlocked, service-worker offline reload, browser HTML export, a corrupt stored record |
+
 ## What is covered
 
 | File | Flows |

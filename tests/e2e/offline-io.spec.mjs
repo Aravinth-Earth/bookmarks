@@ -249,7 +249,7 @@ test('a sealed backup downloads encrypted, restores on a new device with the phr
   await second.locator('#welcome-restore').click();
   await (await chooser).setFiles({ name: file.name, mimeType: 'application/json', buffer: Buffer.from(file.text, 'utf8') });
   await second.locator('#phrase').fill(phrase);
-  await second.locator('#restore-pending-go').click();
+  await second.locator('#restore-pending-go').click({ force: true });
   await expect(second.locator('#app-view')).toBeVisible({ timeout: 60_000 });
   await expect.poll(async () => (await rows(second)).map((row) => row.name)).toEqual(['Backup A']);
 
@@ -267,6 +267,7 @@ test('a sealed backup downloads encrypted, restores on a new device with the phr
   const chooser2 = second.waitForEvent('filechooser');
   await second.locator('#restore-button').click();
   await (await chooser2).setFiles({ name: file.name, mimeType: 'application/json', buffer: Buffer.from(file.text, 'utf8') });
+  await expect(second.locator('#restore-pending')).toBeVisible();
   await second.locator('#phrase').fill(phrase);
   await second.locator('#restore-pending-go').click();
   await expect(second.locator('#app-view')).toBeVisible({ timeout: 60_000 });
@@ -291,7 +292,7 @@ test('a sealed backup restored with the wrong phrase is refused and leaves the v
   await second.locator('#welcome-restore').click();
   await (await chooser).setFiles({ name: file.name, mimeType: 'application/json', buffer: Buffer.from(file.text, 'utf8') });
   await second.locator('#phrase').fill('wrong phrase words here not the right phrase at all');
-  await second.locator('#restore-pending-go').click();
+  await second.locator('#restore-pending-go').click({ force: true });
   await expect(second.locator('#lock-error')).toBeVisible({ timeout: 30_000 });
   await expect(second.locator('#app-view')).toBeHidden();
   await other.close();

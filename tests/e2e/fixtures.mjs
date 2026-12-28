@@ -486,7 +486,10 @@ export async function visit(context, pathname) {
 
 /** Wait until the section agrees with the condition, because it fills from a message rather than a reload. */
 export async function expectCollectedCount(page, count) {
-  await expect(page.locator('#collected-list .row:not(.row-head)')).toHaveCount(count, { timeout: 30_000 });
+  /* Leaf rows only: the fold puts a site and a host row above the pages, and those parent rows are headings. */
+  await expect(page.locator('#collected-list .row:not(.row-head):not([data-parent="true"])')).toHaveCount(count, {
+    timeout: 30_000
+  });
 }
 
 export const test = base.extend({

@@ -4966,6 +4966,9 @@ function collectedRowFor(item, { disambiguate = false } = {}) {
   row.dataset.depth = String(item.depth);
   row.dataset.visits = String(item.visits);
   row.dataset.label = item.label;
+  /* A parent row is a fold heading, not an address the person can act on: the selectors that count rows the
+     person can add or dismiss read this instead of guessing from the depth. */
+  if (item.isParent) row.dataset.parent = 'true';
   row.style.setProperty('--tile-seed', background);
   row.style.setProperty('--tile-fg', foreground);
 

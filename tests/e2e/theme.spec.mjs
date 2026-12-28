@@ -45,7 +45,7 @@ test('the theme picker does not offer a light theme', async ({ page }) => {
 
   /* The picker is the select that lists theme names, wherever the sheet has put it. */
   const themes = await page.evaluate(() =>
-    [...document.querySelectorAll('#modal-root select')]
+    [...document.querySelectorAll('#settings-body select')]
       .map((select) => [...select.options].map((option) => option.value))
       .find((values) => values.includes('cyberpunk'))
   );
@@ -73,7 +73,7 @@ test('the window colour is the theme background, on a reload and when the picker
   await unlockVault(page, phrase);
   await openSettings(page);
   await page.evaluate(() => {
-    const select = [...document.querySelectorAll('#modal-root select')].find((node) =>
+    const select = [...document.querySelectorAll('#settings-body select')].find((node) =>
       [...node.options].some((option) => option.value === 'teal')
     );
     select.value = 'teal';

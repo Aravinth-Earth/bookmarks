@@ -31,7 +31,8 @@ test('a page that is not a web address is never collected', async ({ page, conte
   await visit(context, '/real-page');
   await expectCollectedCount(page, 1);
 
-  const urls = (await collectedRows(page)).map((row) => row.url);
+  /* The pages fold nests a site row and a host row above the address row; the address is the leaf. */
+  const urls = (await collectedRows(page)).filter((row) => row.depth === 2).map((row) => row.url);
   expect(urls).toEqual(['https://e2e.local/real-page']);
 });
 
@@ -44,10 +45,10 @@ test('the search box narrows the collected list as well as the vault', async ({ 
   await visit(context, '/beta');
   await expectCollectedCount(page, 2);
 
-  /* The name column carries the site; the address column carries the page, which is what search matched. */
+  /* The address row is the match; its parents still nest above it, so the leaf is what is counted. */
   await page.locator('#search').fill('alpha');
-  await expect(page.locator('#collected-list .row:not(.row-head)')).toHaveCount(1);
-  await expect(page.locator('#collected-list .row-host').first()).toContainText('/alpha');
+  await expect(page.locator('#collected-list .row[data-kind="address"]')).toHaveCount(1);
+  await expect(page.locator('#collected-list .row[data-kind="address"] .row-host')).toContainText('/alpha');
 
   await page.locator('#search').fill('nothing-matches');
   await expect(page.locator('#collected')).toBeHidden();
