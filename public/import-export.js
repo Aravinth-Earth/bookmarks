@@ -196,6 +196,12 @@ function addImported(document, entry, now, { id }) {
   const record = {
     ...bookmark,
     id: id ?? bookmark.id,
+    /* The counts an older file carried ride on the record so the page's own reader can keep them as earlier-count
+       rows; a new export has none of these keys. */
+    ...(entry.clickCount === undefined ? {} : { clickCount: entry.clickCount }),
+    ...(entry.uses === undefined ? {} : { uses: entry.uses }),
+    ...(entry.openCount === undefined ? {} : { openCount: entry.openCount }),
+    ...(entry.lastClickedAt === undefined ? {} : { lastClickedAt: entry.lastClickedAt }),
     /* A record cannot be created after it was last edited; a file that says so is read with the
        later of the two dates as the earlier one. */
     createdAt: new Date(Math.min(createdMs, updatedMs)).toISOString(),
@@ -330,6 +336,26 @@ export function importPlain(payload, now = Date.now, options = {}) {
   return { document, statistics, collected };
 }
 
+/**
+ * Counts an older file kept on each record: `clickCount` plus a slot per device, and the old single `openCount`.
+ *
+ * They are read only so the page can keep them as earlier-count rows; nothing writes them back onto a bookmark.
+ */
+function legacyClickCount(entry) {
+  const count = entry?.clickCount ?? entry?.click_count;
+  return Number.isInteger(count) && count >= 0 ? count : undefined;
+}
+
+function legacyUses(entry) {
+  const source = entry?.uses;
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return undefined;
+  const uses = {};
+  for (const [device, count] of Object.entries(source)) {
+    if (typeof device === 'string' && device !== '' && Number.isInteger(count) && count >= 0) uses[device] = count;
+  }
+  return Object.keys(uses).length > 0 ? uses : undefined;
+}
+
 function legacyEntry(entry) {
   const name = legacyName(entry);
 
@@ -353,6 +379,12 @@ function legacyEntry(entry) {
     pinned: entry.pinned === true,
     icon: legacyIcon(entry),
     hideLabel,
+    /* Older records carried their counts; they cross the import so the page can keep them as earlier-count rows
+       (a total, never a visit) and then strip them from the record. */
+    clickCount: legacyClickCount(entry),
+    uses: legacyUses(entry),
+    openCount: Number.isInteger(entry?.openCount) && entry.openCount > 0 ? entry.openCount : undefined,
+    lastClickedAt: typeof entry?.lastClickedAt === 'string' ? entry.lastClickedAt : undefined,
     createdAt: entry.created_date ?? entry.createdAt,
     updatedAt: entry.last_updated ?? entry.updatedAt
   };

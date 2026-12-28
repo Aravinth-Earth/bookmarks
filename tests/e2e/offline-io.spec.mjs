@@ -369,3 +369,64 @@ test('an oversized file is refused before it is read', async ({ page }) => {
   await expect(page.locator('#status')).toContainText(/too large/i, { timeout: 15_000 });
   await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['Small']);
 });
+
+test('an imported file from an older build keeps its stored counts as earlier visits', async ({ page }) => {
+  test.setTimeout(120_000);
+  await createVault(page);
+  await showList(page);
+
+  /* The old plain export spelled counts on each record: clickCount plus per-device uses (and a legacy openCount). */
+  const payload = JSON.stringify({
+    schema: 1,
+    bookmarks: [
+      {
+        id: 'legacy-counts-1',
+        url: 'https://offline.example/counted',
+        hostname: 'offline.example',
+        origin: 'https://offline.example',
+        name: 'Counted',
+        category: '',
+        clickCount: 5,
+        uses: { one: 400, two: 395 },
+        pinned: false,
+        hideLabel: false,
+        icon: null,
+        color: null,
+        createdAt: '2024-01-01T00:00:00.000Z',
+        updatedAt: '2025-01-01T00:00:00.000Z',
+        lastClickedAt: '2025-01-01T00:00:00.000Z'
+      },
+      {
+        id: 'legacy-counts-2',
+        url: 'https://offline.example/open-count',
+        hostname: 'offline.example',
+        origin: 'https://offline.example',
+        name: 'Open count',
+        openCount: 7,
+        createdAt: '2024-01-01T00:00:00.000Z',
+        updatedAt: '2024-01-01T00:00:00.000Z'
+      }
+    ],
+    tombstones: [],
+    prefs: { iconOnly: false }
+  });
+  await importText(page, { text: payload, choice: 'Merge' });
+  await expect(page.locator('#status')).toContainText(/imported 2 bookmarks/i, { timeout: 15_000 });
+  await expect.poll(async () => (await rows(page)).length).toBe(2);
+
+  const counted = (await rows(page)).find((row) => row.name === 'Counted');
+  expect(counted.visits).toBe(800);
+  expect((await rows(page)).find((row) => row.name === 'Open count').visits).toBe(7);
+
+  /* One visit after the import reads 801, and a second import of the same file does not add the old counts again. */
+  const [opened] = await Promise.all([
+    page.context().waitForEvent('page'),
+    page.locator('#list .row:not(.row-head)').filter({ hasText: 'Counted' }).locator('.row-link').click()
+  ]);
+  await opened.close().catch(() => {});
+  await expect.poll(async () => (await rows(page)).find((row) => row.name === 'Counted')?.visits, { timeout: 10_000 }).toBe(801);
+
+  await importText(page, { text: payload, choice: 'Merge' });
+  await expect(page.locator('#status')).toContainText(/imported 2 bookmarks/i, { timeout: 15_000 });
+  await expect.poll(async () => (await rows(page)).find((row) => row.name === 'Counted')?.visits).toBe(801);
+});

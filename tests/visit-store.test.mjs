@@ -65,3 +65,38 @@ test('the storage adapter keeps the same key-value surface the collector takes',
   await persistent.remove('policy');
   assert.deepEqual(await persistent.all(), {});
 });
+
+test('earlier counted rows are kept once per address, the larger total wins, and clear wipes them', async () => {
+  const store = createVisitStore({ indexedDB: null });
+  await store.mergeLegacy([
+    { url: 'https://a.example/', visits: 800, firstSeenAt: '2024-01-01T00:00:00.000Z', lastSeenAt: '2025-01-01T00:00:00.000Z' },
+    { url: 'https://b.example/', visits: 3 },
+    { url: 'https://zero.example/', visits: 0 },
+    { url: 'not a url', visits: 5 }
+  ]);
+
+  let rows = await store.legacyAll();
+  assert.deepEqual(rows.map((row) => [row.url, row.visits]).sort(), [
+    ['https://a.example/', 800],
+    ['https://b.example/', 3]
+  ]);
+
+  /* A second read of the same count — an old vault re-opened before its fields were stripped, another device's copy
+     of the same total — keeps the one row and the larger number, and widens the dates. */
+  await store.mergeLegacy([
+    { url: 'https://a.example/', visits: 800, firstSeenAt: '2023-12-01T00:00:00.000Z', lastSeenAt: '2025-06-01T00:00:00.000Z' },
+    { url: 'https://a.example/', visits: 120, firstSeenAt: '2024-06-01T00:00:00.000Z', lastSeenAt: '2024-06-01T00:00:00.000Z' }
+  ]);
+  rows = await store.legacyAll();
+  const a = rows.find((row) => row.url === 'https://a.example/');
+  assert.equal(rows.length, 2);
+  assert.equal(a.visits, 800);
+  assert.equal(a.firstSeenAt, '2023-12-01T00:00:00.000Z');
+  assert.equal(a.lastSeenAt, '2025-06-01T00:00:00.000Z');
+
+  /* A counted row is not a visit: folding the log stays empty and merge() does not turn it into times. */
+  assert.deepEqual(await store.all(), []);
+
+  await store.clear();
+  assert.deepEqual(await store.legacyAll(), []);
+});

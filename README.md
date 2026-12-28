@@ -194,7 +194,10 @@ account, and a reinstall or a second device signs in instead.
 
 A bookmark is a marker — its address, name, category, pin or colour — and stores no count at all. Every count the
 vault shows is computed from the visit log: the extension's rows in this browser, the rows this page wrote when it
-was opened, and the pre-visit aggregate rows (one per address, an address and a count) kept as "earlier visits". A
+was opened, and the pre-visit aggregate rows (one per address, an address and a count) kept as "earlier visits".
+An older vault document that still carried its counts on the record (`uses`, `clickCount`, `openCount`) is read once
+when it opens: those numbers become an earlier-visits row for the address and the record becomes a marker, so the
+history shows beside new visits and is never lost. A
 bookmark's own sheet says how many visits its address has and when it was last seen, derived from those rows.
 
 With sync on, visits travel too, and only as sealed chunks. The page groups unsent visits into chunks of at most

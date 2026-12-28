@@ -10,10 +10,11 @@
  */
 
 const DB_NAME = 'bookmarks-visit-log';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const LEGACY_DB = 'bookmarks-visits';
 const VISITS = 'visits';
 const META = 'meta';
+const LEGACY = 'legacy';
 
 function request(req) {
   return new Promise((resolve, reject) => {
@@ -65,9 +66,46 @@ function mergeTimes(existing, added) {
   return [...new Set(all)].sort((left, right) => left - right);
 }
 
+/**
+ * The pre-visit counted rows: one record per address (`{url, visits, firstSeenAt, lastSeenAt}`), keyed by the URL.
+ *
+ * They come from two places that are the same totals seen twice — the vault's old per-device counts, migrated once
+ * from a document that carried them, and any earlier counted row the extension still holds. A row is a total, never
+ * a visit: it is kept as one number and never expanded into fabricated times.
+ */
+function normaliseLegacyRow(row) {
+  if (!row || typeof row !== 'object') return null;
+  const url = typeof row.url === 'string' && row.url !== '' ? row.url : null;
+  const visits = Number.isInteger(row.visits) && row.visits > 0 ? row.visits : 0;
+  if (url === null || visits === 0) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  } catch {
+    return null;
+  }
+  return {
+    url,
+    visits,
+    firstSeenAt: typeof row.firstSeenAt === 'string' ? row.firstSeenAt : null,
+    lastSeenAt: typeof row.lastSeenAt === 'string' ? row.lastSeenAt : null
+  };
+}
+
+function mergeLegacyRow(before, added) {
+  const left = normaliseLegacyRow(before);
+  const right = normaliseLegacyRow(added);
+  if (left === null) return right;
+  if (right === null) return left;
+  const first = [left.firstSeenAt, right.firstSeenAt].filter(Boolean).sort()[0] ?? null;
+  const last = [left.lastSeenAt, right.lastSeenAt].filter(Boolean).sort().pop() ?? null;
+  return { url: left.url, visits: Math.max(left.visits, right.visits), firstSeenAt: first, lastSeenAt: last };
+}
+
 function memoryStore() {
   const records = new Map();
   const meta = new Map();
+  const legacy = new Map();
   return {
     async merge(list) {
       for (const [key, record] of group(list)) {
@@ -81,12 +119,23 @@ function memoryStore() {
     async clear() {
       records.clear();
       meta.clear();
+      legacy.clear();
     },
     async meta(key) {
       return meta.has(key) ? meta.get(key) : null;
     },
     async setMeta(key, value) {
       meta.set(key, value);
+    },
+    async legacyAll() {
+      return [...legacy.values()];
+    },
+    async mergeLegacy(rows) {
+      for (const raw of Array.isArray(rows) ? rows : []) {
+        const row = normaliseLegacyRow(raw);
+        if (row === null) continue;
+        legacy.set(row.url, mergeLegacyRow(legacy.get(row.url), row));
+      }
     }
   };
 }
@@ -153,6 +202,7 @@ export function createVisitStore({ indexedDB: provider = globalThis.indexedDB, n
           const database = req.result;
           if (!database.objectStoreNames.contains(VISITS)) database.createObjectStore(VISITS);
           if (!database.objectStoreNames.contains(META)) database.createObjectStore(META);
+          if (!database.objectStoreNames.contains(LEGACY)) database.createObjectStore(LEGACY);
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
@@ -193,9 +243,32 @@ export function createVisitStore({ indexedDB: provider = globalThis.indexedDB, n
 
     async clear() {
       const database = await db();
-      const tx = database.transaction([VISITS, META], 'readwrite');
+      const tx = database.transaction([VISITS, META, LEGACY], 'readwrite');
       tx.objectStore(VISITS).clear();
       tx.objectStore(META).clear();
+      tx.objectStore(LEGACY).clear();
+      await done(tx);
+    },
+
+    /** The earlier counted rows kept on this device, one per address. */
+    async legacyAll() {
+      const database = await db();
+      const tx = database.transaction(LEGACY, 'readonly');
+      const rows = await request(tx.objectStore(LEGACY).getAll());
+      return (rows ?? []).map(normaliseLegacyRow).filter(Boolean);
+    },
+
+    /** Add or raise a counted row: the larger total wins and the wider date range is kept. */
+    async mergeLegacy(rows) {
+      const incoming = (Array.isArray(rows) ? rows : []).map(normaliseLegacyRow).filter(Boolean);
+      if (incoming.length === 0) return;
+      const database = await db();
+      const tx = database.transaction(LEGACY, 'readwrite');
+      const objectStore = tx.objectStore(LEGACY);
+      for (const row of incoming) {
+        const before = await request(objectStore.get(row.url));
+        objectStore.put(mergeLegacyRow(before, row), row.url);
+      }
       await done(tx);
     },
 

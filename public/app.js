@@ -93,7 +93,7 @@ import { advanceCursors, chunkVisits, openVisitChunk, sealVisitChunk } from './v
 import { DEFAULT_VIEW, VIEW_NAMES, isView, nextView, viewToggleState } from './views.js';
 import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp } from './stamps.js';
 import { createBridge, isSnapshot } from './collector.js';
-import { DEFAULT_ORDER, ORDERS, addressLabel, barState, siteOf } from './collected.js';
+import { DEFAULT_ORDER, ORDERS, addressLabel, barState, canonicalUrl, siteOf } from './collected.js';
 import { createVisitStore } from './visit-store.js';
 import { DAY_PARTS, deltaSummary, displayRows, findSurprise, foldVisits, inRange, legacyTotal, movers, profileSplit, rediscover, rhythmHeatmap, routines, saveWorthy, siteTimeMatrix, summariseVisits } from './visits.js';
 
@@ -1267,7 +1267,7 @@ async function recoverFromStaleWrite() {
     const remoteDocument = await openVault(state.key, stored.sealed, state.accountId, localSealVersion(stored), {
       allowLegacy: true
     });
-    const { document: safeRemote } = sanitizeDocument(remoteDocument);
+    const { document: safeRemote } = await readDocument(remoteDocument);
     const merged = mergeDocuments(state.document, safeRemote, Date.now, { device: deviceId() }).document;
     state.document = applyIcons(merged, deviceIcons());
     /* The version the device holds is the one this write follows; the server's number is untouched by a local race. */
@@ -1300,7 +1300,7 @@ async function adoptNewestCopy() {
     const next = await openVault(state.key, stored.sealed, state.accountId, localSealVersion(stored), {
       allowLegacy: true
     });
-    const { document: safeDocument, dropped } = sanitizeDocument(next);
+    const { document: safeDocument, dropped } = await readDocument(next);
     state.document = fitDocument(safeDocument);
     /* The version the device holds is the one the next write has to follow; the server's number is unchanged by a
        local conflict and is left alone. */
@@ -2423,7 +2423,7 @@ async function reconcile() {
     }
     /* A copy from another device is a document like any other: it is read through the URL rule
        before it is merged, so a refused record cannot ride a merge into the list. */
-    const { document: safeRemote, dropped } = sanitizeDocument(remoteDocument);
+    const { document: safeRemote, dropped } = await readDocument(remoteDocument);
     remoteDocument = safeRemote;
     if (dropped > 0) announce(droppedSentence(dropped));
 
@@ -2473,7 +2473,7 @@ async function reconcile() {
       }
       /* The copy that won the conflict is read through the same rule; a conflict is not a reason
          to trust one document more than the other. */
-      const { document: safeConflict, dropped } = sanitizeDocument(conflictDocument);
+      const { document: safeConflict, dropped } = await readDocument(conflictDocument);
       conflictDocument = safeConflict;
       if (dropped > 0) announce(droppedSentence(dropped));
 
@@ -2872,13 +2872,13 @@ async function tryRemembered() {
     const stored = await store.load(remembered.accountId);
     if (!stored.sealed) throw new Error('the remembered key has no vault');
 
-    const vaultDocument = await openVault(
+    const vaultDocument = await harvestLegacyCounts(await openVault(
       key,
       stored.sealed,
       remembered.accountId,
       localSealVersion(stored),
       { allowLegacy: true }
-    );
+    ));
     const dropped = enter({
       accountId: remembered.accountId,
       /* A record written under the committed scheme names the server's id and holds the key that
@@ -3019,6 +3019,7 @@ async function handleUnlock(event) {
       await store.forget();
     }
 
+    vaultDocument = await harvestLegacyCounts(vaultDocument);
     const dropped = enter({
       accountId,
       serverId,
@@ -3175,7 +3176,7 @@ async function openEarlierCopies() {
 
 async function adoptEarlierCopy(copy) {
   try {
-    const { document: safeDocument, dropped } = sanitizeDocument(copy.document);
+    const { document: safeDocument, dropped } = await readDocument(copy.document);
     const stored = await store.load(state.accountId);
     state.document = fitDocument(safeDocument);
     /* Written under the version the device holds, so the next save follows the record it replaces instead of being
@@ -3972,7 +3973,7 @@ async function handleRestore() {
     vaultDocument = fitDocument(vaultDocument);
     /* The backup is read before it is re-sealed, so a URL the page cannot use is left out of the
        copy written back to this device and not only out of the list drawn from it. */
-    const { document: safeDocument, dropped } = sanitizeDocument(vaultDocument);
+    const { document: safeDocument, dropped } = await readDocument(vaultDocument);
     vaultDocument = safeDocument;
     const version = Math.max(stored.version, 0) + 1;
     /* The backup is re-sealed at the number this device will store it under: the blob it came
@@ -4324,7 +4325,128 @@ const visitStore = createVisitStore();
 let collectedSnapshot = null;
 let collectedVisits = [];
 let collectedLegacyRows = [];
+/* The counted rows the extension still carries; the migrated ones live in the visit store beside the log. */
+let collectedExtensionLegacy = [];
 let collectedTimer = null;
+
+/** One URL's earlier count: the larger total wins and the wider date range is kept. */
+function mergeLegacyRow(left, right) {
+  const visits = Math.max(left?.visits ?? 0, right?.visits ?? 0);
+  const first = [left?.firstSeenAt, right?.firstSeenAt].filter((value) => typeof value === 'string').sort()[0] ?? null;
+  const last = [left?.lastSeenAt, right?.lastSeenAt].filter((value) => typeof value === 'string').sort().pop() ?? null;
+  return { url: left?.url ?? right?.url, visits, firstSeenAt: first, lastSeenAt: last };
+}
+
+/** The earlier counted rows this device knows: the migrated ones and any the extension still holds, by address. */
+function combineLegacyRows(stored, extension) {
+  const byUrl = new Map();
+  const add = (raw) => {
+    if (!raw || typeof raw.url !== 'string') return;
+    const url = canonicalUrl(raw.url);
+    if (url === null) return;
+    const row = {
+      url,
+      visits: Number.isInteger(raw.visits) && raw.visits > 0 ? raw.visits : 0,
+      firstSeenAt: typeof raw.firstSeenAt === 'string' ? raw.firstSeenAt : null,
+      lastSeenAt: typeof raw.lastSeenAt === 'string' ? raw.lastSeenAt : null
+    };
+    if (row.visits === 0) return;
+    const before = byUrl.get(url);
+    byUrl.set(url, before === undefined ? row : mergeLegacyRow(before, row));
+  };
+  for (const row of Array.isArray(stored) ? stored : []) add(row);
+  for (const row of Array.isArray(extension) ? extension : []) add(row);
+  return [...byUrl.values()];
+}
+
+/** Reload the combined earlier-count rows for the section and the bookmark counts. */
+async function refreshLegacyRows() {
+  const stored = await visitStore.legacyAll().catch(() => []);
+  collectedLegacyRows = combineLegacyRows(stored, collectedExtensionLegacy);
+}
+
+/**
+ * Move the counts an older vault document carried into the device's earlier-count rows.
+ *
+ * A bookmark written before counts were derived stored its uses on the record: `clickCount` plus one slot per device
+ * (`uses`), or a single legacy `openCount`. Those numbers are history this device really saw and cannot be rebuilt
+ * from a visit log that never existed for them, so they are kept once as an earlier-count row for the address
+ * (the same shape the extension's pre-visit rows have) and the record itself becomes a marker. The write comes first:
+ * a device whose local store refuses keeps the fields on the document rather than losing the counts.
+ */
+async function harvestLegacyCounts(document) {
+  if (!document || typeof document !== 'object' || !Array.isArray(document.bookmarks)) return document;
+
+  const rows = [];
+  let changed = false;
+  const cleaned = [];
+
+  for (const bookmark of document.bookmarks) {
+    if (!bookmark || typeof bookmark !== 'object') {
+      cleaned.push(bookmark);
+      continue;
+    }
+    const hasSlots = bookmark.uses && typeof bookmark.uses === 'object' && !Array.isArray(bookmark.uses);
+    const hasOld =
+      hasSlots ||
+      'clickCount' in bookmark ||
+      'openCount' in bookmark ||
+      'lastClickedAt' in bookmark;
+    if (!hasOld) {
+      cleaned.push(bookmark);
+      continue;
+    }
+    let total = Number.isInteger(bookmark.clickCount) && bookmark.clickCount > 0 ? bookmark.clickCount : 0;
+    let slots = 0;
+    if (hasSlots) {
+      for (const count of Object.values(bookmark.uses)) {
+        if (Number.isInteger(count) && count > 0) {
+          total += count;
+          slots += count;
+        }
+      }
+    }
+    if (slots === 0 && Number.isInteger(bookmark.openCount) && bookmark.openCount > 0) {
+      total = Math.max(total, bookmark.openCount);
+    }
+    if (total > 0) {
+      rows.push({
+        url: bookmark.url,
+        visits: total,
+        firstSeenAt: typeof bookmark.createdAt === 'string' ? bookmark.createdAt : null,
+        lastSeenAt: typeof bookmark.lastClickedAt === 'string' ? bookmark.lastClickedAt : null
+      });
+    }
+    const {
+      uses: _uses,
+      clickCount: _clickCount,
+      openCount: _openCount,
+      lastClickedAt: _lastClickedAt,
+      ...rest
+    } = bookmark;
+    cleaned.push(rest);
+    changed = true;
+  }
+
+  if (!changed) return document;
+
+  if (rows.length > 0) {
+    try {
+      await visitStore.mergeLegacy(rows);
+      await refreshLegacyRows();
+    } catch {
+      /* The local store refused: keep the record as it came so the counts are not lost before they can be kept. */
+      return document;
+    }
+  }
+  return { ...document, bookmarks: cleaned };
+}
+
+/** Read a document from a sealed source: the URL rule first, then the earlier counts an old build stored on records. */
+async function readDocument(raw) {
+  const { document, dropped } = sanitizeDocument(raw);
+  return { document: await harvestLegacyCounts(document), dropped };
+}
 
 /** What the section would draw, in one string: the same answer must not repaint the list. */
 function collectedKey(snapshot) {
@@ -4332,7 +4454,9 @@ function collectedKey(snapshot) {
 
   /* The settings are part of the shape of what is drawn, not only of what is counted: switching collection on or off
      changes whether the section appears at all, and the section used to stay as it was until the page was reloaded. */
-  return `${snapshot.policy?.enabled === true ? 'on' : 'off'}|${(snapshot.visits ?? []).length}|${collectedVisits.length}`;
+  return `${snapshot.policy?.enabled === true ? 'on' : 'off'}|${(snapshot.visits ?? []).length}|${
+    collectedVisits.length
+  }|${collectedLegacyRows.reduce((sum, row) => sum + (row.visits ?? 0), 0)}`;
 }
 
 let collectedFingerprint = null;
@@ -4522,7 +4646,8 @@ async function loadCollected() {
 
     if (next === null) {
       collectedVisits = await visitStore.all();
-      collectedLegacyRows = [];
+      collectedExtensionLegacy = [];
+      await refreshLegacyRows();
       return;
     }
 
@@ -4543,7 +4668,8 @@ async function loadCollected() {
     } else {
       collectedVisits = mergeVisits(Array.isArray(next.visits) ? next.visits : [], await visitStore.all());
     }
-    collectedLegacyRows = Array.isArray(next.legacy) ? next.legacy : [];
+    collectedExtensionLegacy = Array.isArray(next.legacy) ? next.legacy : [];
+    await refreshLegacyRows();
   };
 
   if (autoAdd && typeof navigator.locks?.request === 'function') {
@@ -6937,7 +7063,7 @@ async function handleImport({ onFilePicked } = {}) {
   /* The file's reader already drops an entry it cannot open; the whole document it built is read
      through the same rule once more, so a file cannot reach the list through a reader that ever
      grows laxer than `normalizeUrl`. */
-  const { document: parsedDocument, dropped } = sanitizeDocument(parsed.document);
+  const { document: parsedDocument, dropped } = await readDocument(parsed.document);
   const collected = Array.isArray(parsed.collected) ? parsed.collected : [];
 
   if (parsedDocument.bookmarks.length === 0 && collected.length === 0) {

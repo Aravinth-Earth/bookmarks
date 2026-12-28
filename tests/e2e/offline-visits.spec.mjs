@@ -222,3 +222,143 @@ test('opening a bookmark while the vault is locked is not possible and writes no
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
   expect(await rows(page)).toEqual([]);
 });
+
+test('an old vault document keeps its stored counts as earlier visits, and the next visit adds to them', async ({ page, context }) => {
+  test.setTimeout(150_000);
+  await page.goto(`${OFFLINE_URL}/`);
+
+  /* Build an old-format vault document the way the previous build wrote it: counts live on the record
+     (`clickCount` plus a slot per device, and `lastClickedAt`), sealed under a fresh 20-word phrase. */
+  const phrase = await page.evaluate(async () => {
+    const cryptoModule = await import('/crypto.js');
+    const strong = cryptoModule.generateStrongPhrase();
+    const derived = await cryptoModule.deriveAccount(strong, { kdf: 'argon2id' });
+    const document = {
+      schema: 1,
+      bookmarks: [
+        {
+          id: 'old-1',
+          url: 'https://offline.example/old',
+          hostname: 'offline.example',
+          origin: 'https://offline.example',
+          name: 'Old',
+          category: '',
+          search: '',
+          clickCount: 2,
+          uses: { deviceA: 500, deviceB: 300 },
+          pinned: false,
+          hideLabel: false,
+          icon: null,
+          color: null,
+          createdAt: '2024-01-01T00:00:00.000Z',
+          updatedAt: '2025-02-01T00:00:00.000Z',
+          lastClickedAt: '2025-02-01T00:00:00.000Z'
+        }
+      ],
+      tombstones: [],
+      prefs: { iconOnly: false }
+    };
+    const sealed = await cryptoModule.sealVault(derived.vaultKey, document, derived.accountId, 1);
+    await new Promise((resolve, reject) => {
+      const request = indexedDB.open('bookmarks', 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains('vault')) db.createObjectStore('vault');
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction('vault', 'readwrite');
+        tx.objectStore('vault').put(
+          { accountId: derived.accountId, sealed, version: 1, updatedAt: Date.now(), kdf: 'argon2id' },
+          'document'
+        );
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = () => reject(tx.error);
+      };
+      request.onerror = () => reject(request.error);
+    });
+    return strong;
+  });
+
+  await page.reload();
+  await expect(page.locator('#lock-view')).toBeVisible();
+  await unlockVault(page, phrase);
+  await showList(page);
+  await expect.poll(async () => (await rows(page)).length).toBe(1);
+
+  /* 2 clicks plus 500 + 300 per-device uses is 802: shown as the earlier count, not one and not zero. */
+  await expect.poll(async () => (await rows(page))[0].visits).toBe(802);
+  await expect(page.locator('#collected-legacy')).toContainText(/802 visits across 1 address/i);
+  await expect(page.locator('#collected-legacy')).toContainText(/no per-visit time/i);
+
+  /* One new visit makes it 803. */
+  await openRow(context, page, 'Old');
+  await expect.poll(async () => (await rows(page))[0].visits, { timeout: 10_000 }).toBe(803);
+
+  /* Reopening the same old copy does not add the 802 again; the new visit is still counted once. */
+  await page.reload();
+  await expect(page.locator('#lock-view')).toBeVisible();
+  await unlockVault(page, phrase);
+  await showList(page);
+  await expect.poll(async () => (await rows(page))[0].visits).toBe(803);
+});
+
+test('the older page visit database is folded into the new log once and then removed', async ({ page }) => {
+  test.setTimeout(120_000);
+  const phrase = await createVault(page);
+  await showList(page);
+  await addBookmark(page, { url: 'https://offline.example/migrated', name: 'Migrated' });
+  await expect.poll(async () => (await rows(page)).length).toBe(1);
+
+  /* The database the previous build kept: visits in `visits` (seq keys, a host and private flag on the row) and the
+     page's own visits in `local`, plus a meta counter. */
+  await page.evaluate(async () => {
+    const base = 1_700_000_000_000;
+    await new Promise((resolve, reject) => {
+      const request = indexedDB.open('bookmarks-visits', 2);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains('visits')) db.createObjectStore('visits');
+        if (!db.objectStoreNames.contains('local')) db.createObjectStore('local');
+        if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction(['visits', 'local', 'meta'], 'readwrite');
+        tx.objectStore('visits').put(
+          { seq: 1, url: 'https://offline.example/migrated', host: 'offline.example', visitedMs: base, private: false, source: 'capture' },
+          1
+        );
+        tx.objectStore('visits').put(
+          { seq: 2, url: 'https://offline.example/migrated', host: 'offline.example', visitedMs: base + 1000, private: false, source: 'capture' },
+          2
+        );
+        tx.objectStore('local').put({ id: 'local-1', url: 'https://offline.example/migrated', visitedMs: base + 2000 }, 'local-1');
+        tx.objectStore('meta').put(2, 'seq');
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = () => reject(tx.error);
+      };
+      request.onerror = () => reject(request.error);
+    });
+  });
+
+  await page.reload();
+  await expect(page.locator('#lock-view')).toBeVisible();
+  await unlockVault(page, phrase);
+  await showList(page);
+
+  /* One visit from the hand add plus three from the old database. */
+  await expect.poll(async () => (await rows(page))[0].visits, { timeout: 15_000 }).toBe(4);
+
+  const oldGone = await page.evaluate(async () => {
+    const names = typeof indexedDB.databases === 'function' ? (await indexedDB.databases()).map((db) => db.name) : [];
+    return !names.includes('bookmarks-visits');
+  });
+  expect(oldGone).toBe(true);
+
+  /* A second reload does not fold the old rows in again. */
+  await page.reload();
+  await expect(page.locator('#lock-view')).toBeVisible();
+  await unlockVault(page, phrase);
+  await expect.poll(async () => (await rows(page))[0].visits).toBe(4);
+});
