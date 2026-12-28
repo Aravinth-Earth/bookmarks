@@ -455,12 +455,14 @@ function categoryFilterKey() {
 function createCategoryCombo(input, menu) {
   let options = [];
   let active = -1;
-  const scope = input.parentElement;
 
   function onOutsidePointerDown(event) {
-    /* The edit sheet's combo lives inside a sheet that is removed on close: when the input is detached its parent is
-       gone, and a press anywhere must close the list rather than throw inside the page. */
-    if (!scope || !scope.contains(event.target)) close();
+    /* Read the wrapper as it stands, not as it was when the combo was made: the edit sheet builds the input before
+       it sits inside its wrapper, so a captured parent is null there and every press — including one on the combo's
+       own option — looked outside. A detached input or menu still closes rather than throwing. */
+    const wrapper = input.parentElement;
+    const inside = (wrapper !== null && wrapper.contains(event.target)) || (menu.contains?.(event.target) ?? false);
+    if (!inside) close();
   }
 
   function categoryLabels() {
@@ -2444,6 +2446,9 @@ async function reconcile() {
          have to show it before the list is built, or they show the state they replaced. */
       applyPrefs();
       render();
+      /* The collector preferences travel in the vault, so a device loading another device's copy has to hand
+         them to its own extension: without this the page read "Collection: on" while the extension stayed off. */
+      pushCollectorPolicy();
       await saveNow({ push: false });
     }
     if (content === fingerprint(documentForSeal(remoteDocument))) return absorbed;
@@ -2491,6 +2496,7 @@ async function reconcile() {
       absorbed = true;
       applyPrefs();
       render();
+      pushCollectorPolicy();
       await saveNow({ push: false });
       if (!localOnly) return absorbed;
     }
@@ -4224,6 +4230,10 @@ function groupedRows(sorted) {
 
 function render() {
   if (!state.document) return;
+  if (manualDrag) {
+    renderDeferred = true;
+    return;
+  }
 
   const query = searchInput.value;
   const matched = filterBookmarks(state.document, query);
@@ -6611,6 +6621,8 @@ function announceManualPosition(row) {
 }
 
 let manualDrag = null;
+/* A render that arrives while a row is lifted would replace the nodes under the pointer; it waits for the drop. */
+let renderDeferred = false;
 
 function manualReducedMotion() {
   return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
@@ -6752,7 +6764,14 @@ function endManualDrag(commit) {
   window.removeEventListener('pointercancel', onManualPointerCancel);
   window.removeEventListener('keydown', onManualDragKey);
 
-  if (!drag.dragging) return;
+  if (!drag.dragging) {
+    /* A press that never became a drag still held renders back; draw the one that waited. */
+    if (renderDeferred) {
+      renderDeferred = false;
+      render();
+    }
+    return;
+  }
   drag.row.classList.remove('is-dragging');
   list.classList.remove('is-reordering');
   try {
@@ -6794,6 +6813,12 @@ function endManualDrag(commit) {
   };
   window.addEventListener('click', swallow, { capture: true });
   setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 100);
+
+  /* A repaint that asked to happen mid-drag (a poll, a saved visit) is drawn once the list is settled. */
+  if (renderDeferred) {
+    renderDeferred = false;
+    render();
+  }
 }
 
 function onManualPointerDown(event) {

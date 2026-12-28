@@ -10,6 +10,7 @@
 import {
   addBookmark,
   answerUsageQuestion,
+  dismissFirstRun,
   BASE_URL,
   chooseSetting,
   closeSettings,
@@ -61,7 +62,8 @@ const rows = (page) => page.locator('#list .row:not(.row-head)');
  * "no extension" — which is exactly what a person is left guessing at too.
  */
 async function expectCollected(page, count) {
-  const collected = page.locator('#collected-list .row:not(.row-head)');
+  /* Leaf rows: a fold puts a site and a host heading above the pages, and those parents are not addresses. */
+  const collected = page.locator('#collected-list .row:not(.row-head):not([data-parent="true"])');
   try {
     await expect(collected).toHaveCount(count, { timeout: 30_000 });
   } catch {
@@ -142,11 +144,12 @@ test('a device that holds nothing explains itself, and a new vault lands on an e
   await create.click();
 
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
-  /* This flow creates the vault by hand, so the first-run usage question is answered here too. */
-  await answerUsageQuestion(page);
   await expect(page.locator('#status')).toContainText(
     'Vault created. Add a bookmark, or import a file from Settings.'
   );
+  /* This flow creates the vault by hand, so the first-run questions (usage and collection onboarding) are
+     answered here too. */
+  await dismissFirstRun(page);
   await expect(rows(page)).toHaveCount(0);
   await expect(page.locator('#empty')).toBeVisible();
   await expect(page.locator('#empty')).toContainText('Nothing here yet.');
@@ -261,6 +264,9 @@ test('manual sort keeps the added order on this device and reorders by keyboard 
   await addBookmark(page, { url: 'https://e2e.local/alpha', name: 'Alpha' });
   await addBookmark(page, { url: 'https://e2e.local/mike', name: 'Mike' });
   await addBookmark(page, { url: 'https://e2e.local/zeta', name: 'Zeta' });
+  /* The sealing write is asynchronous: let the third bookmark reach the store before the reload below. */
+  await expect(page.locator('#vault-status')).toContainText(/3 bookmarks/i);
+  await page.waitForTimeout(600);
 
   await page.locator('#sort').selectOption('manual');
   await expect
@@ -323,7 +329,8 @@ test('manual sort keeps the added order on this device and reorders by keyboard 
   await opened.close();
   await page.waitForTimeout(1200);
   const afterClick = await vaultRows(page);
-  expect(afterClick[0].uses).toBe(1);
+  /* Zeta's own add was the first visit; the click just now is the second. */
+  expect(afterClick[0].uses).toBe(2);
   expect(afterClick.map((row) => row.name)).toEqual(['Zeta', 'Beta', 'Mike', 'Alpha']);
 });
 
@@ -437,14 +444,14 @@ test('a collection setting regroups the section without a reload', async ({ page
   await visit(context, '/one');
   await visit(context, '/two');
   await expect(page.locator('#collected-count')).toContainText(/2 addresses . 2 visits/, { timeout: 30_000 });
-  await expectCollected(page, 4);
+  await expectCollected(page, 2);
 
   await page.evaluate(() => {
     window.__uxNoReload = true;
   });
   await chooseSetting(page, /show collected links as/i, 'hosts');
 
-  await expectCollected(page, 2);
+  await expectCollected(page, 1);
   const [row] = await collectedRows(page);
   expect(row.host).toBe('e2e.local');
   expect(row.visits).toBe(2);
@@ -473,9 +480,12 @@ test('a collected row is approved with a message, and the bar counts what is sel
   await expectCollected(page, 1);
   await expect(page.locator('#collected-bar')).toBeHidden();
 
-  await page.locator('#collected-list [data-pick]').first().check();
+  /* Pick the remaining page's own row: the site and host above it are fold headings sharing the site address. */
+  await page
+    .locator('#collected-list .row[data-url="https://e2e.local/keep-me"] [data-pick]')
+    .check();
   await expect(page.locator('#collected-bar')).toBeVisible();
-  await expect(page.locator('#collected-bar-count')).toHaveText('1 of 1 selected');
+  await expect(page.locator('#collected-bar-count')).toHaveText('1 of 3 selected');
   await expect(page.locator('#collected-add')).toBeEnabled();
 
   await page.locator('#collected-add').click();
@@ -498,9 +508,11 @@ test('switching views keeps the collected selection and the bar consistent', asy
 
   /* Nothing is selected yet, so there is no bar. */
   await expect(page.locator('#collected-bar')).toBeHidden();
-  await page.locator('#collected-list [data-pick]').nth(1).check();
+  await page
+    .locator('#collected-list .row[data-url="https://e2e.local/second-choice"] [data-pick]')
+    .check();
   await expect(page.locator('#collected-bar')).toBeVisible();
-  await expect(page.locator('#collected-bar-count')).toHaveText('1 of 2 selected');
+  await expect(page.locator('#collected-bar-count')).toHaveText('1 of 4 selected');
   await expect(page.locator('#collected-add')).toBeEnabled();
 
   /* Pills are for reading; the bar is list furniture. */
@@ -510,15 +522,16 @@ test('switching views keeps the collected selection and the bar consistent', asy
 
   await showListView(page);
   await expect(page.locator('#collected-bar')).toBeVisible();
-  await expect(page.locator('#collected-bar-count')).toHaveText('1 of 2 selected');
+  await expect(page.locator('#collected-bar-count')).toHaveText('1 of 4 selected');
 
   const checked = await page
     .locator('#collected-list [data-pick]')
     .evaluateAll((nodes) => nodes.filter((node) => node.checked).map((node) => node.dataset.pick));
   expect(checked).toEqual(['https://e2e.local/second-choice']);
 
+  /* Select every row: the site and host rows share the site address, so their one pick covers both of them. */
   await page.locator('#collected-all').check();
-  await expect(page.locator('#collected-bar-count')).toHaveText('2 of 2 selected');
+  await expect(page.locator('#collected-bar-count')).toHaveText('3 of 4 selected');
   await expect(page.locator('#collected-add')).toBeEnabled();
 });
 
@@ -533,13 +546,14 @@ test('a right-click on a bookmark counts once, as a left click does', async ({ p
 
   /* A right-click never fires `click`; it must still raise the count by exactly one, even where the
      browser also emits `auxclick` for the same gesture. */
+  /* Adding the bookmark by hand already counted as one visit; the right-click is the second. */
   await link.click({ button: 'right' });
-  await expect.poll(async () => (await vaultRows(page))[0].uses).toBe(1);
+  await expect.poll(async () => (await vaultRows(page))[0].uses).toBe(2);
 
   /* The primary path is unchanged: one more open, one more use. */
   const [opened] = await Promise.all([context.waitForEvent('page'), link.click()]);
   await opened.close();
-  await expect.poll(async () => (await vaultRows(page))[0].uses).toBe(2);
+  await expect.poll(async () => (await vaultRows(page))[0].uses).toBe(3);
 });
 
 test('a deleted bookmark is offered back with Undo', async ({ page }) => {

@@ -140,7 +140,6 @@ test('dismissing a row removes it and leaves the vault alone', async ({ page, co
   await page.locator('#view-toggle').click();
   await page.locator('#collected-list .row[data-kind="address"] [data-pick]').first().check();
   await page.locator('#collected-dismiss').click();
-  await page.locator('#modal-root').getByRole('button', { name: /^Dismiss$/ }).click();
 
   /* Dismissing is irreversible, so it asks once. */
   const confirm = page.getByRole('dialog', { name: /Dismiss this collected link/ });

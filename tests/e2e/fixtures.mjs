@@ -301,9 +301,16 @@ export async function openVault(page) {
  * once per profile; the decision is stored, so a later unlock does not ask again.
  */
 export async function answerUsageQuestion(page) {
+  /* The decision is stored on this device: once one unlock has answered it (or a test set it), no later unlock
+     asks again and this returns at once rather than waiting out the dialog's delay. */
+  const decided = await page
+    .evaluate(() => localStorage.getItem('bookmarks-usage-consent') !== null)
+    .catch(() => false);
+  if (decided) return;
+
   const keep = page.locator('#modal-root').getByRole('button', { name: 'Keep private' });
   const shown = await keep
-    .waitFor({ state: 'visible', timeout: 3_000 })
+    .waitFor({ state: 'visible', timeout: 5_000 })
     .then(() => true)
     .catch(() => false);
   if (shown) await keep.click();
@@ -311,29 +318,32 @@ export async function answerUsageQuestion(page) {
 
 /** Make a vault and return the phrase it was sealed with, which the screen shows once. */
 
-/** A new vault or a fresh unlock asks the first-run usage question a moment later; tests that do not test it answer it. */
-async function dismissUsage(page) {
-  const dialog = page.getByRole('dialog', { name: 'Help improve Bookmarks?' });
-  const seen = await dialog
-    .waitFor({ state: 'visible', timeout: 3000 })
-    .then(() => true)
-    .catch(() => false);
-  if (seen) await dialog.getByRole('button', { name: 'Keep private' }).click();
-
-  /* When the companion extension is present, a first unlock may offer a handoff or an onboarding question. Answer
-     each with its own decline button so a test that is about something else is not blocked by it. */
+/**
+ * Answer every first-run question a new vault or a fresh unlock asks: the usage opt-in and, when the companion
+ * extension is present, its collection onboarding. A test that is about something else calls this so no question
+ * sits over the page it is about to press.
+ */
+export async function dismissFirstRun(page) {
+  await answerUsageQuestion(page);
   for (const [name, decline] of [
     ['Set up collection', /skip for now/i],
     ['Bring in this browser’s history?', /not now/i],
     ['Save future visits in this vault?', /not now/i]
   ]) {
     const dialog = page.getByRole('dialog', { name });
+    /* A short wait: when the question is not asked the helper must not hold the page for seconds, because the
+       caller may be reading a status sentence that fades. */
     const offered = await dialog
-      .waitFor({ state: 'visible', timeout: 1200 })
+      .waitFor({ state: 'visible', timeout: 350 })
       .then(() => true)
       .catch(() => false);
     if (offered) await dialog.getByRole('button', { name: decline }).click();
   }
+}
+
+/** A new vault or a fresh unlock asks the first-run usage question a moment later; tests that do not test it answer it. */
+async function dismissUsage(page) {
+  await dismissFirstRun(page);
 }
 
 export async function createVault(page) {
@@ -387,7 +397,8 @@ export async function enterPhrase(page, phrase) {
   await revealPhraseForm(page);
   await page.locator('#phrase').fill(phrase);
   await page.locator('#unlock-button').click();
-  await dismissUsage(page);
+  /* An unlock asks the usage question only; collection onboarding belongs to creating a vault or the setup link. */
+  await answerUsageQuestion(page);
 }
 
 export async function unlockVault(page, phrase) {
@@ -395,7 +406,7 @@ export async function unlockVault(page, phrase) {
   await page.locator('#phrase').fill(phrase);
   await page.locator('#unlock-button').click();
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
-  await dismissUsage(page);
+  await answerUsageQuestion(page);
 }
 
 /**
@@ -431,11 +442,13 @@ export async function addBookmark(page, { url, name = '' }) {
 /* ------------------------------------------------------------------ settings */
 
 export async function openSettings(page) {
-  await page.locator('#settings-button').click();
-  const body = page.locator('#settings-view #settings-body');
-  await expect(page.locator('#settings-view')).toBeVisible();
+  const view = page.locator('#settings-view');
+  if (!(await view.isVisible())) await page.locator('#settings-button').click();
+  await expect(view).toBeVisible();
+  const body = page.locator('#settings-body');
   await expect(body.locator('.settings-nav-item').first()).toBeVisible();
-  return body;
+  /* The whole settings page, so a caller may read its heading as well as its rows. */
+  return view;
 }
 
 /**

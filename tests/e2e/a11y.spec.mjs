@@ -272,7 +272,7 @@ test('a row is reachable by keyboard and named in both views', async ({ page }) 
     }
 
     await page.locator('#search').focus();
-    const stops = await walkTabStops(page, 12);
+    const stops = await walkTabStops(page, 18);
     const names = stops.map((stop) => stop.name);
 
     expect(names, `row links reachable in the ${view} view`).toEqual(

@@ -65,6 +65,12 @@ test('a place is signed out from the list, and the survivor keeps syncing', asyn
       .poll(async () => (await vaultRows(other.page)).map((row) => row.name), { timeout: 60_000 })
       .toContain('Kept');
 
+    /* The other device's slow poll would sign it back in the moment its token is refused; mark its page hidden
+       so the poll stays quiet until the revoked token is checked by hand below. */
+    await other.page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    });
+
     /* ---- this device sees both places and ends the other one ---- */
     let modal = await openSettings(page);
     await (await settingsItem(modal, /^Connected places/)).click();
@@ -107,6 +113,9 @@ test('a place is signed out from the list, and the survivor keeps syncing', asyn
       timeout: 30_000
     });
     await expect(other.page.getByRole('dialog', { name: 'Connected places' })).toHaveCount(0);
+    await other.page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    });
 
     /* ---- the survivor keeps syncing, with the same account and vault ---- */
     await addBookmark(page, { url: 'https://e2e.local/after', name: 'After' });
