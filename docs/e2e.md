@@ -58,7 +58,7 @@ server so the extension built by `tests/e2e/fixtures.mjs` is pointed at it for t
 | `offline-visits.spec.mjs` | derived counts from the local visit log, manual and opened visits, reload and unlock, most-used and last-used order, seeded log and malformed records, the insights page, no collection without the extension |
 | `offline-io.spec.mjs` | plain JSON export/import round trip, Replace/Merge, invalid JSON, unsafe schemes skipped, legacy `sites.json`, browser HTML file, sealed backup restore on a new device and merge over a newer list, wrong phrase, non-backup file, clear this device |
 | `offline-collected.spec.mjs` | the extension pointed at the static origin: three fold levels and their rollups, add-to-vault, auto-add, pause, clear, every request staying on the local origin |
-| `offline-hardening.spec.mjs` | markup rendered as text, unsafe schemes, link targets and no render fetches, locked page hygiene, own-origin scripts, skip link, control names, focus management and rings, table roles, reduced motion, three viewports, live region, 200 bookmarks and 20,000 visits inside budgets |
+| `offline-hardening.spec.mjs` | markup rendered as text, unsafe schemes, link targets and no render fetches, locked page hygiene, own-origin scripts, skip link, control names, focus management and rings, table roles, reduced motion, three viewports, live region, text contrast on the lock screen and list, cold-load timing, 200 bookmarks and 20,000 visits inside budgets |
 | `offline-edge.spec.mjs` | URL normalisation edge cases, unicode search, `/` and `n` shortcuts, manual reorder with Alt+Arrow, category grouping, stay-unlocked, service-worker offline reload, browser HTML export, a corrupt stored record |
 
 ## What is covered

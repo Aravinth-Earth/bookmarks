@@ -420,3 +420,86 @@ test('a 20,000-visit log unlocks and interacts without errors', async ({ page })
   await page.waitForTimeout(300);
   expect(errors).toEqual([]);
 });
+
+test('text and background contrast stays readable on the lock screen and in the vault list', async ({ page }) => {
+  test.setTimeout(90_000);
+  const lowContrast = async () =>
+    page.evaluate(() => {
+      const parse = (colour) => {
+        const match = colour.match(/rgba?\((\d+),?\s*(\d+),?\s*(\d+)(?:,?\s*([\d.]+))?\)/);
+        return match ? { r: +match[1], g: +match[2], b: +match[3], a: match[4] === undefined ? 1 : +match[4] } : null;
+      };
+      const luminance = ({ r, g, b }) => {
+        const channel = (value) => {
+          const v = value / 255;
+          return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+        };
+        return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+      };
+      const backgroundOf = (node) => {
+        let at = node;
+        while (at && at !== document.documentElement) {
+          const colour = parse(getComputedStyle(at).backgroundColor);
+          if (colour && colour.a > 0.9) return colour;
+          at = at.parentElement;
+        }
+        return parse(getComputedStyle(document.body).backgroundColor) ?? { r: 0, g: 0, b: 0, a: 1 };
+      };
+      const failures = [];
+      for (const element of document.querySelectorAll('main *')) {
+        if (!element.childNodes.length) continue;
+        const text = [...element.childNodes]
+          .filter((node) => node.nodeType === 3 && node.textContent.trim())
+          .map((node) => node.textContent.trim())
+          .join(' ');
+        if (!text) continue;
+        const rect = element.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        const style = getComputedStyle(element);
+        if (style.visibility === 'hidden' || style.display === 'none' || Number(style.opacity) === 0) continue;
+        const foreground = parse(style.color);
+        if (!foreground) continue;
+        const background = backgroundOf(element);
+        const a = luminance(foreground);
+        const b = luminance(background);
+        const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        const size = Number.parseFloat(style.fontSize);
+        const large = size >= 24 || (size >= 18.66 && Number(style.fontWeight) >= 700);
+        if (ratio < (large ? 3 : 4.5)) failures.push({ text: text.slice(0, 40), ratio: Number(ratio.toFixed(2)) });
+      }
+      return failures;
+    });
+
+  await page.goto(`${OFFLINE_URL}/`);
+  await expect(page.locator('#lock-view')).toBeVisible();
+  expect(await lowContrast()).toEqual([]);
+
+  await createVault(page);
+  await showList(page);
+  await addBookmark(page, { url: 'https://offline.example/contrast', name: 'Contrast row', category: 'Reading' });
+  await expect.poll(async () => (await rows(page)).length).toBe(1);
+  expect(await lowContrast()).toEqual([]);
+});
+
+test('a cold load renders the shell inside a budget and asks its own origin only', async ({ page }) => {
+  test.setTimeout(60_000);
+  const urls = [];
+  page.on('request', (request) => urls.push(request.url()));
+  const started = Date.now();
+  await page.goto(`${OFFLINE_URL}/`, { waitUntil: 'load' });
+  await expect(page.locator('#lock-view')).toBeVisible();
+  const elapsed = Date.now() - started;
+
+  const timing = await page.evaluate(() => {
+    const entry = performance.getEntriesByType('navigation')[0];
+    return entry
+      ? { dom: entry.domContentLoadedEventEnd, load: entry.loadEventEnd, requests: performance.getEntriesByType('resource').length }
+      : null;
+  });
+  expect(timing).not.toBeNull();
+  expect(timing.dom).toBeLessThan(3_000);
+  expect(timing.load).toBeLessThan(5_000);
+  expect(elapsed).toBeLessThan(8_000);
+  expect(timing.requests).toBeLessThan(40);
+  expect(urls.every((url) => url.startsWith(OFFLINE_URL))).toBe(true);
+});

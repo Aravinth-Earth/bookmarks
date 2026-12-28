@@ -258,6 +258,8 @@ test('a view choice and the sort choice survive a reload and unlock', async ({ p
   await expect.poll(async () => (await rows(page)).length).toBe(1);
   await showList(page);
   await page.locator('#sort').selectOption('name');
+  /* Preferences are saved with the document; let the save land before reloading the tab. */
+  await expect(page.locator('#vault-status')).toContainText(/saved/i, { timeout: 10_000 });
 
   await page.reload();
   await expect(page.locator('#lock-view')).toBeVisible();

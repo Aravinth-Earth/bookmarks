@@ -232,3 +232,33 @@ test('plain export carries the collected visits, and importing the file restores
     })
     .toBe(2);
 });
+
+test('a collected row can be dismissed from its own menu, and the vault is untouched', async ({ page, context }) => {
+  test.setTimeout(120_000);
+  await createVault(page);
+  await addBookmark(page, { url: 'https://e2e.local/keep', name: 'Keep' });
+  await expect.poll(async () => (await vaultRows(page)).length).toBe(1);
+  await enableCollection(page);
+
+  await visit(context, '/dismiss-me');
+  await expect(page.locator('#collected-list .row:not(.row-head)').first()).toBeVisible({ timeout: 30_000 });
+
+  /* The row menu lives in the list view. */
+  await page.locator('#view-toggle').click();
+  await expect(page.locator('#list')).toHaveAttribute('data-view', 'list');
+
+  /* Open the row's ⋯ menu; it takes focus and can be left with Escape. */
+  await page.locator('#collected-list .row:not(.row-head) [data-action="more"]').first().click();
+  const menu = page.getByRole('menu');
+  await expect(menu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+
+  await page.locator('#collected-list .row[data-url="https://e2e.local/dismiss-me"] [data-action="more"]').click();
+  await expect(menu).toBeVisible();
+  await menu.getByRole('menuitem', { name: /remove from collected/i }).click();
+
+  await expect(page.locator('#status')).toContainText(/removed .* from the collected list/i, { timeout: 15_000 });
+  await expect.poll(async () => (await collectedRows(page)).length, { timeout: 20_000 }).toBe(0);
+  await expect.poll(async () => (await vaultRows(page)).map((row) => row.name)).toEqual(['Keep']);
+});

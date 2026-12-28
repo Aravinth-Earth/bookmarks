@@ -346,3 +346,26 @@ test('clearing this device asks first, empties storage, and a new vault can be c
   expect(fresh.split(' ')).toHaveLength(20);
   await expect.poll(async () => (await rows(page)).length).toBe(0);
 });
+
+test('an oversized file is refused before it is read', async ({ page }) => {
+  test.setTimeout(90_000);
+  await createVault(page);
+  await showList(page);
+  await addBookmark(page, { url: 'https://offline.example/small', name: 'Small' });
+  await expect.poll(async () => (await rows(page)).length).toBe(1);
+
+  /* Nine megabytes of JSON: past the eight-megabyte reader limit. */
+  const huge = `{"format":"bookmarks-plain/1","document":{"schema":1,"bookmarks":[]},"pad":"${'x'.repeat(9 * 1024 * 1024)}"}`;
+  const body = await openSettings(page);
+  await body.locator('.settings-nav-item').first().click();
+  const pane = body.locator('.settings-pane');
+  const details = pane.locator('details.settings-more').first();
+  if ((await details.getAttribute('open')) === null) await details.locator('summary').click();
+  const chooserPromise = page.waitForEvent('filechooser');
+  await pane.locator('.settings-item').filter({ hasText: /a json or html file/i }).click();
+  const chooser = await chooserPromise;
+  await chooser.setFiles({ name: 'huge.json', mimeType: 'application/json', buffer: Buffer.from(huge, 'utf8') });
+
+  await expect(page.locator('#status')).toContainText(/too large/i, { timeout: 15_000 });
+  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['Small']);
+});
