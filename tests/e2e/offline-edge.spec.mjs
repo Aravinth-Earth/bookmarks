@@ -309,3 +309,28 @@ test('with sync off the only server calls are the icon and title look-ups, and t
   expect(apiCalls.every((url) => url.startsWith(OFFLINE_URL))).toBe(true);
   expect(errors).toEqual([]);
 });
+
+test('settings search finds a row by name, opens its pane, and Escape clears the search first', async ({ page }) => {
+  await createVault(page);
+  await showList(page);
+  const body = await openSettings(page);
+
+  const search = body.locator('.settings-search');
+  await search.fill('plain json');
+  const results = body.locator('.settings-results');
+  await expect(results).toBeVisible();
+  const hit = results.locator('.settings-result').first();
+  await expect(hit).toContainText(/Plain JSON/i);
+  await hit.click();
+  await expect(body.locator('.settings-pane-title')).toHaveText('Vault');
+  await expect(results).toBeHidden();
+
+  /* Escape in the search field clears it first, and only a second Escape leaves settings. */
+  await search.fill('sync');
+  await expect(results).toBeVisible();
+  await search.press('Escape');
+  await expect(search).toHaveValue('');
+  await expect(page.locator('#settings-view')).toBeVisible();
+  await search.press('Escape');
+  await expect(page.locator('#settings-view')).toBeHidden();
+});

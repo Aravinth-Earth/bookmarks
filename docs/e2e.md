@@ -83,8 +83,10 @@ server so the extension built by `tests/e2e/fixtures.mjs` is pointed at it for t
 | `theme.spec.mjs` | dark regardless of the system setting, a light theme saved by an older build, and the picker |
 | `setup.spec.mjs` | the install link, the consent question, the defaults, "keep it off", and that the question is asked once |
 
-Ninety-seven tests in seventeen files; a full run takes about eight minutes on four workers, about twenty on one
-(`E2E_WORKERS=1`). Every test opens its own browser profile, so running them side by side is safe; the performance
+183 tests in twenty-seven files, 78 of them the offline suite above. A full run against
+`wrangler dev` takes about eight minutes on four workers, about twenty on one (`E2E_WORKERS=1`); the offline suite
+alone is about twelve minutes on one worker and about six on two.
+ Every test opens its own browser profile, so running them side by side is safe; the performance
 budgets are the one thing to re-read on an idle machine.
 
 ## When a requirement is not met
