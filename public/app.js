@@ -4187,11 +4187,11 @@ function rowFor(bookmark) {
      one host read as three identical rows. */
   const host = el('span', { class: 'row-host', text: addressLabel(bookmark.url) });
 
-  const split = useSplit(bookmark, deviceId());
+  const total = visitCountFor(bookmark.url);
   const clicks = el('span', {
     class: 'clicks',
-    text: String(split.total),
-    'aria-label': splitLabel(split)
+    text: String(total),
+    'aria-label': `${total} ${total === 1 ? 'visit' : 'visits'}`
   });
 
   const when = el('span', { class: 'row-when', text: lastUsedLabel(bookmark) });
@@ -4215,7 +4215,8 @@ function rowFor(bookmark) {
 
 /** The day a bookmark was last opened, short enough for a column. */
 function lastUsedLabel(bookmark) {
-  const stamp = bookmark.lastClickedAt ?? bookmark.createdAt ?? null;
+  const at = lastVisitMsFor(bookmark.url);
+  const stamp = at === null ? (bookmark.createdAt ?? null) : new Date(at).toISOString();
   return formatShortDate(stamp);
 }
 
@@ -4384,7 +4385,18 @@ function render() {
     }
   }
   list.dataset.manual = manual ? 'true' : 'false';
-  const sorted = sortBookmarks(view, sortInput.value, manualOrder);
+  let sorted = sortBookmarks(view, sortInput.value, manualOrder);
+  /* The two orders that are about visits are computed here, from the visit rows: nothing about a count or a last use
+     is stored on a bookmark. */
+  if (sortInput.value === 'clicks' || sortInput.value === 'lastClicked') {
+    const rank = sortInput.value === 'clicks'
+      ? (bookmark) => visitCountFor(bookmark.url)
+      : (bookmark) => lastVisitMsFor(bookmark.url) ?? 0;
+    const byName = (left, right) => (left.name || left.hostname).localeCompare(right.name || right.hostname, undefined, { sensitivity: 'base' });
+    sorted = [...sorted].sort(
+      (left, right) => Number(right.pinned) - Number(left.pinned) || rank(right) - rank(left) || byName(left, right)
+    );
+  }
   buildCategoryOptions();
 
   const grouped = categoryView === 'group';
@@ -4487,20 +4499,6 @@ function visitCountsByUrl() {
   return [...counts].map(([url, visits]) => ({ url, visits }));
 }
 
-function applyOpenCounts() {
-  if (!state.document) return false;
-
-  /* The counts come from the visit log, not from the extension's buffer: with automatic add the buffer is acked and
-     emptied after every drain, so its per-address totals restart at one and a revisit could never raise a count. */
-  const changes = openCounts(visitCountsByUrl(), state.document.bookmarks, deviceId());
-  if (changes.length === 0) return false;
-
-  let next = state.document;
-  for (const change of changes) next = recordUses(next, change.id, deviceId(), change.openCount, Date.now);
-  state.document = next;
-  return true;
-}
-
 /** One list of visits, oldest first: the extension's rows and the ones this page made itself. */
 function mergeVisits(...lists) {
   return lists.flat().sort((left, right) => left.visitedMs - right.visitedMs);
@@ -4534,13 +4532,8 @@ function autoAddCollected(urls) {
   let next = state.document;
   let added = 0;
   for (const url of fresh) {
-    const visits = collectedVisits.filter((visit) => visit.url === url).length;
     try {
-      const result = addBookmark(
-        next,
-        { url, name: nameForCollected({ url }), uses: { [deviceId()]: visits } },
-        Date.now
-      );
+      const result = addBookmark(next, { url, name: nameForCollected({ url }) }, Date.now);
       next = recordHistoryImport(result.document, result.bookmark);
       added += 1;
       fetchAndStoreIcon(result.bookmark.id, result.bookmark.hostname);
@@ -4610,9 +4603,8 @@ async function loadCollected() {
   collectorOutdated = !collectorPresent && collectorBridge.outdated();
 
   const key = collectedKey(next);
-  const countsMoved = applyOpenCounts();
 
-  if (key === collectedFingerprint && !countsMoved) return;
+  if (key === collectedFingerprint) return;
 
   collectedSnapshot = next;
 
@@ -4620,13 +4612,6 @@ async function loadCollected() {
      has counts. When presence itself changes, rebuild the pane instead of only refreshing its line. */
   if (settingsOpen() && collectorPresent !== wasPresent) repaintSettings();
 
-  if (countsMoved) {
-    render();
-    saveNow();
-    collectedFingerprint = key;
-    if (insightsPageOpen) drawInsights();
-    return;
-  }
 
   /* Remember the answer only once it is on the page. The fingerprint used to be recorded before the paint, so a reply
      that arrived while the vault was still opening could be remembered without being drawn — and every later poll then
@@ -4854,6 +4839,29 @@ async function importProfileHistory() {
 
 function collectedHeld() {
   return (state.document?.bookmarks ?? []).map((bookmark) => bookmark.url);
+}
+
+/** How many times this device has seen an address: its visit rows plus any legacy count kept for it. */
+function visitCountFor(url) {
+  let count = 0;
+  for (const visit of collectedVisits) if (visit.url === url) count += 1;
+  for (const row of collectedLegacyRows) {
+    if (row && row.url === url && Number.isInteger(row.visits)) count += row.visits;
+  }
+  return count;
+}
+
+/** The last moment an address was seen, or null. */
+function lastVisitMsFor(url) {
+  let last = 0;
+  for (const visit of collectedVisits) if (visit.url === url && visit.visitedMs > last) last = visit.visitedMs;
+  for (const row of collectedLegacyRows) {
+    if (row && row.url === url && typeof row.lastSeenAt === 'string') {
+      const at = Date.parse(row.lastSeenAt);
+      if (Number.isFinite(at) && at > last) last = at;
+    }
+  }
+  return last === 0 ? null : last;
 }
 
 /** The rows the collected section draws: a read-time query over the local visit log. */
@@ -5096,7 +5104,7 @@ function approveMany(rows) {
     try {
       const result = addBookmark(
         next,
-        { url: row.url, name: nameForCollected(row), uses: { [deviceId()]: Number(row.visits) || 0 } },
+        { url: row.url, name: nameForCollected(row) },
         Date.now
       );
       next = recordHistoryImport(result.document, result.bookmark);
@@ -5665,7 +5673,7 @@ function approveCollected(url, visits, label = '') {
        would throw away the only thing the extension was counting. */
     const { document: added, bookmark } = addBookmark(
       state.document,
-      { url, name: nameForCollected({ url }), uses: { [deviceId()]: Number.isInteger(visits) ? visits : 0 } },
+      { url, name: nameForCollected({ url }) },
       Date.now
     );
     state.document = recordHistoryImport(added, bookmark);
@@ -5870,7 +5878,7 @@ async function handleAdd(event) {
   try {
     const { document: next, bookmark } = addBookmark(
       state.document,
-      { url, name, category, ...(start > 0 ? { clickCount: start } : {}) },
+      { url, name, category },
       Date.now
     );
     state.document = next;
@@ -5978,11 +5986,6 @@ function removeBookmark(bookmark) {
             url: deleted.url,
             name: deleted.name,
             category: deleted.category,
-            clickCount: deleted.clickCount,
-            /* The per-device visits came with the record and go back with it: an undo that
-               restored only the list-click number would lose every browser open. */
-            uses: deleted.uses,
-            openCount: deleted.openCount,
             pinned: deleted.pinned,
             hideLabel: deleted.hideLabel,
             icon: deleted.icon,
@@ -6221,7 +6224,6 @@ function openEditModal(bookmark) {
   });
   const categoryCombo = createCategoryCombo(category, categoryMenu);
   const categoryField = el('span', { class: 'category-combo' }, [category, categoryMenu]);
-  const clicks = el('input', { type: 'number', value: String(bookmark.clickCount), min: '0', step: '1' });
   const pinned = el('input', { type: 'checkbox', checked: bookmark.pinned });
   const iconOnly = el('input', { type: 'checkbox', checked: bookmark.hideLabel });
 
@@ -6283,15 +6285,6 @@ function openEditModal(bookmark) {
         el('span', { class: 'field-label', text: 'Category' }),
         categoryField
       ]),
-      el('label', { class: 'field edit-count' }, [
-        /* Only the clicks made from this list are editable; the browser's own opens are counted and mirrored, so
-           they cannot be typed over. */
-        el('span', { class: 'field-label', text: 'Clicks from this list' }),
-        clicks
-      ]),
-      /* The row shows only the sum; this is where the sum is explained — what this device counted and what the
-         other devices that share the vault counted. */
-      el('p', { class: 'field-hint', text: splitSentence(useSplit(bookmark, deviceId())) }),
       /* The switchable row options come before the read-only timeline, so they are reachable without
          scrolling past a long history. */
       el('div', { class: 'edit-options' }, [
@@ -6432,7 +6425,6 @@ function openEditModal(bookmark) {
           url: url.value,
           name: name.value,
           category: categoryCombo.input.value,
-          clickCount: Number.parseInt(clicks.value, 10),
           pinned: pinned.checked,
           hideLabel: iconOnly.checked
         },
@@ -6886,34 +6878,27 @@ function countLinkVisit(event) {
   if (!bookmark) return;
 
   /* While the collector is counting this browser, the load this click causes is written by the extension as this
-     device's open; a click written beside it would count one visit twice. With no collector, the click is the only
-     count there is. */
+     device's visit; with nothing counting it, the page writes one itself. Either way a visit is a row, never a count. */
   const counting = collectedSnapshot?.policy?.enabled === true;
-  state.document = counting
-    ? recordOpenHere(state.document, bookmark.id, deviceId(), Date.now)
-    : recordClick(state.document, bookmark.id, Date.now, { device: deviceId() });
-  /* The row shows uses, not list clicks: a bookmark opened twice in the browser reads three
-     uses after a click here, and writing the click count alone would make the number fall on
-     screen until the next render. */
-  const counter = row.querySelector('.clicks');
-  const clicked = findBookmark(bookmark.id);
-  if (counter && clicked) {
-    const split = useSplit(clicked, deviceId());
-    counter.textContent = String(split.total);
-    counter.setAttribute('aria-label', splitLabel(split));
-  }
 
   /* The browser has the page; the filtered list behind it is no longer being read. */
   scheduleSearchClear();
 
   const reorder = sortInput.value === 'clicks' || sortInput.value === 'lastClicked';
-  setTimeout(() => {
+  const done = () => {
     if (reorder && state.document) render();
-  }, 900);
+    else if (row.isConnected) {
+      const counter = row.querySelector('.clicks');
+      const total = visitCountFor(bookmark.url);
+      if (counter) {
+        counter.textContent = String(total);
+        counter.setAttribute('aria-label', `${total} ${total === 1 ? 'visit' : 'visits'}`);
+      }
+    }
+  };
 
-  saveNow();
-  /* With nothing counting this browser, the open is still a visit: the page writes its own row. */
-  if (!counting) void recordManualVisit(bookmark.url);
+  if (counting) setTimeout(done, 900);
+  else void recordManualVisit(bookmark.url).then(done);
 }
 
 /* One right-click can arrive as both `contextmenu` and `auxclick`, in either order. Count it once: the next press
