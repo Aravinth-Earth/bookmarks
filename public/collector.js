@@ -97,9 +97,7 @@ export function createBridge({ window: host = window, timeout = REPLY_TIMEOUT_MS
 
   return {
     hello: () => send('hello'),
-    /* `since` is the last visit sequence this page already holds; the extension answers with only what is newer. */
-    request: (since = 0) => send('request', { since }),
-    promote: (urls) => send('promote', urls),
+    request: () => send('request'),
     dismiss: (urls) => send('dismiss', urls),
     clear: () => send('clear'),
     setPolicy: (policy) => send('policy', policy),

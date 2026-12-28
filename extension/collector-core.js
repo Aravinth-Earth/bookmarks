@@ -1,17 +1,16 @@
 /**
  * The collector — every visit this browser opened, kept as it happened.
  *
- * One navigation is one visit: `{ seq, url, host, visitedMs, private, source }`. Nothing is folded, capped or
- * counted into another row at capture time. A site, a host, a page, a day or an hour is a question asked when the
- * list is read, so changing how the list is drawn never rewrites what is stored and never loses a visit.
+ * One navigation is one visit: `{ url, visitedMs }`, kept under the key `v:<url>@<visitedMs>`. Nothing is folded,
+ * capped or counted into another row at capture time; a visit is its own identity (the address and the moment), so
+ * the same visit delivered twice is one key written twice and no counter or cursor has to say what is new.
  *
  * Nothing here measures time spent on a page. A visit is the moment a document finished loading and the address it
  * loaded; how long it stayed open and which tab was in front are not asked and not stored.
  *
- * The visits live in their own append-only store (IndexedDB in the browser), keyed `v:<seq>`. The small policy and
- * the pre-visit aggregate rows stay in the ordinary key-value store beside it. Old rows (`u:<url>`, one per address
- * with a count) are kept once and marked `legacy: true`: they are a count with no per-visit times and are never
- * expanded into visits.
+ * The visits live in their own store (IndexedDB in the browser). The small policy and the pre-visit aggregate rows
+ * stay in the ordinary key-value store beside it: old rows (`u:<url>`, one address with a count and no times) are
+ * kept once as legacy counts and are never expanded into visits.
  *
  * Every function is over an injected store and an injected clock, so `node --test` runs the whole thing without a
  * browser. Every mutation runs through one promise chain, so a tab event and a restore of ten tabs cannot land on
@@ -29,12 +28,12 @@ export const LEGACY_PREFIX = 'u:';
 export const LEGACY_MAP_KEY = 'items';
 export const POLICY_KEY = 'policy';
 export const VISIT_PREFIX = 'v:';
-export const VISIT_SEQ_KEY = 'seq';
-export const IMPORT_PREFIX = 'i:';
-export const PROMOTED_KEY = 'promoted';
 
 const DAY_MS = 86_400_000;
 const legacyKey = (url) => `${LEGACY_PREFIX}${url}`;
+/* A visit is its own key: the address and the moment. Two visits to one page at two times are two keys, and the
+   same visit delivered twice is one key written twice — nothing else is needed to tell them apart. */
+const visitKey = (url, visitedMs) => `${VISIT_PREFIX}${url}@${visitedMs}`;
 
 function stamp(ms) {
   return new Date(ms).toISOString();
@@ -105,67 +104,13 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     return rows;
   }
 
-  /** Every visit on the store, oldest first. */
+  /** Every visit on the store, oldest first, each with the key it is kept under. */
   async function readVisits() {
     const stored = (await visits.all()) ?? {};
-    return Object.values(stored)
-      .filter((value) => value && typeof value === 'object' && typeof value.seq === 'number' && typeof value.url === 'string')
-      .sort((left, right) => left.seq - right.seq);
-  }
-
-  async function headSeq() {
-    const value = await visits.get(VISIT_SEQ_KEY);
-    return Number.isInteger(value) && value >= 0 ? value : 0;
-  }
-
-  async function readPromoted() {
-    const value = await persistent.get(PROMOTED_KEY);
-    return value && typeof value === 'object' ? value : {};
-  }
-
-  /**
-   * The per-address view the rest of the app reads: counts and first/last sighting derived from the visit rows,
-   * plus the legacy rows marked as such. Nothing here is stored; it is recomputed from the visits each time.
-   */
-  function deriveItems(visitList, legacyRows, promoted) {
-    const byUrl = new Map();
-
-    for (const visit of visitList) {
-      const seen = byUrl.get(visit.url);
-      if (seen === undefined) {
-        byUrl.set(visit.url, {
-          url: visit.url,
-          host: visit.host || hostOf(visit.url),
-          visits: 1,
-          firstSeenAt: stamp(visit.visitedMs),
-          lastSeenAt: stamp(visit.visitedMs),
-          private: visit.private === true
-        });
-        continue;
-      }
-      seen.visits += 1;
-      const at = stamp(visit.visitedMs);
-      if (at < seen.firstSeenAt) seen.firstSeenAt = at;
-      if (at > seen.lastSeenAt) seen.lastSeenAt = at;
-      if (visit.private === true) seen.private = true;
-    }
-
-    for (const [url, row] of Object.entries(legacyRows)) {
-      if (!byUrl.has(url)) {
-        byUrl.set(url, { ...row, legacy: true });
-      } else {
-        /* A legacy row and live visits for the same address are two things: the count stays a legacy total and
-           the visits stay visits. They are kept apart so nothing adds a fabricated timestamp to the legacy count. */
-        byUrl.set(url, { ...byUrl.get(url) });
-      }
-    }
-
-    for (const [url, item] of byUrl) {
-      const mark = promoted[url];
-      if (mark) byUrl.set(url, { ...item, promotedAt: mark.promotedAt, promotedVisits: mark.promotedVisits });
-    }
-
-    return byUrl;
+    return Object.entries(stored)
+      .filter(([key, value]) => key.startsWith(VISIT_PREFIX) && value && typeof value === 'object' && typeof value.url === 'string' && Number.isFinite(value.visitedMs))
+      .map(([key, value]) => ({ ...value, key }))
+      .sort((left, right) => left.visitedMs - right.visitedMs);
   }
 
   /**
@@ -182,71 +127,22 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     if (isSkipped(seen)) return 'skipped';
     if (incognito && !policy.includeIncognito) return 'incognito';
 
-    const seq = (await headSeq()) + 1;
-    await visits.putMany({
-      [`${VISIT_PREFIX}${seq}`]: {
-        seq,
-        url: seen,
-        host: hostOf(seen),
-        visitedMs: at,
-        private: incognito === true,
-        source: 'capture'
-      },
-      [VISIT_SEQ_KEY]: seq
-    });
+    const atMs = Math.trunc(at);
+    await visits.putMany({ [visitKey(seen, atMs)]: { url: seen, visitedMs: atMs } });
     return 'captured';
   }
 
-  /** What the page shows: the derived per-address rows for every visit on the store. */
+  /** What the page reads: the policy, every visit in the buffer, and the legacy counted rows. */
   async function listInner() {
     const policy = await readPolicy();
-    const legacy = await readLegacy();
+    const legacy = Object.values(await readLegacy());
     const visitList = await readVisits();
-    const promoted = await readPromoted();
-    const items = [...deriveItems(visitList, legacy, promoted).values()].map((item) => ({ ...item }));
-
-    return { policy, items, visits: visitList, seq: await headSeq() };
+    return { policy, legacy, visits: visitList };
   }
 
-  /**
-   * A snapshot for the vault page: the policy, the derived rows, and only the visits newer than `since`.
-   * A `since` past the head means the extension's store was cleared; `reset: true` tells the page to start over.
-   */
-  async function snapshotInner({ since = 0 } = {}) {
-    const { policy, items, visits: all, seq } = await listInner();
-    const floor = Number.isInteger(since) && since > 0 ? since : 0;
-    const reset = floor > seq;
-    return {
-      policy,
-      items,
-      visits: reset || floor === 0 ? all : all.filter((visit) => visit.seq > floor),
-      seq,
-      ...(reset ? { reset: true } : {})
-    };
-  }
-
-  /**
-   * Mark rows the vault now holds, and keep them.
-   *
-   * A promoted row is not deleted: the extension keeps counting the address, and the vault's own count is this
-   * device's slot, so a later visit to the same host still arrives there. Deleting the row would throw away the
-   * only count that exists before the vault has one, and would make the second promotion of a host look new.
-   */
-  async function markPromotedInner(urls) {
-    const list = Array.isArray(urls) ? urls : [];
-    const { items } = await listInner();
-    const counts = new Map(items.map((item) => [item.url, item.visits]));
-    const promoted = { ...(await readPromoted()) };
-    let marked = 0;
-    const at = stamp(now());
-    for (const raw of list) {
-      const url = canonicalUrl(raw);
-      if (url === null || promoted[url]) continue;
-      promoted[url] = { promotedAt: at, promotedVisits: counts.get(url) ?? 0 };
-      marked += 1;
-    }
-    if (marked > 0) await persistent.put(PROMOTED_KEY, promoted);
-    return marked;
+  /** A snapshot for the vault page: the policy, the whole buffer and the legacy rows. */
+  async function snapshotInner() {
+    return listInner();
   }
 
   /** Forget these addresses: every visit to them and any legacy row. */
@@ -254,31 +150,19 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     const wanted = new Set((Array.isArray(urls) ? urls : []).map(canonicalUrl).filter((url) => url !== null));
     if (wanted.size === 0) return 0;
 
-    const visitKeys = (await readVisits())
-      .filter((visit) => wanted.has(visit.url))
-      .map((visit) => `${VISIT_PREFIX}${visit.seq}`);
+    const visitKeys = (await readVisits()).filter((visit) => wanted.has(visit.url)).map((visit) => visit.key);
     if (visitKeys.length > 0) await visits.removeMany(visitKeys);
 
     const legacy = await readLegacy();
     const legacyKeys = [...wanted].filter((url) => legacy[url] !== undefined).map(legacyKey);
     if (legacyKeys.length > 0) await persistent.removeMany(legacyKeys);
 
-    const promoted = { ...(await readPromoted()) };
-    let dropped = false;
-    for (const url of wanted) {
-      if (promoted[url]) {
-        delete promoted[url];
-        dropped = true;
-      }
-    }
-    if (dropped) await persistent.put(PROMOTED_KEY, promoted);
-
     return visitKeys.length + legacyKeys.length;
   }
 
   /**
-   * Append imported history visits. Each entry is `{ url, visitedMs, visitId? }`; a browser visit id makes the
-   * import idempotent, so re-running a history import adds only what is new. Returns counts, never throws.
+   * Append imported history visits. Each entry is `{ url, visitedMs }`; a visit's own address and moment are its
+   * key, so re-running an import writes the same keys again and adds only what is new. Returns counts, never throws.
    */
   async function importVisitsInner(entries) {
     const counts = { imported: 0, duplicate: 0, skipped: 0, invalid: 0 };
@@ -287,8 +171,6 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
 
     const list = Array.isArray(entries) ? entries : [];
     const writes = {};
-    const markers = {};
-    let seq = await headSeq();
     const seenInBatch = new Set();
 
     for (const raw of list) {
@@ -309,32 +191,18 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
         continue;
       }
 
-      const visitId = typeof entry.visitId === 'string' || typeof entry.visitId === 'number' ? String(entry.visitId) : null;
-      if (visitId !== null) {
-        if (seenInBatch.has(visitId) || (await visits.get(`${IMPORT_PREFIX}${visitId}`)) !== undefined) {
-          counts.duplicate += 1;
-          continue;
-        }
-        seenInBatch.add(visitId);
+      const atMs = Math.trunc(when);
+      const key = visitKey(seen, atMs);
+      if (seenInBatch.has(key) || writes[key] !== undefined || (await visits.get(key)) !== undefined) {
+        counts.duplicate += 1;
+        continue;
       }
-
-      seq += 1;
-      writes[`${VISIT_PREFIX}${seq}`] = {
-        seq,
-        url: seen,
-        host: hostOf(seen),
-        visitedMs: Math.trunc(when),
-        private: false,
-        source: 'import',
-        ...(visitId !== null ? { visitId } : {})
-      };
-      if (visitId !== null) markers[`${IMPORT_PREFIX}${visitId}`] = seq;
+      seenInBatch.add(key);
+      writes[key] = { url: seen, visitedMs: atMs };
       counts.imported += 1;
     }
 
-    if (counts.imported > 0) {
-      await visits.putMany({ ...writes, ...markers, [VISIT_SEQ_KEY]: seq });
-    }
+    if (counts.imported > 0) await visits.putMany(writes);
     return { counts };
   }
 
@@ -345,32 +213,29 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
   }
 
   /**
-   * Forget the visits the vault has already saved, named by sequence.
+   * Forget the visits the vault has already saved, named by their keys.
    *
-   * Only `v:<seq>` rows go: legacy totals, policy, promotion marks and import markers are not visits the vault
-   * copied, so an acknowledgement is never allowed to touch them.
+   * Only `v:` rows go: legacy totals and the policy are not visits the vault copied, so an acknowledgement is
+   * never allowed to touch them.
    */
-  async function ackInner(seqs) {
+  async function ackInner(keys) {
     const stored = (await visits.all()) ?? {};
-    const keys = [...new Set(Array.isArray(seqs) ? seqs : [])]
-      .filter((seq) => Number.isInteger(seq))
-      .map((seq) => `${VISIT_PREFIX}${seq}`)
+    const wanted = [...new Set(Array.isArray(keys) ? keys : [])]
+      .filter((key) => typeof key === 'string' && key.startsWith(VISIT_PREFIX))
       .filter((key) => stored[key] !== undefined);
-    if (keys.length > 0) await visits.removeMany(keys);
-    return { removed: keys.length };
+    if (wanted.length > 0) await visits.removeMany(wanted);
+    return { removed: wanted.length };
   }
 
   /** Delete everything collected: the visits, the legacy rows and the promotion marks. The policy stays. */
   async function clearInner() {
     const stored = (await visits.all()) ?? {};
-    const visitKeys = Object.keys(stored).filter((key) => key.startsWith(VISIT_PREFIX) || key.startsWith(IMPORT_PREFIX));
+    const visitKeys = Object.keys(stored).filter((key) => key.startsWith(VISIT_PREFIX));
     if (visitKeys.length > 0) await visits.removeMany(visitKeys);
-    await visits.remove(VISIT_SEQ_KEY);
 
     const legacy = await readLegacy();
     const legacyKeys = Object.keys(legacy).map(legacyKey);
     if (legacyKeys.length > 0) await persistent.removeMany(legacyKeys);
-    await persistent.remove(PROMOTED_KEY);
     return 0;
   }
 
@@ -386,7 +251,7 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
       const cutoff = now() - policy.retentionDays * DAY_MS;
       const expiredVisits = visitList.filter((visit) => visit.visitedMs < cutoff);
       if (expiredVisits.length > 0) {
-        await visits.removeMany(expiredVisits.map((visit) => `${VISIT_PREFIX}${visit.seq}`));
+        await visits.removeMany(expiredVisits.map((visit) => visit.key));
         visitList = visitList.filter((visit) => visit.visitedMs >= cutoff);
       }
 
@@ -400,9 +265,8 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     }
 
     if (visitList.length > maxVisits) {
-      /* Newest moment wins, with the higher sequence breaking ties, so a restored batch keeps its latest rows. */
-      const ordered = [...visitList].sort((left, right) => right.visitedMs - left.visitedMs || right.seq - left.seq);
-      const gone = ordered.slice(maxVisits).map((visit) => `${VISIT_PREFIX}${visit.seq}`);
+      const ordered = [...visitList].sort((left, right) => right.visitedMs - left.visitedMs);
+      const gone = ordered.slice(maxVisits).map((visit) => visit.key);
       if (gone.length > 0) await visits.removeMany(gone);
       visitList = ordered.slice(0, maxVisits);
     }
@@ -421,7 +285,7 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     const visits = await readVisits();
     const rows = [
       ...Object.values(legacy).map((row) => ({ ...row })),
-      ...visits.map((visit) => ({ ...visit }))
+      ...visits.map((visit) => ({ url: visit.url, visitedMs: visit.visitedMs }))
     ];
     return rows.sort(
       (left, right) => left.url.localeCompare(right.url) || (left.visitedMs ?? 0) - (right.visitedMs ?? 0)
@@ -456,8 +320,7 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
     }
     if (Object.keys(writes).length > 0) await persistent.putMany(writes);
 
-    const held = new Set((await readVisits()).map((visit) => `${visit.url}|${visit.visitedMs}`));
-    let seq = await headSeq();
+    const held = new Set((await readVisits()).map((visit) => visit.key));
     const visitWrites = {};
     let addedVisits = 0;
     let skippedVisits = 0;
@@ -469,24 +332,16 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
         continue;
       }
       const atMs = Math.trunc(when);
-      const stampKey = `${url}|${atMs}`;
-      if (held.has(stampKey)) {
+      const key = visitKey(url, atMs);
+      if (held.has(key)) {
         skippedVisits += 1;
         continue;
       }
-      held.add(stampKey);
-      seq += 1;
-      visitWrites[`${VISIT_PREFIX}${seq}`] = {
-        seq,
-        url,
-        host: hostOf(url),
-        visitedMs: atMs,
-        private: entry.private === true,
-        source: typeof entry.source === 'string' && entry.source !== '' ? entry.source : 'capture'
-      };
+      held.add(key);
+      visitWrites[key] = { url, visitedMs: atMs };
       addedVisits += 1;
     }
-    if (addedVisits > 0) await visits.putMany({ ...visitWrites, [VISIT_SEQ_KEY]: seq });
+    if (addedVisits > 0) await visits.putMany(visitWrites);
 
     return {
       counts: {
@@ -500,12 +355,11 @@ export function createCollector({ persistent, visits = persistent, now = Date.no
   return {
     capture: (url, options) => exclusive(() => captureInner(url, options)),
     list: () => exclusive(() => listInner()),
-    snapshot: (options) => exclusive(() => snapshotInner(options)),
+    snapshot: () => exclusive(() => snapshotInner()),
     backup: () => exclusive(() => backupInner()),
     restore: (entries) => exclusive(() => restoreInner(entries)),
-    ack: (seqs) => exclusive(() => ackInner(seqs)),
+    ack: (keys) => exclusive(() => ackInner(keys)),
     forget: (urls) => exclusive(() => forgetInner(urls)),
-    promote: (urls) => exclusive(() => markPromotedInner(urls)),
     importVisits: (entries) => exclusive(() => importVisitsInner(entries)),
     dismiss: (urls) => exclusive(() => forgetInner(urls)),
     setPolicy: (patch) => exclusive(() => setPolicyInner(patch)),

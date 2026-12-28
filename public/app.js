@@ -4465,7 +4465,7 @@ function collectedKey(snapshot) {
 
   /* The settings are part of the shape of what is drawn, not only of what is counted: switching collection on or off
      changes whether the section appears at all, and the section used to stay as it was until the page was reloaded. */
-  return `${snapshot.policy?.enabled === true ? 'on' : 'off'}|${snapshot.seq ?? 0}|${snapshot.items.length}|${collectedVisits.length}`;
+  return `${snapshot.policy?.enabled === true ? 'on' : 'off'}|${(snapshot.visits ?? []).length}|${collectedVisits.length}`;
 }
 
 let collectedFingerprint = null;
@@ -4515,19 +4515,8 @@ function mergeVisits(...lists) {
 async function recordManualVisit(url, { onlyIfNone = false } = {}) {
   if (!state.document) return;
   if (onlyIfNone && collectedVisits.some((visit) => visit.url === url)) return;
-  const id = typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `manual-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  const visit = {
-    id,
-    url,
-    host: hostOf(url),
-    visitedMs: Date.now(),
-    private: false,
-    source: 'manual',
-    profileId: deviceId()
-  };
-  await visitStore.appendLocal(visit);
+  const visit = { url, visitedMs: Date.now(), profileId: deviceId() };
+  await visitStore.merge([visit]);
   collectedVisits = mergeVisits(collectedVisits, [visit]);
   if (insightsPageOpen) drawInsights();
   renderCollected();
@@ -4579,35 +4568,33 @@ async function loadCollected() {
   /* With auto-add on, two open tabs must not each drain the same visits: the lock holds the read, append and
      acknowledgement together so a visit is saved once and acknowledged once. */
   const drain = async () => {
-    const since = autoAdd ? await visitStore.lastSeq() : 0;
-    const reply = await collectorBridge.request(since);
+    const reply = await collectorBridge.request();
     next = isSnapshot(reply) ? reply : null;
 
     if (next === null) {
-      collectedVisits = await visitStore.localAll();
+      collectedVisits = await visitStore.all();
       collectedLegacyRows = [];
       return;
     }
 
     if (autoAdd) {
-      if (next.reset === true) {
-        await visitStore.clear();
-        collectedVisits = [];
-      }
+      /* The buffer is the queue: whatever it holds is merged into this vault's log (append-only by key, so a second
+         delivery of the same visit changes nothing) and then acknowledged, so the extension deletes it. */
       const incoming = (Array.isArray(next.visits) ? next.visits : []).map((visit) => ({
-        ...visit,
+        url: visit.url,
+        visitedMs: visit.visitedMs,
         profileId: deviceId()
       }));
       if (incoming.length > 0) {
-        await visitStore.append(incoming);
-        await collectorBridge.ack(incoming.map((visit) => visit.seq));
+        await visitStore.merge(incoming);
+        await collectorBridge.ack((Array.isArray(next.visits) ? next.visits : []).map((visit) => visit.key));
       }
-      collectedVisits = mergeVisits(await visitStore.all(), await visitStore.localAll());
+      collectedVisits = await visitStore.all();
       autoAddCollected(collectedVisits.map((visit) => visit.url));
     } else {
-      collectedVisits = mergeVisits(Array.isArray(next.visits) ? next.visits : [], await visitStore.localAll());
+      collectedVisits = mergeVisits(Array.isArray(next.visits) ? next.visits : [], await visitStore.all());
     }
-    collectedLegacyRows = (next.items ?? []).filter((item) => item.legacy === true);
+    collectedLegacyRows = Array.isArray(next.legacy) ? next.legacy : [];
   };
 
   if (autoAdd && typeof navigator.locks?.request === 'function') {
@@ -5693,7 +5680,6 @@ function approveCollected(url, visits, label = '') {
     void loadCollected();
   } catch (error) {
     if (error.code === 'DUPLICATE') {
-      void collectorBridge.promote([url]);
       void loadCollected();
       announce('That address is already in your vault.');
       return;

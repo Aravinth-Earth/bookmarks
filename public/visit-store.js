@@ -1,23 +1,18 @@
 /**
  * The vault page's own copy of the visit log.
  *
- * The extension owns the browser-wide log; the page keeps a copy in this origin's IndexedDB so the list, the
- * grouping and the insights are queries over local rows and never a request to the extension. Visits arrive as
- * `{ seq, url, host, visitedMs, private, source }` and are appended once, keyed by `seq`.
+ * One address, one record: `{ profileId, url, times: [visitedMs, …] }`, keyed `${profileId}|${url}`. A URL visited
+ * 800 times is one record with 800 numbers, not 800 copies of the address; the read side flattens the records back
+ * into visits, so nothing above this file has to know how they are kept.
  *
- * A visit the page itself makes — a bookmark opened from the list, or one added by hand — has no extension
- * sequence: it is kept in its own store, keyed by its own id, and never moves the extension cursor.
- *
- * Plain text on this device, like the vault's other local records: the page is opened by the phrase, and nothing
- * here is sent anywhere unless the person turns sync on, where the sealed vault travels and this log does not.
+ * Plain text on this device, like the vault's other local records: the page is opened by the phrase, and nothing here
+ * is sent anywhere unless the person turns sync on, where the sealed vault travels and this log does not.
  */
 
-const DB_NAME = 'bookmarks-visits';
-const DB_VERSION = 2;
+const DB_NAME = 'bookmarks-visit-log';
+const DB_VERSION = 1;
+const LEGACY_DB = 'bookmarks-visits';
 const VISITS = 'visits';
-const LOCAL = 'local';
-const META = 'meta';
-const SEQ_KEY = 'seq';
 
 function request(req) {
   return new Promise((resolve, reject) => {
@@ -34,54 +29,120 @@ function done(tx) {
   });
 }
 
+/** One record's key: the profile and the address. */
+export function visitKeyOf(profileId, url) {
+  return `${profileId}|${url}`;
+}
+
+/** The visits a set of records stands for, oldest first. */
+function flatten(records) {
+  const out = [];
+  for (const record of Array.isArray(records) ? records : []) {
+    if (!record || typeof record.url !== 'string' || !Array.isArray(record.times)) continue;
+    for (const visitedMs of record.times) {
+      if (Number.isFinite(visitedMs)) out.push({ url: record.url, visitedMs, profileId: record.profileId });
+    }
+  }
+  return out.sort((left, right) => left.visitedMs - right.visitedMs);
+}
+
+/** Gather incoming visits into one record per (profile, url), times sorted and unique. */
+function group(incoming) {
+  const byKey = new Map();
+  for (const visit of Array.isArray(incoming) ? incoming : []) {
+    if (!visit || typeof visit.url !== 'string' || !Number.isFinite(visit.visitedMs)) continue;
+    const profileId = typeof visit.profileId === 'string' ? visit.profileId : '';
+    const key = visitKeyOf(profileId, visit.url);
+    if (!byKey.has(key)) byKey.set(key, { profileId, url: visit.url, times: [] });
+    byKey.get(key).times.push(visit.visitedMs);
+  }
+  return byKey;
+}
+
+function mergeTimes(existing, added) {
+  const all = [...(Array.isArray(existing) ? existing : []), ...added];
+  return [...new Set(all)].sort((left, right) => left - right);
+}
+
 function memoryStore() {
-  const visits = new Map();
-  const locals = new Map();
-  let seq = 0;
+  const records = new Map();
   return {
-    async append(list) {
-      for (const visit of list) {
-        if (!visit || !Number.isInteger(visit.seq)) continue;
-        if (!visits.has(visit.seq)) visits.set(visit.seq, { ...visit });
-        if (visit.seq > seq) seq = visit.seq;
+    async merge(list) {
+      for (const [key, record] of group(list)) {
+        const before = records.get(key);
+        records.set(key, { ...record, times: mergeTimes(before?.times, record.times) });
       }
     },
     async all() {
-      return [...visits.values()].sort((left, right) => left.seq - right.seq);
-    },
-    async lastSeq() {
-      return seq;
+      return flatten([...records.values()]);
     },
     async clear() {
-      visits.clear();
-      seq = 0;
-    },
-    async appendLocal(visit) {
-      if (!visit || typeof visit.id !== 'string' || visit.id === '') return;
-      locals.set(visit.id, { ...visit });
-    },
-    async localAll() {
-      return [...locals.values()].sort((left, right) => left.visitedMs - right.visitedMs);
-    },
-    async clearLocal() {
-      locals.clear();
+      records.clear();
     }
   };
+}
+
+/**
+ * Read the pre-dictionary stores once (`bookmarks-visits`: seq-keyed visits and a `local` store) and fold them into
+ * the new records, then drop the old database. A browser without them simply gets an empty log.
+ */
+async function migrateLegacy(provider, merge) {
+  let legacy = null;
+  try {
+    legacy = await new Promise((resolve) => {
+      const req = provider.open(LEGACY_DB);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    legacy = null;
+  }
+  if (!legacy) return;
+
+  const rows = [];
+  const names = [...legacy.objectStoreNames];
+  if (names.length > 0) {
+    try {
+      const tx = legacy.transaction(names, 'readonly');
+      for (const name of names) {
+        if (name === 'meta') continue;
+        const values = await request(tx.objectStore(name).getAll());
+        for (const value of values) {
+          if (value && typeof value.url === 'string' && Number.isFinite(value.visitedMs)) {
+            rows.push({ url: value.url, visitedMs: value.visitedMs, ...(value.profileId ? { profileId: value.profileId } : {}) });
+          }
+        }
+      }
+    } catch {
+      /* an unreadable old store is left where it is; the new log starts from what it has */
+    }
+  }
+  legacy.close();
+  if (rows.length > 0) await merge(rows);
+  try {
+    await new Promise((resolve) => {
+      const req = provider.deleteDatabase(LEGACY_DB);
+      req.onsuccess = () => resolve();
+      req.onerror = () => resolve();
+      req.onblocked = () => resolve();
+    });
+  } catch {
+    /* deleting is tidiness, not the migration */
+  }
 }
 
 export function createVisitStore({ indexedDB: provider = globalThis.indexedDB, name = DB_NAME } = {}) {
   if (!provider) return memoryStore();
 
   let opening = null;
+  let migrated = false;
   function db() {
     if (opening === null) {
       opening = new Promise((resolve, reject) => {
         const req = provider.open(name, DB_VERSION);
         req.onupgradeneeded = () => {
           const database = req.result;
-          if (!database.objectStoreNames.contains(VISITS)) database.createObjectStore(VISITS, { keyPath: 'seq' });
-          if (!database.objectStoreNames.contains(LOCAL)) database.createObjectStore(LOCAL, { keyPath: 'id' });
-          if (!database.objectStoreNames.contains(META)) database.createObjectStore(META);
+          if (!database.objectStoreNames.contains(VISITS)) database.createObjectStore(VISITS);
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
@@ -90,66 +151,42 @@ export function createVisitStore({ indexedDB: provider = globalThis.indexedDB, n
     return opening;
   }
 
-  return {
-    async append(list) {
-      const incoming = (Array.isArray(list) ? list : []).filter((visit) => visit && Number.isInteger(visit.seq));
-      if (incoming.length === 0) return;
+  const store = {
+    /** Add or update: each visit's time is appended to its (profile, url) record, never stored twice. */
+    async merge(list) {
+      const grouped = [...group(list)];
+      if (grouped.length === 0) return;
       const database = await db();
-      const tx = database.transaction([VISITS, META], 'readwrite');
-      const store = tx.objectStore(VISITS);
-      const meta = tx.objectStore(META);
-      let highest = 0;
-      for (const visit of incoming) {
-        store.put(visit);
-        if (visit.seq > highest) highest = visit.seq;
+      const tx = database.transaction(VISITS, 'readwrite');
+      const objectStore = tx.objectStore(VISITS);
+      for (const [key, record] of grouped) {
+        const before = await request(objectStore.get(key));
+        objectStore.put({ ...record, times: mergeTimes(before?.times, record.times) }, key);
       }
-      if (highest > 0) meta.put(highest, SEQ_KEY);
       await done(tx);
     },
 
     async all() {
       const database = await db();
+      if (!migrated) {
+        migrated = true;
+        try {
+          await migrateLegacy(provider, (rows) => store.merge(rows));
+        } catch {
+          /* the new log is still readable without the old one */
+        }
+      }
       const tx = database.transaction(VISITS, 'readonly');
-      const rows = await request(tx.objectStore(VISITS).getAll());
-      return rows.sort((left, right) => left.seq - right.seq);
-    },
-
-    async lastSeq() {
-      const database = await db();
-      const tx = database.transaction(META, 'readonly');
-      const value = await request(tx.objectStore(META).get(SEQ_KEY));
-      return Number.isInteger(value) ? value : 0;
+      const records = await request(tx.objectStore(VISITS).getAll());
+      return flatten(records);
     },
 
     async clear() {
       const database = await db();
-      const tx = database.transaction([VISITS, META], 'readwrite');
+      const tx = database.transaction(VISITS, 'readwrite');
       tx.objectStore(VISITS).clear();
-      tx.objectStore(META).delete(SEQ_KEY);
-      await done(tx);
-    },
-
-    /* A visit the page made itself — a bookmark opened from the list or added by hand. */
-    async appendLocal(visit) {
-      if (!visit || typeof visit.id !== 'string' || visit.id === '') return;
-      const database = await db();
-      const tx = database.transaction(LOCAL, 'readwrite');
-      tx.objectStore(LOCAL).put(visit);
-      await done(tx);
-    },
-
-    async localAll() {
-      const database = await db();
-      const tx = database.transaction(LOCAL, 'readonly');
-      const rows = await request(tx.objectStore(LOCAL).getAll());
-      return rows.sort((left, right) => left.visitedMs - right.visitedMs);
-    },
-
-    async clearLocal() {
-      const database = await db();
-      const tx = database.transaction(LOCAL, 'readwrite');
-      tx.objectStore(LOCAL).clear();
       await done(tx);
     }
   };
+  return store;
 }

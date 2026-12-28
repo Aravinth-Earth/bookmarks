@@ -362,9 +362,6 @@ async function handle(message) {
       return { ok: true, policy };
     }
 
-    case TYPES.promote:
-      return { ok: true, promoted: await collector.promote(message.payload ?? []) };
-
     case TYPES.dismiss:
       return { ok: true, removed: await collector.dismiss(message.payload ?? []) };
 

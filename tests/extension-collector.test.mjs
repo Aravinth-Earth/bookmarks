@@ -1,8 +1,9 @@
 /**
- * The collector: one row per visit, exclusions, and the ways a visit leaves the list.
+ * The collector: one row per visit — `{ url, visitedMs }` under the key `v:<url>@<visitedMs>` — the legacy counts,
+ * and the ways a visit leaves the buffer.
  *
  * Counting is the whole feature — one navigation to one address is one visit, with its own UTC moment — so there
- * is no dwell, no timer and nothing about which tab is in front. Nothing is folded or capped at capture.
+ * is no dwell, no timer, no sequence and nothing about which tab is in front. Nothing is folded or capped at capture.
  */
 
 import test from 'node:test';
@@ -37,7 +38,7 @@ function build({ now = 1_700_000_000_000, maxVisits } = {}) {
 test('collection is off until a policy says otherwise', async () => {
   const { collector } = build();
   assert.equal(await collector.capture('https://a.example/x'), 'off');
-  assert.deepEqual((await collector.list()).items, []);
+  assert.deepEqual((await collector.list()).legacy, []);
   assert.equal((await collector.list()).visits.length, 0);
 });
 
@@ -51,22 +52,20 @@ test('a loopback vault is skipped on whatever port it runs', async () => {
   assert.equal(await collector.capture('http://127.0.0.1:8787/'), 'skipped');
 });
 
-test('every visit is its own row with the full address and the UTC moment', async () => {
+test('every visit is its own row: the address and the UTC moment, nothing else', async () => {
   const { collector, enable, advance } = build();
   await enable();
   assert.equal(await collector.capture('https://a.example/deep/page?q=1'), 'captured');
   advance(1000);
   assert.equal(await collector.capture('https://a.example/deep/page?q=1'), 'captured');
 
-  const { visits, items, seq } = await collector.list();
-  assert.equal(seq, 2);
+  const { visits } = await collector.list();
   assert.equal(visits.length, 2);
   assert.equal(visits[0].url, 'https://a.example/deep/page?q=1');
   assert.equal(visits[0].visitedMs, 1_700_000_000_000);
   assert.equal(visits[1].visitedMs, 1_700_000_001_000);
-  assert.equal(visits[0].source, 'capture');
-  assert.equal(items.length, 1);
-  assert.equal(items[0].visits, 2);
+  assert.equal(visits[0].key, 'v:https://a.example/deep/page?q=1@1700000000000');
+  assert.deepEqual(Object.keys(visits[0]).sort(), ['key', 'url', 'visitedMs']);
 });
 
 test('no site rule folds a page into its host: the page is kept as visited', async () => {
@@ -109,12 +108,11 @@ test('a private window is refused and nothing is written', async () => {
   assert.equal((await collector.list()).visits.length, 0);
 });
 
-test('a private window is recorded when the policy allows it, and marked', async () => {
+test('a private window is recorded when the policy allows it', async () => {
   const { collector, enable } = build();
   await enable({ includeIncognito: true });
   assert.equal(await collector.capture('https://a.example/x', { incognito: true }), 'captured');
-  const { visits } = await collector.list();
-  assert.equal(visits[0].private, true);
+  assert.equal((await collector.list()).visits.length, 1);
 });
 
 test('a pause stops new visits and ends by itself', async () => {
@@ -126,7 +124,7 @@ test('a pause stops new visits and ends by itself', async () => {
   assert.equal(await collector.capture('https://a.example/x'), 'captured');
 });
 
-test('legacy rows are kept once, marked legacy, and never expanded into visits', async () => {
+test('legacy rows are kept once as counts and never expanded into visits', async () => {
   const persistent = memory();
   await persistent.put('u:https://old.example/', {
     url: 'https://old.example/',
@@ -138,11 +136,11 @@ test('legacy rows are kept once, marked legacy, and never expanded into visits',
   });
   const collector = createCollector({ persistent });
   await collector.setPolicy({ enabled: true });
-  const { visits, items } = await collector.list();
+  const { visits, legacy } = await collector.list();
   assert.equal(visits.length, 0, 'no fabricated visits');
-  const legacy = items.find((item) => item.url === 'https://old.example/');
-  assert.equal(legacy.legacy, true);
-  assert.equal(legacy.visits, 12);
+  assert.equal(legacy.length, 1);
+  assert.equal(legacy[0].url, 'https://old.example/');
+  assert.equal(legacy[0].visits, 12);
 });
 
 test('a list kept in the old single object is split into rows and the old key is dropped', async () => {
@@ -152,39 +150,21 @@ test('a list kept in the old single object is split into rows and the old key is
   });
   const collector = createCollector({ persistent });
   await collector.setPolicy({ enabled: true });
-  const { items } = await collector.list();
-  assert.equal(items.length, 1);
-  assert.equal(items[0].legacy, true);
+  const { legacy } = await collector.list();
+  assert.equal(legacy.length, 1);
+  assert.equal(legacy[0].visits, 3);
   assert.equal((await persistent.all()).items, undefined, 'the old map is gone');
 });
 
-test('the snapshot carries only the visits newer than since, and resets when since is past the head', async () => {
+test('a snapshot carries the whole buffer — no cursor, no reset', async () => {
   const { collector, enable } = build();
   await enable();
   await collector.capture('https://a.example/1');
   await collector.capture('https://a.example/2');
-  const all = await collector.snapshot({});
-  assert.equal(all.visits.length, 2);
-  assert.equal(all.seq, 2);
-
-  const newer = await collector.snapshot({ since: 1 });
-  assert.equal(newer.visits.length, 1);
-  assert.equal(newer.visits[0].seq, 2);
-
-  const stale = await collector.snapshot({ since: 10 });
-  assert.equal(stale.reset, true);
-  assert.equal(stale.visits.length, 2, 'a reset sends everything again');
-});
-
-test('promotion is idempotent and keeps the row', async () => {
-  const { collector, enable } = build();
-  await enable();
-  await collector.capture('https://a.example/one');
-  assert.equal(await collector.promote(['https://a.example/one']), 1);
-  assert.equal(await collector.promote(['https://a.example/one']), 0);
-  const { items } = await collector.list();
-  assert.equal(items[0].promotedVisits, 1);
-  assert.equal(items[0].visits, 1, 'the row stays and keeps counting');
+  const snap = await collector.snapshot();
+  assert.equal(snap.visits.length, 2);
+  assert.equal(snap.policy.enabled, true);
+  assert.ok(snap.visits.every((visit) => typeof visit.key === 'string'));
 });
 
 test('forget removes every visit to an address, and leaves the others', async () => {
@@ -208,15 +188,16 @@ test('clearing forgets the visits and keeps collecting', async () => {
   assert.equal((await collector.list()).visits.length, 1);
 });
 
-test('ack removes exactly the named visits and reports how many went', async () => {
+test('ack removes exactly the named keys and reports how many went', async () => {
   const { collector, enable } = build();
   await enable();
   for (const name of ['a', 'b', 'c']) await collector.capture(`https://${name}.example/`);
-  assert.deepEqual(await collector.ack([1, 3, 3]), { removed: 2 });
+  const keys = (await collector.list()).visits.map((visit) => visit.key);
+  assert.deepEqual(await collector.ack([keys[0], keys[2], keys[2]]), { removed: 2 });
   assert.deepEqual((await collector.list()).visits.map((visit) => visit.url), ['https://b.example/']);
 });
 
-test('ack leaves legacy rows, policy and promotion marks alone', async () => {
+test('ack leaves legacy rows and the policy alone', async () => {
   const persistent = memory();
   await persistent.put('u:https://old.example/', {
     url: 'https://old.example/',
@@ -230,65 +211,58 @@ test('ack leaves legacy rows, policy and promotion marks alone', async () => {
   await collector.setPolicy({ enabled: true, includeIncognito: true });
   await collector.capture('https://a.example/one');
   await collector.capture('https://b.example/two');
-  await collector.promote(['https://b.example/two']);
+  const firstKey = (await collector.list()).visits[0].key;
 
-  assert.deepEqual(await collector.ack([1]), { removed: 1 });
-  const { items, policy } = await collector.list();
-  assert.deepEqual(items.map((item) => [item.url, item.legacy === true, item.promotedAt !== undefined]), [
-    ['https://b.example/two', false, true],
-    ['https://old.example/', true, false]
-  ]);
+  assert.deepEqual(await collector.ack([firstKey]), { removed: 1 });
+  const { visits, legacy, policy } = await collector.list();
+  assert.deepEqual(visits.map((visit) => visit.url), ['https://b.example/two']);
+  assert.equal(legacy.length, 1);
   assert.equal(policy.enabled, true);
   assert.equal(policy.includeIncognito, true);
   assert.ok((await persistent.all())['u:https://old.example/']);
-  assert.ok((await persistent.all()).promoted['https://b.example/two']);
 });
 
-test('ack with unknown or non-integer sequences changes nothing', async () => {
+test('ack with unknown keys changes nothing', async () => {
   const { collector, enable } = build();
   await enable();
   await collector.capture('https://a.example/one');
-  await collector.importVisits([{ url: 'https://b.example/x', visitedMs: 1_700_000_000_000, visitId: 7 }]);
-  assert.deepEqual(await collector.ack([99, '1', 1.5, null, undefined]), { removed: 0 });
-  assert.equal((await collector.list()).visits.length, 2);
-  assert.ok((await collector.list()).visits.find((visit) => visit.visitId === '7'));
-  assert.ok((await collector.list()).visits.find((visit) => visit.visitId === undefined));
+  assert.deepEqual(await collector.ack(['v:https://nope.example/@1', 'x', 1.5, null, undefined]), { removed: 0 });
+  assert.equal((await collector.list()).visits.length, 1);
 });
 
-test('imported visits are appended once per browser visit id', async () => {
+test('an imported visit is stored under its address and moment, so the same import twice adds nothing', async () => {
   const { collector, enable } = build();
   await enable();
   const first = await collector.importVisits([
-    { url: 'https://a.example/x', visitedMs: 1_700_000_000_000, visitId: 11 },
-    { url: 'https://a.example/x', visitedMs: 1_700_000_500_000, visitId: 12 }
+    { url: 'https://a.example/x', visitedMs: 1_700_000_000_000 },
+    { url: 'https://a.example/x', visitedMs: 1_700_000_500_000 }
   ]);
   assert.deepEqual(first.counts, { imported: 2, duplicate: 0, skipped: 0, invalid: 0 });
 
   const again = await collector.importVisits([
-    { url: 'https://a.example/x', visitedMs: 1_700_000_000_000, visitId: 11 },
-    { url: 'https://a.example/x', visitedMs: 1_700_000_900_000, visitId: 13 }
+    { url: 'https://a.example/x', visitedMs: 1_700_000_000_000 },
+    { url: 'https://a.example/x', visitedMs: 1_700_000_500_000 },
+    { url: 'https://a.example/x', visitedMs: 1_700_000_900_000 }
   ]);
-  assert.deepEqual(again.counts, { imported: 1, duplicate: 1, skipped: 0, invalid: 0 });
-  const { visits } = await collector.list();
-  assert.equal(visits.length, 3);
-  assert.equal(visits.filter((visit) => visit.source === 'import').length, 3);
+  assert.deepEqual(again.counts, { imported: 1, duplicate: 2, skipped: 0, invalid: 0 });
+  assert.equal((await collector.list()).visits.length, 3);
 });
 
 test('an imported visit is subject to the same refusals as a live one, and the vault skips its own pages', async () => {
   const collector = createCollector({ persistent: memory(), now: () => 1_700_000_000_000, skipHosts: ['http://127.0.0.1'] });
   await collector.setPolicy({ enabled: true });
   const { counts } = await collector.importVisits([
-    { url: 'http://127.0.0.1:8791/x', visitedMs: 1_700_000_000_000, visitId: 1 },
-    { url: 'chrome://settings', visitedMs: 1_700_000_000_000, visitId: 2 },
-    { url: 'https://a.example/x', visitedMs: Number.NaN, visitId: 3 },
-    { url: 'https://a.example/x', visitedMs: 1_700_000_000_000, visitId: 4 }
+    { url: 'http://127.0.0.1:8791/x', visitedMs: 1_700_000_000_000 },
+    { url: 'chrome://settings', visitedMs: 1_700_000_000_000 },
+    { url: 'https://a.example/x', visitedMs: Number.NaN },
+    { url: 'https://a.example/x', visitedMs: 1_700_000_000_000 }
   ]);
   assert.deepEqual(counts, { imported: 1, duplicate: 0, skipped: 1, invalid: 2 });
 });
 
 test('an import with the policy off writes nothing', async () => {
   const { collector } = build();
-  const { counts } = await collector.importVisits([{ url: 'https://a.example/x', visitedMs: 1_700_000_000_000, visitId: 1 }]);
+  const { counts } = await collector.importVisits([{ url: 'https://a.example/x', visitedMs: 1_700_000_000_000 }]);
   assert.equal(counts.imported, 0);
   assert.equal((await collector.list()).visits.length, 0);
 });
@@ -351,7 +325,7 @@ test('tidy drops a legacy row whose last sighting is past the retention window',
   const collector = createCollector({ persistent, now: () => now });
   await collector.setPolicy({ enabled: true });
   await collector.tidy();
-  assert.deepEqual((await collector.list()).items.map((item) => item.url), ['https://fresh.example/']);
+  assert.deepEqual((await collector.list()).legacy.map((row) => row.url), ['https://fresh.example/']);
 });
 
 test('a backup carries every visit, and restore puts the list back as it was', async () => {
@@ -362,27 +336,25 @@ test('a backup carries every visit, and restore puts the list back as it was', a
   await source.collector.capture('https://b.example/');
   source.advance(1000);
   await source.collector.capture('https://b.example/');
-  source.advance(1000);
-  await source.collector.capture('https://b.example/');
 
   const backup = await source.collector.backup();
   assert.deepEqual(
     backup.map((item) => item.url),
-    ['https://a.example/', 'https://b.example/', 'https://b.example/', 'https://b.example/'],
-    'the backup keeps every visit, sorted by address'
+    ['https://a.example/', 'https://b.example/', 'https://b.example/'],
+    'the backup keeps every visit, sorted by address and time'
   );
 
   const target = build();
   const { counts } = await target.collector.restore(backup);
-  assert.deepEqual(counts, { added: 4, merged: 0, skipped: 0 });
+  assert.deepEqual(counts, { added: 3, merged: 0, skipped: 0 });
   assert.deepEqual(await target.collector.backup(), backup);
 
   const again = await target.collector.restore(backup);
-  assert.deepEqual(again.counts, { added: 0, merged: 0, skipped: 4 });
+  assert.deepEqual(again.counts, { added: 0, merged: 0, skipped: 3 });
   assert.deepEqual(await target.collector.backup(), backup, 'a second import does not double a visit');
 });
 
-test('restore keeps each address with its dates, private flag and promotion', async () => {
+test('restore keeps each legacy row with its dates, private flag and promotion', async () => {
   const rows = [
     {
       url: 'https://p.example/path',
@@ -435,12 +407,8 @@ test('restoring over a row keeps the larger count and the wider date range', () 
     ]
   });
   assert.deepEqual(counts, { added: 0, merged: 1, skipped: 0 });
-  assert.deepEqual(items['https://a.example/'], {
-    url: 'https://a.example/',
-    host: 'a.example',
-    visits: 7,
-    firstSeenAt: '2025-01-01T00:00:00.000Z',
-    lastSeenAt: '2025-04-01T00:00:00.000Z',
-    private: true
-  });
+  assert.equal(items['https://a.example/'].visits, 7);
+  assert.equal(items['https://a.example/'].firstSeenAt, '2025-01-01T00:00:00.000Z');
+  assert.equal(items['https://a.example/'].lastSeenAt, '2025-04-01T00:00:00.000Z');
+  assert.equal(items['https://a.example/'].private, true);
 });

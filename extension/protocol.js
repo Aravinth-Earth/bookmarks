@@ -15,7 +15,6 @@ export const TYPES = Object.freeze({
   request: 'request',
   reply: 'reply',
   policy: 'policy',
-  promote: 'promote',
   dismiss: 'dismiss',
   clear: 'clear',
   revoke: 'revoke',
