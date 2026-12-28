@@ -74,7 +74,8 @@ test('a page added to the vault leaves the section and keeps its visits', async 
   await expectCollectedCount(page, 1);
 
   await page.locator('#view-toggle').click();
-  await page.locator('#collected-list [data-action=collect]').first().click();
+  /* The pages fold puts a site and a host row above the page: the address row is the one that adds this page. */
+  await page.locator('#collected-list .row[data-kind="address"] [data-action=collect]').first().click();
 
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
   await expect(page.locator('#collected')).toBeHidden({ timeout: 20_000 });
@@ -92,7 +93,7 @@ test('a bookmark opened in the browser raises its own count', async ({ page, con
   await visit(context, '/mirror');
   await expectCollectedCount(page, 1);
   await page.locator('#view-toggle').click();
-  await page.locator('#collected-list [data-action=collect]').first().click();
+  await page.locator('#collected-list .row[data-kind="address"] [data-action=collect]').first().click();
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
   expect((await vaultRows(page))[0].uses).toBe(1);
 
@@ -114,8 +115,12 @@ test('a batch of collected rows is added in one action', async ({ page, context 
   await expectCollectedCount(page, 3);
 
   await page.locator('#view-toggle').click();
-  await page.locator('#collected-all').check();
-  await expect(page.locator('#collected-bar-count')).toHaveText(/3 of 3 selected/);
+  /* Pick the three address rows by hand: the parent rows share the site root address, so select-all cannot name
+     three distinct pages. */
+  for (const slug of ['batch-one', 'batch-two', 'batch-three']) {
+    await page.locator(`#collected-list .row[data-kind="address"][data-url="https://e2e.local/${slug}"] [data-pick]`).check();
+  }
+  await expect(page.locator('#collected-bar-count')).toHaveText(/3 of 5 selected/);
   await page.locator('#collected-add').click();
 
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(3);
@@ -131,8 +136,9 @@ test('dismissing a row removes it and leaves the vault alone', async ({ page, co
   await expectCollectedCount(page, 1);
 
   await page.locator('#view-toggle').click();
-  await page.locator('#collected-list [data-pick]').first().check();
+  await page.locator('#collected-list .row[data-kind="address"] [data-pick]').first().check();
   await page.locator('#collected-dismiss').click();
+  await page.locator('#modal-root').getByRole('button', { name: /^Dismiss$/ }).click();
 
   await expect(page.locator('#collected')).toBeHidden({ timeout: 20_000 });
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(0);
