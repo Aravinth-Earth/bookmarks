@@ -17,6 +17,9 @@ import { addressLabel, canonicalUrl, siteOf } from './collected.js';
 
 export const LEVELS = Object.freeze(['domains', 'hosts', 'addresses']);
 export const DEFAULT_LEVEL = 'domains';
+/* The three fold levels the collected list offers. */
+export const FOLD_MODES = Object.freeze(['domains', 'hosts', 'pages']);
+export const DEFAULT_FOLD_MODE = 'pages';
 export const ORDERS = Object.freeze(['visits', 'recent', 'name']);
 export const DEFAULT_ORDER = 'visits';
 
@@ -216,22 +219,32 @@ function iso(ms) {
 
 function searchMatch(visit, needle) {
   if (needle === '') return true;
-  return `${visit.url} ${visit.host}`.toLowerCase().includes(needle);
+  const host = visit.host || hostOf(visit.url);
+  return `${visit.url} ${host}`.toLowerCase().includes(needle);
+}
+
+/** Read a stored rollup preference: `grouped` and `addresses` were the older names of `pages`. */
+function foldModeOf(mode) {
+  if (mode === 'domains' || mode === 'hosts' || mode === 'pages') return mode;
+  if (mode === 'grouped' || mode === 'addresses') return 'pages';
+  return DEFAULT_FOLD_MODE;
 }
 
 /**
  * The rows the collected section draws.
  *
- * `mode` is the rollup the person chose: `grouped` nests site → host → page, and the three flat modes show one
- * level each. `held` is the vault's own addresses, dropped here so an address never appears in both sections.
+ * Three fold levels, every count computed when it is read:
+ * `domains` shows one row per site, `hosts` nests each site's hosts under it, and `pages` nests the pages under each
+ * host. `held` is the vault's own addresses, dropped here so an address never appears in both sections.
  */
 export function displayRows(
   visits,
-  { mode = 'grouped', order = 'visits', held = [], from = null, to = null, profileId = null, query = '' } = {}
+  { mode = DEFAULT_FOLD_MODE, order = 'visits', held = [], from = null, to = null, profileId = null, query = '' } = {}
 ) {
   const heldSet = new Set((Array.isArray(held) ? held : []).map((url) => canonicalUrl(url)));
   const needle = String(query ?? '').trim().toLowerCase();
   const safeOrder = ORDERS.includes(order) ? order : DEFAULT_ORDER;
+  const foldMode = foldModeOf(mode);
 
   const usable = inRange(visits, { from, to, profileId }).filter(
     (visit) => !heldSet.has(visit.url) && searchMatch(visit, needle)
@@ -291,25 +304,28 @@ export function displayRows(
     return out.sort(compareUnits(safeOrder));
   }
 
-  if (mode === 'addresses') return flat(kept, 'addresses');
-  if (mode === 'hosts') return flat(kept, 'hosts');
-  if (mode === 'domains') return flat(kept, 'domains');
+  if (foldMode === 'domains') return flat(kept, 'domains');
 
-  /* Grouped: a site holds its hosts, a host holds its pages. */
+  /* Folded: a site holds its hosts, and the pages level also holds each host's pages. */
   const sites = group(kept, 'domains');
   const rows = [];
   const siteRows = [...sites.entries()]
     .map(([siteKey, siteVisits]) => ({ site: unitOf(siteKey, 'site', null, siteVisits), siteVisits }))
     .sort((left, right) => compareUnits(safeOrder)(left.site, right.site));
   for (const { site, siteVisits } of siteRows) {
-    site.isParent = true;
-    site.depth = 0;
-    rows.push(site);
     const hostRows = [...group(siteVisits, 'hosts').entries()]
       .map(([hostKey, hostVisits]) => ({ host: unitOf(hostKey, 'host', site.key, hostVisits), hostVisits }))
       .sort((left, right) => compareUnits(safeOrder)(left.host, right.host));
+    site.isParent = hostRows.length > 0;
+    site.depth = 0;
+    rows.push(site);
     for (const { host, hostVisits } of hostRows) {
       host.depth = 1;
+      if (foldMode === 'hosts') {
+        host.isParent = false;
+        rows.push(host);
+        continue;
+      }
       const pages = flat(hostVisits, 'addresses').map((page) => ({ ...page, depth: 2 }));
       /* A host with one page at its own root is the host row itself; drawing it twice is noise. */
       const children = pages.length === 1 && pages[0].key === `https://${host.key}/` ? [] : pages;

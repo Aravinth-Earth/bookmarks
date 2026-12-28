@@ -14,19 +14,13 @@
 import {
   SCHEMA,
   TOMBSTONE_DAYS,
-  activityEvent,
   addBookmark,
-  appendActivity,
-  changedSlot,
   createDocument,
-  fitActivity,
+  fitDocument,
   mergeBookmark,
   mergeCollectedIcons,
   mergeIconTries,
-  normaliseActivity,
-  normaliseUses,
-  normalizeUrl,
-  useCount
+  normalizeUrl
 } from './bookmarks.js';
 
 export const PLAIN_FORMAT = 'bookmarks-plain/1';
@@ -111,13 +105,6 @@ function legacySearch(entry) {
   return typeof entry?.actual_name === 'string' ? entry.actual_name.trim() : '';
 }
 
-function legacyClicks(entry) {
-  /* A file from this app spells the field `clickCount`; the retired app spelled it `click_count`.
-     Reading only one of them turned an exported seven into an imported zero. */
-  const value = entry?.click_count ?? entry?.clickCount;
-  return Number.isInteger(value) && value >= 0 ? value : 0;
-}
-
 function legacyColor(entry) {
   /* The same split as the count above: a file from this app spells it `color`, the retired app
      spelled it `button_color`, and reading one name lost the colour written under the other. */
@@ -182,20 +169,14 @@ function legacyTombstones(value, stamp) {
 /**
  * Add one imported record to a working document, keeping the source's dates rather than now's.
  *
- * `addBookmark` does the validation, the duplicate check and the limit, and then the record is
+ * `addBookmark` does the validation and the duplicate check, and then the record is
  * replaced with the same one carrying the original timestamps. Reusing that path is what keeps
  * an import from accepting something an add would refuse.
- *
- * A file that came from this app carries the per-device slots, so they cross with the record:
- * an import that kept only `clickCount` would look like a count that fell, especially on a
- * device that had no other copy. A file with counts leaves one line each, in the same sealed
- * document, because a count arrived here from outside the vault.
  */
-function addImported(document, entry, now, { device, cause, id }) {
+function addImported(document, entry, now, { id }) {
   const at = typeof now === 'function' ? now() : now;
   const createdMs = importedMillis(entry.createdAt, at, at);
   const updatedMs = importedMillis(entry.updatedAt, at, createdMs);
-  const clickedMs = importedMillis(entry.lastClickedAt, at, null);
 
   const { document: added, bookmark } = addBookmark(
     document,
@@ -204,13 +185,10 @@ function addImported(document, entry, now, { device, cause, id }) {
       name: entry.name,
       search: entry.search,
       category: entry.category,
-      clickCount: entry.clickCount,
       color: entry.color,
       pinned: entry.pinned,
       icon: entry.icon,
-      hideLabel: entry.hideLabel,
-      uses: entry.uses,
-      openCount: entry.openCount
+      hideLabel: entry.hideLabel
     },
     () => createdMs
   );
@@ -221,44 +199,12 @@ function addImported(document, entry, now, { device, cause, id }) {
     /* A record cannot be created after it was last edited; a file that says so is read with the
        later of the two dates as the earlier one. */
     createdAt: new Date(Math.min(createdMs, updatedMs)).toISOString(),
-    updatedAt: new Date(updatedMs).toISOString(),
-    lastClickedAt: clickedMs === null ? null : new Date(clickedMs).toISOString()
+    updatedAt: new Date(updatedMs).toISOString()
   };
 
   const bookmarks = [...added.bookmarks];
   bookmarks[bookmarks.length - 1] = record;
-  let next = { ...added, bookmarks };
-
-  if (useCount(record) > 0) {
-    next = appendActivity(
-      next,
-      [
-        activityEvent(
-          {
-            device,
-            bookmarkId: record.id,
-            url: record.url,
-            cause,
-            before: 0,
-            after: useCount(record),
-            slot: importedSlot(record)
-          },
-          now
-        )
-      ],
-      now
-    );
-  }
-
-  return { document: next, bookmark: record };
-}
-
-/** The one device slot a freshly imported record carries, when it carries exactly one. */
-function importedSlot(record) {
-  const uses = normaliseUses(record.uses);
-  const devices = Object.keys(uses);
-  if (devices.length !== 1) return null;
-  return { device: devices[0], before: 0, after: uses[devices[0]] };
+  return { document: { ...added, bookmarks }, bookmark: record };
 }
 
 /**
@@ -273,8 +219,6 @@ function importedSlot(record) {
  * @returns {{document: object, statistics: {imported: number, skipped: number, duplicates: number}}}
  */
 export function importPlain(payload, now = Date.now, options = {}) {
-  const settings = { device: options.device ?? 'unsettled', cause: options.cause ?? 'import' };
-  let carried = [];
   let prefs = null;
   let tombstones = [];
   let collected = [];
@@ -296,9 +240,6 @@ export function importPlain(payload, now = Date.now, options = {}) {
     entries = body;
   } else if (body?.schema === SCHEMA) {
     entries = body.bookmarks;
-    /* An export made by this app carries its own log. It is kept only for the bookmarks this
-       file really imports, so a line cannot outlive the record it describes. */
-    carried = normaliseActivity(body.activity, now);
     /* The rest of the document crosses too: the deletions it holds, and the view it was taken
        from. A restore that dropped them brought deleted bookmarks back on the next merge and
        opened on a list the person had already arranged. */
@@ -356,7 +297,6 @@ export function importPlain(payload, now = Date.now, options = {}) {
 
     try {
       const result = addImported(document, legacyEntry(entry), now, {
-        ...settings,
         id: keptId(entry.id, usedIds)
       });
       usedIds.add(result.bookmark.id);
@@ -378,23 +318,13 @@ export function importPlain(payload, now = Date.now, options = {}) {
     }
   }
 
-  const carriedIds = new Set(remappedIds.keys());
   const present = new Set(document.bookmarks.map((bookmark) => bookmark.id));
-  document = fitActivity({
+  document = fitDocument({
     ...document,
     /* A tombstone that names a record this file also carries is dropped: the record being here
        is the later word, and no file gets to delete what it brings. */
     tombstones: tombstones.filter((tombstone) => !present.has(tombstone.id)),
-    prefs: prefs ?? document.prefs,
-    activity: normaliseActivity(
-      [
-        ...(document.activity ?? []),
-        ...carried
-          .filter((event) => carriedIds.has(event.bookmarkId))
-          .map((event) => ({ ...event, bookmarkId: remappedIds.get(event.bookmarkId) }))
-      ],
-      now
-    )
+    prefs: prefs ?? document.prefs
   });
 
   return { document, statistics, collected };
@@ -419,16 +349,10 @@ function legacyEntry(entry) {
     /* Only plain files exported from this app carry a category; older shapes and browser exports
        carry none, and browser imports stay uncategorised for now. */
     category: typeof entry?.category === 'string' ? entry.category : '',
-    clickCount: legacyClicks(entry),
     color: legacyColor(entry),
     pinned: entry.pinned === true,
     icon: legacyIcon(entry),
     hideLabel,
-    /* Present only in a file this app exported; older shapes have neither. Both are validated
-       by `addBookmark`, so a malformed slot is skipped like any other malformed record. */
-    uses: entry.uses,
-    openCount: entry.openCount,
-    lastClickedAt: entry.lastClickedAt,
     createdAt: entry.created_date ?? entry.createdAt,
     updatedAt: entry.last_updated ?? entry.updatedAt
   };
@@ -445,14 +369,10 @@ function legacyEntry(entry) {
  * under the local id, so the file's own line for that record is dropped rather than left
  * pointing at an id this vault does not hold.
  */
-export function mergeInto(existing, incoming, now = Date.now, options = {}) {
-  const device = options.device ?? 'unsettled';
-  const cause = options.cause ?? 'import';
+export function mergeInto(existing, incoming, now = Date.now) {
   const byUrl = new Map(existing.bookmarks.map((bookmark) => [bookmark.url, bookmark]));
   const bookmarks = [...existing.bookmarks];
   const statistics = { added: 0, updated: 0, skipped: 0, overCap: 0 };
-  const addedIds = new Set();
-  const events = [];
 
   for (const record of incoming.bookmarks) {
     const current = byUrl.get(record.url);
@@ -470,58 +390,13 @@ export function mergeInto(existing, incoming, now = Date.now, options = {}) {
         origin: current.origin
       };
       bookmarks[at] = merged;
-
-      const before = useCount(current);
-      const after = useCount(merged);
-      if (after > before) {
-        events.push(
-          activityEvent(
-            {
-              device,
-              bookmarkId: merged.id,
-              url: merged.url,
-              cause,
-              before,
-              after,
-              slot: changedSlot(current, merged, device)
-            },
-            now
-          )
-        );
-      }
       statistics.updated += 1;
       continue;
     }
 
     bookmarks.push(record);
     byUrl.set(record.url, record);
-    addedIds.add(record.id);
     statistics.added += 1;
-  }
-
-  const carried = normaliseActivity(incoming.activity, now).filter((event) =>
-    addedIds.has(event.bookmarkId)
-  );
-
-  /* A record added from a file that carried no log still arrived with a count; it gets the line
-     the import would have written. */
-  for (const record of bookmarks) {
-    if (!addedIds.has(record.id) || useCount(record) === 0) continue;
-    if (carried.some((event) => event.bookmarkId === record.id)) continue;
-    events.push(
-      activityEvent(
-        {
-          device,
-          bookmarkId: record.id,
-          url: record.url,
-          cause,
-          before: 0,
-          after: useCount(record),
-          slot: importedSlot(record)
-        },
-        now
-      )
-    );
   }
 
   /* `...existing` carries the local icon maps over as they are; a file that travelled from another
@@ -530,13 +405,9 @@ export function mergeInto(existing, incoming, now = Date.now, options = {}) {
   const collectedIcons = mergeCollectedIcons(existing, incoming);
 
   return {
-    document: fitActivity({
+    document: fitDocument({
       ...existing,
       bookmarks,
-      activity: normaliseActivity(
-        [...events, ...carried, ...(Array.isArray(existing.activity) ? existing.activity : [])],
-        now
-      ),
       ...(Object.keys(iconTries).length > 0 ? { iconTries } : {}),
       ...(Object.keys(collectedIcons).length > 0 ? { collectedIcons } : {})
     }),

@@ -138,9 +138,9 @@ test('orders are visits, recent and name', () => {
   assert.deepEqual(named.map((row) => row.key), ['kaviya.in', 'pikto.app']);
 });
 
-test('grouped rows nest site → host → page, with the counts the visits give', () => {
+test('the pages fold nests site → host → page, with the counts the visits give', () => {
   const { displayRows } = visitsModule;
-  const rows = displayRows(visits, { mode: 'grouped' });
+  const rows = displayRows(visits, { mode: 'pages' });
   assert.deepEqual(
     rows.map((row) => [row.kind, row.key, row.depth, row.visits, row.isParent]),
     [
@@ -160,22 +160,38 @@ test('grouped rows nest site → host → page, with the counts the visits give'
   assert.equal(typeof rows[0].lastSeenAt, 'string');
 });
 
-test('the flat rollups show one level each and hold every visit', () => {
+test('the three fold levels each hold every visit at their own grain', () => {
   const { displayRows } = visitsModule;
-  for (const mode of ['addresses', 'hosts', 'domains']) {
-    const total = displayRows(visits, { mode }).reduce((sum, row) => sum + row.visits, 0);
-    assert.equal(total, visits.length, mode);
-  }
-  assert.deepEqual(displayRows(visits, { mode: 'addresses' }).map((row) => row.kind), ['address', 'address', 'address', 'address']);
-  assert.deepEqual(displayRows(visits, { mode: 'hosts' }).map((row) => row.kind), ['host', 'host', 'host']);
-  assert.deepEqual(displayRows(visits, { mode: 'domains' }).map((row) => row.kind), ['site', 'site']);
+  const domains = displayRows(visits, { mode: 'domains' });
+  assert.deepEqual(domains.map((row) => row.kind), ['site', 'site']);
+  assert.equal(domains.reduce((sum, row) => sum + row.visits, 0), visits.length);
+
+  const hosts = displayRows(visits, { mode: 'hosts' });
+  assert.deepEqual(hosts.map((row) => [row.kind, row.depth]), [
+    ['site', 0],
+    ['host', 1],
+    ['host', 1],
+    ['site', 0],
+    ['host', 1]
+  ]);
+  assert.equal(hosts.filter((row) => row.depth === 0).reduce((sum, row) => sum + row.visits, 0), visits.length);
+
+  const pages = displayRows(visits, { mode: 'pages' });
+  assert.equal(pages.filter((row) => row.depth === 0).reduce((sum, row) => sum + row.visits, 0), visits.length);
+  assert.ok(pages.some((row) => row.kind === 'address'));
+});
+
+test('older rollup names still draw the pages level', () => {
+  const { displayRows } = visitsModule;
+  assert.deepEqual(displayRows(visits, { mode: 'grouped' }), displayRows(visits, { mode: 'pages' }));
+  assert.deepEqual(displayRows(visits, { mode: 'addresses' }), displayRows(visits, { mode: 'pages' }));
 });
 
 test('held addresses and the search box are view filters', () => {
   const { displayRows } = visitsModule;
-  assert.equal(displayRows(visits, { mode: 'addresses', held: ['https://pikto.app/pricing'] }).reduce((sum, row) => sum + row.visits, 0), 3);
+  assert.equal(displayRows(visits, { mode: 'pages', held: ['https://pikto.app/pricing'] }).filter((row) => row.depth === 0).reduce((sum, row) => sum + row.visits, 0), 3);
   assert.equal(displayRows(visits, { mode: 'domains', query: 'kaviya' }).length, 1);
-  assert.deepEqual(displayRows(visits, { mode: 'grouped', query: 'nothing-matches' }), []);
+  assert.deepEqual(displayRows(visits, { mode: 'pages', query: 'nothing-matches' }), []);
 });
 
 test('the insights range is a UTC floor, and all time has none', () => {

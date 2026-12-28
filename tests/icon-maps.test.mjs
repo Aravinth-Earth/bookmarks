@@ -20,7 +20,7 @@ import {
   collectedIconFor,
   collectedIconsOf,
   createDocument,
-  fitActivity,
+  fitDocument,
   fitCollectedIcons,
   fitIconTries,
   iconTriesOf,
@@ -67,8 +67,6 @@ function record(overrides = {}) {
     origin: 'https://example.com',
     name: 'Example',
     search: '',
-    clickCount: 0,
-    uses: {},
     pinned: false,
     hideLabel: false,
     icon: null,
@@ -85,7 +83,6 @@ function doc(bookmarks = []) {
     schema: 1,
     bookmarks,
     tombstones: [],
-    activity: [],
     prefs: { iconOnly: false }
   };
 }
@@ -305,7 +302,7 @@ test('the pictures have a count cap and lose the oldest first', () => {
   );
   for (const host of hosts) document = withCollectedIcon(document, host, PICTURE);
 
-  const fitted = fitActivity(document, { maxBytes: TEST_DOCUMENT_BYTES });
+  const fitted = fitDocument(document, { maxBytes: TEST_DOCUMENT_BYTES });
   const kept = Object.keys(fitted.collectedIcons);
 
   assert.equal(kept.length, MAX_COLLECTED_ICONS, 'the map is bounded by its count cap');
@@ -326,7 +323,7 @@ test('the pictures have a byte cap of their own, older ones falling first', () =
   const hosts = Array.from({ length: 30 }, (_, index) => `big-${String(index).padStart(2, '0')}.example`);
   for (const host of hosts) document = withCollectedIcon(document, host, big);
 
-  const fitted = fitActivity(document, { maxBytes: TEST_DOCUMENT_BYTES });
+  const fitted = fitDocument(document, { maxBytes: TEST_DOCUMENT_BYTES });
   const kept = Object.keys(fitted.collectedIcons);
   const keptBytes = bytes(fitted.collectedIcons);
 
@@ -353,7 +350,7 @@ test('the pictures have a byte cap of their own, older ones falling first', () =
   }
   assert.ok(bytes(crowded) > TEST_DOCUMENT_BYTES, 'the pictures are what pushed it over');
 
-  const trimmed = fitActivity(crowded, { maxBytes: TEST_DOCUMENT_BYTES });
+  const trimmed = fitDocument(crowded, { maxBytes: TEST_DOCUMENT_BYTES });
   const pictures = Object.keys(trimmed.collectedIcons);
 
   /* The count and byte caps alone leave this document over the free copy's size; it is the room
@@ -384,7 +381,7 @@ test('the attempts have a count cap and lose the oldest first', () => {
   const crowded = bytes(document);
   assert.ok(crowded > TEST_DOCUMENT_BYTES, `the attempts alone are ${crowded} bytes, past the free copy`);
 
-  const fitted = fitActivity(document, { maxBytes: TEST_DOCUMENT_BYTES });
+  const fitted = fitDocument(document, { maxBytes: TEST_DOCUMENT_BYTES });
   const kept = Object.keys(fitted.iconTries);
 
   assert.ok(bytes(fitted) <= TEST_DOCUMENT_BYTES, 'the document is back inside the free copy');

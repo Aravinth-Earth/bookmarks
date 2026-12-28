@@ -179,8 +179,8 @@ test('a tab whose vault was cleared by another tab asks to create, not to unlock
   assert.match(watch, /await lockVault\(\{ broadcast: false \}\)/, 'a lock without a clear still drops the key');
 });
 
-test('the collector defaults keep the grouped view and the year-long retention window', () => {
-  assert.match(APP, /const COLLECTOR_DEFAULTS = \{ level: 'grouped', retentionDays: 365, autoAdd: false \}/);
+test('the collector defaults keep the pages view and the year-long retention window', () => {
+  assert.match(APP, /const COLLECTOR_DEFAULTS = \{ level: 'pages', retentionDays: 365, autoAdd: false \}/);
   assert.doesNotMatch(APP, /maxEntries|dailyCap|minVisits/, 'no recording rule or visit floor is left');
 });
 
@@ -465,7 +465,7 @@ test('a throttle or a conflict holds the next attempt', () => {
 test('the new collected views report product use only, with fixed words and no network', async () => {
   const { readFileSync } = await import('node:fs');
   assert.match(APP, /track\('bm:collected_level', patch\.level\)/, 'the rollup choice is counted');
-  assert.match(APP, /COLLECTOR_LEVELS\.includes\(patch\.level\)/, 'only the four fixed level words are counted');
+  assert.match(APP, /COLLECTOR_LEVELS\.includes\(patch\.level\)/, 'only the three fixed fold level words are counted');
   assert.match(APP, /track\('bm:insights_view'\)/, 'the insights view is counted once');
   assert.match(APP, /track\('bm:history_import', 'done'\)/, 'a finished history import is counted');
   for (const file of ['public/visits.js', 'public/visit-store.js']) {

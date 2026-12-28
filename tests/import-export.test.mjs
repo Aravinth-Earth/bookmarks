@@ -14,7 +14,6 @@ import {
   createDocument,
   deleteBookmark,
   mergeDocuments,
-  recordClick,
   updateBookmark
 } from '../public/bookmarks.js';
 import {
@@ -59,7 +58,7 @@ const LEGACY = [
   { url: 'javascript:alert(1)', name: 'Nope', click_count: 1 }
 ];
 
-test('the retired sites.json imports, with its dates, colours and click counts', () => {
+test('the retired sites.json imports, with its dates and colours', () => {
   const { document, statistics } = importPlain(LEGACY, now);
 
   assert.equal(statistics.imported, 3);
@@ -70,7 +69,6 @@ test('the retired sites.json imports, with its dates, colours and click counts',
   const example = document.bookmarks.find((bookmark) => bookmark.hostname === 'example.com');
   assert.equal(example.url, 'https://example.com/');
   assert.equal(example.name, 'Example');
-  assert.equal(example.clickCount, 42);
   assert.equal(example.color, '#4a90e2');
   assert.equal(example.createdAt, new Date(T1).toISOString());
   assert.equal(example.updatedAt, new Date(T2).toISOString());
@@ -148,7 +146,6 @@ test('merging an import matches by URL and applies the same rules as a sync', ()
 
   const example = document.bookmarks.find((bookmark) => bookmark.hostname === 'example.com');
   assert.equal(example.name, 'Existing');
-  assert.equal(example.clickCount, 5);
 
   assert.ok(document.bookmarks.some((bookmark) => bookmark.hostname === 'new.example.org'));
 });
@@ -322,8 +319,6 @@ test('a plain export brought back into an empty vault is the vault it was taken 
       url: 'https://example.com/deep',
       name: 'Example',
       search: 'Hidden Title',
-      clickCount: 7,
-      uses: { 'device-one': 4 },
       hideLabel: true
     },
     at(T0)
@@ -336,7 +331,6 @@ test('a plain export brought back into an empty vault is the vault it was taken 
     { pinned: true, icon: 'data:image/png;base64,AAAA', color: '#ff0000' },
     at(T1)
   );
-  document = recordClick(document, clickedId, at(T2), { device: 'device-one' });
 
   const gone = addBookmark(document, { url: 'https://gone.example/', name: 'Gone' }, at(T0));
   document = deleteBookmark(gone.document, gone.bookmark.id, at(T3));
@@ -348,7 +342,6 @@ test('a plain export brought back into an empty vault is the vault it was taken 
   assert.equal(exported.pinned, true);
   assert.equal(exported.icon, 'data:image/png;base64,AAAA');
   assert.equal(exported.color, '#ff0000');
-  assert.equal(exported.lastClickedAt, new Date(T2).toISOString());
   assert.equal(document.tombstones.length, 1);
   assert.equal(document.prefs.iconOnly, true);
 
@@ -360,16 +353,6 @@ test('a plain export brought back into an empty vault is the vault it was taken 
   assert.deepEqual(back.tombstones, document.tombstones, 'the deletion crosses with it');
   assert.deepEqual(back.prefs, document.prefs, 'the view it was taken from crosses too');
 
-  /* A count that arrives from a file still leaves one line, and the line the file carried for
-     the record it describes is still filed under that record. */
-  assert.ok(
-    back.activity.some((event) => event.bookmarkId === clickedId && event.cause === 'click'),
-    'the click the file recorded is still filed under the bookmark'
-  );
-  assert.ok(
-    back.activity.some((event) => event.bookmarkId === clickedId && event.cause === 'import'),
-    'the count that arrived from the file left a line'
-  );
 });
 
 test('a file that repeats an id still gives each record its own', () => {
@@ -396,7 +379,7 @@ test('a file stamped past this device clock arrives at the import time, and stay
   const envelope = (record) =>
     JSON.stringify(
       exportPlain(
-        { schema: 1, bookmarks: [record], tombstones: [], activity: [], prefs: { iconOnly: false } },
+        { schema: 1, bookmarks: [record], tombstones: [], prefs: { iconOnly: false } },
         now
       )
     );
@@ -407,15 +390,12 @@ test('a file stamped past this device clock arrives at the import time, and stay
     origin: 'https://future.example',
     name: 'Future',
     search: '',
-    clickCount: 0,
-    uses: {},
     pinned: false,
     hideLabel: false,
     icon: null,
     color: null,
     createdAt: iso(NOW),
     updatedAt: iso(NOW),
-    lastClickedAt: null,
     ...overrides
   });
 
@@ -424,23 +404,20 @@ test('a file stamped past this device clock arrives at the import time, and stay
     envelope(
       record({
         createdAt: iso(NOW + 60_000),
-        updatedAt: iso(NOW + 60_000),
-        lastClickedAt: iso(NOW + 60_000)
+        updatedAt: iso(NOW + 60_000)
       })
     ),
     now
   ).document;
   assert.ok(60_000 < MAX_IMPORT_SKEW_MS, 'a minute is inside the allowance');
   assert.equal(near.bookmarks[0].updatedAt, iso(NOW + 60_000));
-  assert.equal(near.bookmarks[0].lastClickedAt, iso(NOW + 60_000));
 
   /* A stamp past the allowance is a mistake rather than a time, and is read as the arrival. */
   const far = importPlain(
     envelope(
       record({
         createdAt: '+033658-09-27T01:46:40.000Z',
-        updatedAt: iso(Date.UTC(9999, 0, 1)),
-        lastClickedAt: iso(Date.UTC(9999, 0, 1))
+        updatedAt: iso(Date.UTC(9999, 0, 1))
       })
     ),
     now
@@ -448,7 +425,6 @@ test('a file stamped past this device clock arrives at the import time, and stay
   const landed = far.bookmarks[0];
   assert.equal(landed.createdAt, iso(NOW), 'a creation past the clock reads as the import');
   assert.equal(landed.updatedAt, iso(NOW), 'an edit past the clock reads as the import');
-  assert.equal(landed.lastClickedAt, iso(NOW));
 
   /* The deletion, then the copy another device still holds. The record must not come back. */
   const deleted = deleteBookmark(far, landed.id, () => NOW + 60_000);
@@ -476,7 +452,6 @@ function documentWithRefusedUrls() {
   return {
     ...createDocument(),
     prefs: { iconOnly: true, view: 'pills', updatedAt: T1 },
-    activity: [],
     bookmarks: [
       record('kept', 'https://example.com/x', 'Example'),
       record('script', 'javascript:alert(1)', 'Script'),
@@ -497,7 +472,6 @@ test('a document is sanitised to its http and https entries, and the rest are co
   /* Everything that is not a bookmark list crosses untouched. */
   assert.equal(document.schema, createDocument().schema);
   assert.deepEqual(document.prefs, { iconOnly: true, view: 'pills', updatedAt: T1 });
-  assert.deepEqual(document.activity, []);
 });
 
 test('a browser export writes only the entries that pass the URL rule', () => {

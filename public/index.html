@@ -248,18 +248,6 @@
                         <div id="add-category-options" class="category-combo-list" role="listbox" aria-label="Categories" hidden></div>
                     </div>
                 </div>
-                <label class="field field-start">
-                    <span class="field-label">Initial uses <em>optional</em></span>
-                    <input
-                        id="add-start"
-                        type="number"
-                        min="0"
-                        step="1"
-                        inputmode="numeric"
-                        placeholder="0"
-                        autocomplete="off"
-                        title="The number of uses to start from, for a list carried in from elsewhere">
-                </label>
                 <div class="add-actions">
                     <button class="button button-primary add-button" type="submit">Add</button>
                     <button id="add-cancel" class="button button-quiet" type="button">Cancel</button>
@@ -287,10 +275,9 @@
                 <label class="collected-scope collected-level">
                     <span class="collected-scope-label">Show</span>
                     <select id="collected-level">
-                        <option value="grouped">Sites, subdomains and pages</option>
-                        <option value="domains">Sites only</option>
-                        <option value="hosts">Subdomains only</option>
-                        <option value="addresses">Every page</option>
+                        <option value="pages">Domains, subdomains and pages</option>
+                        <option value="hosts">Domains and subdomains</option>
+                        <option value="domains">Domains only</option>
                     </select>
                 </label>
 

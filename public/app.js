@@ -9,35 +9,26 @@
 
 import {
   SEARCH_CLEAR_DELAY_MS,
-  activityEvent,
   addBookmark,
-  appendActivity,
   categoryKey,
-  changedSlot,
   collectedIconFor,
   createDocument,
   deleteBookmark,
   filterBookmarks,
-  fitActivity,
+  fitDocument,
   fitIconTries,
   listCategories,
   MAX_CATEGORY_LENGTH,
   MAX_URL_LENGTH,
   mergeDocuments,
-  normaliseActivity,
   normaliseCategory,
   normalizeManualOrder,
   normalizeUrl,
-  recordClick,
-  recordOpenHere,
   searchNarrowsList,
   setBookmarkIcon,
   sortBookmarks,
-  recordUses,
   togglePin,
   updateBookmark,
-  useCount,
-  useSplit,
   withCollectedIcon
 } from './bookmarks.js';
 import {
@@ -96,14 +87,12 @@ import {
 import { tileFor } from './tiles.js';
 import { applyIcons, isDataIcon, localIconsOf } from './icon-local.js';
 import { createIconStore } from './icon-store.js';
-import { activityFor, mergeActivity, stripActivity } from './activity-local.js';
-import { createLocalLog } from './local-log.js';
 import { OUTCOME_VALUE, fetchIconOutcome, fetchPageTitle, isAnswer, retryDelayMs, stampAnswers, sweepHosts, ICON_RETRY_ATTEMPTS } from './icons.js';
 import { SyncClient, SyncError, describeSyncFailure } from './sync.js';
 import { DEFAULT_VIEW, VIEW_NAMES, isView, nextView, viewToggleState } from './views.js';
 import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp } from './stamps.js';
 import { createBridge, isSnapshot } from './collector.js';
-import { DEFAULT_ORDER, ORDERS, addressLabel, barState, openCounts, siteOf } from './collected.js';
+import { DEFAULT_ORDER, ORDERS, addressLabel, barState, siteOf } from './collected.js';
 import { createVisitStore } from './visit-store.js';
 import { DAY_PARTS, deltaSummary, displayRows, findSurprise, foldVisits, inRange, legacyTotal, movers, profileSplit, rediscover, rhythmHeatmap, routines, saveWorthy, siteTimeMatrix, summariseVisits } from './visits.js';
 
@@ -149,22 +138,7 @@ let pausedNow = pausedUntil();
 const iconStore = createIconStore();
 let localIcons = { icons: {}, collected: {}, tries: {} };
 
-/* The activity log is this device's too: the counts are sealed and sync, the lines that explain them stay here. */
-const localLog = createLocalLog();
-let localActivity = [];
-
-async function loadLocalActivity() {
-  localActivity = await localLog.read().catch(() => []);
-}
-
-/** Keep the device's copy in step with the document it is drawing, and write it. */
-function rememberActivity() {
-  if (!state.document) return Promise.resolve();
-  localActivity = mergeActivity(localActivity, state.document.activity);
-  return localLog.write(localActivity).catch(() => null);
-}
-
-const iconsReady = Promise.all([loadLocalIcons(), loadLocalActivity()]);
+const iconsReady = loadLocalIcons();
 
 async function loadLocalIcons() {
   try {
@@ -370,7 +344,6 @@ const addCancel = $('add-cancel');
 const addUrl = $('add-url');
 const addName = $('add-name');
 const addCategory = $('add-category');
-const addStart = $('add-start');
 const list = $('list');
 const empty = $('empty');
 const viewHint = $('view-hint');
@@ -1201,7 +1174,7 @@ async function saveNow({ push = true } = {}) {
       if (!state.key) return;
       /* A library near the free copy's size leaves the log less room; the oldest lines go before
          the seal, so the log can never be why a push is refused. */
-      state.document = fitActivity(state.document);
+      state.document = fitDocument(state.document);
       state.version += 1;
       /* Sealed at the number the server will give it, so a later read under any other number
          refuses instead of handing back older bytes. */
@@ -1213,7 +1186,6 @@ async function saveNow({ push = true } = {}) {
         state.remoteVersion + 1
       );
       void rememberLocalIcons();
-      void rememberActivity();
       /* The count rides on the box and in the record: a backup exported from this page, and the device's own record,
          both have to say how the material was derived before anything can be opened again. The derivation is the other
          half of that sentence — a box sealed under Argon2id does not open under PBKDF2. */
@@ -1319,10 +1291,7 @@ async function adoptNewestCopy() {
       allowLegacy: true
     });
     const { document: safeDocument, dropped } = sanitizeDocument(next);
-    state.document = fitActivity({
-      ...safeDocument,
-      activity: normaliseActivity(safeDocument.activity, Date.now)
-    });
+    state.document = fitDocument(safeDocument);
     /* The version the device holds is the one the next write has to follow; the server's number is unchanged by a
        local conflict and is left alone. */
     state.version = stored.version;
@@ -2003,10 +1972,9 @@ async function forgetDeletedVault(message) {
     /* The server copy is gone; a storage refusal leaves the seal behind, not the account. */
   }
   clearDeviceStorage();
-  /* The log and the pictures are this device's, kept in memory beside the sealed list. Clearing the store removes
-     them from disk; the two module-level copies would otherwise ride into the next vault, which put the deleted
-     vault's addresses back on screen under a different phrase. */
-  localActivity = [];
+  /* The pictures are this device's, kept in memory beside the sealed list. Clearing the store removes them from disk;
+     the module-level copy would otherwise ride into the next vault, which put the deleted vault's addresses back on
+     screen under a different phrase. */
   localIcons = { icons: {}, collected: {}, tries: {} };
 
   /* Another tab still holds the key and would write the vault back to this device. */
@@ -2284,7 +2252,7 @@ async function sealedForPush(baseVersion) {
   /* The same whole-document trim as a save: a vault that grew enough to need the log's room
      must not be pushed with a log that no longer fits. A stale sealed copy is dropped here so
      the re-seal below sees the trimmed document. */
-  const fitted = fitActivity(state.document);
+  const fitted = fitDocument(state.document);
   if (fitted !== state.document) {
     state.document = fitted;
     state.sealed = null;
@@ -2534,7 +2502,6 @@ async function reconcile() {
 function clearAddForm() {
   addUrl.value = '';
   addName.value = '';
-  addStart.value = '';
   addCategoryCombo.set('');
   addUrl.removeAttribute('aria-invalid');
   addUrl.classList.remove('invalid');
@@ -2653,21 +2620,13 @@ function enter({
      map carried into the seal would keep the leak alive on every profile copied before this ran.
      Nothing waits on the sweep, and a storage refusal is simply tried again next unlock. */
   forgetLegacyIconMaps();
-  /* A vault written before the log existed has no `activity`, and one written by a newer build
-     may carry a line this build cannot read: both are read into the shape the page draws. */
   const { document: safeDocument, dropped } = sanitizeDocument(vaultDocument);
   /* The sealed list carries no pictures; the device's own store does. `applyIcons` merges them, so a vault written by an
      older build (which still carried them) shows exactly the same thing. */
   const withIcons = applyIcons(safeDocument, localIcons);
-  state.document = fitActivity({
-    ...withIcons,
-    /* A log inside the sealed copy is one an older build wrote: it is folded into this device's and the next save
-       leaves it out. */
-    activity: normaliseActivity(activityFor(withIcons, localActivity), Date.now)
-  });
-  /* First unlock of a vault that still carried pictures or a log: they move to this device on the next save. */
+  state.document = fitDocument(withIcons);
+  /* First unlock of a vault that still carried pictures: they move to this device on the next save. */
   void rememberLocalIcons();
-  void rememberActivity();
 
   staleWrite = false;
   lockView.hidden = true;
@@ -3206,10 +3165,7 @@ async function adoptEarlierCopy(copy) {
   try {
     const { document: safeDocument, dropped } = sanitizeDocument(copy.document);
     const stored = await store.load(state.accountId);
-    state.document = fitActivity({
-      ...safeDocument,
-      activity: normaliseActivity(safeDocument.activity, Date.now)
-    });
+    state.document = fitDocument(safeDocument);
     /* Written under the version the device holds, so the next save follows the record it replaces instead of being
        refused by it. */
     state.version = stored.version;
@@ -3978,10 +3934,7 @@ async function handleRestore() {
        It is merged into the vault already here, so restoring one taken before a visit cannot
        erase that visit, and a count can never fall on this path. A device that cannot open its
        own copy is the one case where the backup is all there is. */
-    let vaultDocument = {
-      ...backupDocument,
-      activity: normaliseActivity(backupDocument.activity, Date.now)
-    };
+    let vaultDocument = backupDocument;
     let mergedWithCurrent = false;
     if (stored.sealed) {
       try {
@@ -4003,7 +3956,7 @@ async function handleRestore() {
       }
     }
 
-    vaultDocument = fitActivity(vaultDocument);
+    vaultDocument = fitDocument(vaultDocument);
     /* The backup is read before it is re-sealed, so a URL the page cannot use is left out of the
        copy written back to this device and not only out of the list drawn from it. */
     const { document: safeDocument, dropped } = sanitizeDocument(vaultDocument);
@@ -4220,117 +4173,6 @@ function lastUsedLabel(bookmark) {
   return formatShortDate(stamp);
 }
 
-/** The count as a screen reader hears it, with the two contributions when there are two. */
-function splitLabel({ here, elsewhere, total }) {
-  const noun = total === 1 ? 'use' : 'uses';
-  if (elsewhere === 0) return `${total} ${noun}`;
-  const other = elsewhere === 1 ? 'another device' : 'other devices';
-  return `${total} ${noun}: ${here} from this device, ${elsewhere} from ${other}`;
-}
-
-/** The count as the bookmark's own sheet says it: one sentence, so the total and its parts agree. */
-function splitSentence({ here, elsewhere, total }) {
-  if (total === 0) return 'No uses counted yet.';
-  const noun = total === 1 ? 'use' : 'uses';
-  if (elsewhere === 0) return `${total} ${noun} in total, all counted on this device.`;
-  const other = elsewhere === 1 ? 'another device' : 'other devices';
-  return `${total} ${noun} in total: ${here} counted on this device, ${elsewhere} on ${other}.`;
-}
-
-/* Every count change the vault records, in the words a person reads rather than the field names
-   the model uses. A cause outside this list is shown as it came, because a newer build may have
-   added one and a line is still better than a blank. */
-const ACTIVITY_CAUSE_LABELS = Object.freeze({
-  click: 'Opened from this list',
-  open: 'Opened in the browser',
-  merge: 'Merged from another device',
-  restore: 'Restored from a backup',
-  import: 'Imported from a file',
-  'history-import': 'Added from browsing history'
-});
-
-/** A device named the way the split names it: this one, or the start of an anonymous id. */
-function deviceName(id) {
-  if (id === deviceId()) return 'this device';
-  if (id === 'legacy') return 'an older build';
-  if (id === 'unsettled') return 'an unnamed device';
-  return id.length > 8 ? id.slice(0, 8) : id;
-}
-
-function activityWhen(at) {
-  return formatDayTime(at);
-}
-
-/** One line: time, device, cause, and the total before and after, with the slot when it moved. */
-function activityRow(event, { showBookmark = false } = {}) {
-  const parts = [];
-
-  if (showBookmark) {
-    const bookmark = findBookmark(event.bookmarkId);
-    parts.push(
-      el('strong', {
-        class: 'activity-bookmark',
-        text: bookmark ? labelOf(bookmark) : event.url
-      })
-    );
-  }
-
-  const meta = el('span', { class: 'activity-meta' }, [
-    el('time', { class: 'activity-when', datetime: event.at, text: activityWhen(event.at) }),
-    el('span', { class: 'activity-device', text: deviceName(event.device) }),
-    el('span', {
-      class: 'activity-cause',
-      text: ACTIVITY_CAUSE_LABELS[event.cause] ?? event.cause
-    })
-  ]);
-
-  const change = el('span', { class: 'activity-change' }, [
-    el('span', {
-      class: 'activity-count',
-      text: `${event.before} → ${event.after} ${event.after === 1 ? 'use' : 'uses'}`
-    })
-  ]);
-
-  if (event.slot) {
-    change.append(
-      el('span', {
-        class: 'activity-slot',
-        text: `${deviceName(event.slot.device)}: ${event.slot.before} → ${event.slot.after}`
-      })
-    );
-  }
-
-  parts.push(meta, change);
-  return el('li', { class: 'activity-row' }, parts);
-}
-
-/**
- * The activity list as the page draws it: newest first, capped so a sheet never becomes a wall.
- * A bookmark's sheet asks for its own id; Settings asks for every bookmark, with the name first.
- */
-function activityList(
-  vault,
-  { bookmarkId = null, limit = 20, showBookmark = false, label = 'Count activity', empty = 'No count changes recorded yet.' } = {}
-) {
-  const events = (Array.isArray(vault?.activity) ? vault.activity : []).filter(
-    (event) => bookmarkId === null || event.bookmarkId === bookmarkId
-  );
-  if (events.length === 0) return el('p', { class: 'modal-note', text: empty });
-
-  const shown = events.slice(0, limit);
-  const list = el(
-    'ul',
-    { class: 'activity-list', 'aria-label': label },
-    shown.map((event) => activityRow(event, { showBookmark }))
-  );
-  if (events.length <= limit) return list;
-
-  return el('div', { class: 'activity-block' }, [
-    list,
-    el('p', { class: 'modal-note', text: `Showing the latest ${limit} of ${events.length}.` })
-  ]);
-}
-
 /** The visible rows as category sections: each group from the whole vault's stable order, then
  * Uncategorized last, each section drawn only when it has rows to show. */
 function groupedRows(sorted) {
@@ -4534,7 +4376,7 @@ function autoAddCollected(urls) {
   for (const url of fresh) {
     try {
       const result = addBookmark(next, { url, name: nameForCollected({ url }) }, Date.now);
-      next = recordHistoryImport(result.document, result.bookmark);
+      next = result.document;
       added += 1;
       fetchAndStoreIcon(result.bookmark.id, result.bookmark.hostname);
     } catch {
@@ -4650,8 +4492,16 @@ collectorBridge.onChange(() => {
 /* Everything about collection is a vault preference: whether it runs, the retention window, automatic add and how
    the list is rolled up. It is sealed with the vault, travels with the phrase, and is pushed to the extension
    whenever it changes — the page is the only writer of that policy. */
-const COLLECTOR_DEFAULTS = { level: 'grouped', retentionDays: 365, autoAdd: false };
-const COLLECTOR_LEVELS = ['grouped', 'addresses', 'hosts', 'domains'];
+const COLLECTOR_DEFAULTS = { level: 'pages', retentionDays: 365, autoAdd: false };
+/* Three fold levels: one row per domain, domains with their subdomains, and every page under both. */
+const COLLECTOR_LEVELS = ['domains', 'hosts', 'pages'];
+
+/** Read a stored rollup choice: `grouped` and `addresses` were the older names of `pages`. */
+function levelPref(value) {
+  if (COLLECTOR_LEVELS.includes(value)) return value;
+  if (value === 'grouped' || value === 'addresses') return 'pages';
+  return COLLECTOR_DEFAULTS.level;
+}
 
 function collectorPrefs() {
   const prefs = state.document?.prefs?.collector ?? {};
@@ -4660,7 +4510,7 @@ function collectorPrefs() {
   return {
     enabled: prefs.enabled === true,
     grouped: prefs.grouped === true,
-    level: COLLECTOR_LEVELS.includes(prefs.level) ? prefs.level : COLLECTOR_DEFAULTS.level,
+    level: levelPref(prefs.level),
     retentionDays: bounded(prefs.retentionDays, COLLECTOR_DEFAULTS.retentionDays),
     autoAdd: prefs.autoAdd === true,
     historyImportedAt: typeof prefs.historyImportedAt === 'string' ? prefs.historyImportedAt : null
@@ -5064,36 +4914,6 @@ function updateCollectedBar(rows = collectedRows()) {
   }
 }
 
-/**
- * A collected row that becomes a bookmark brings its visits with it. That is a count arriving
- * from the browser's history rather than from this list or another device, so it is filed under
- * its own cause; a row with no visits changes no count and writes nothing.
- */
-function recordHistoryImport(document, bookmark) {
-  const after = useCount(bookmark);
-  if (after === 0) return document;
-
-  const at = Date.now();
-  return appendActivity(
-    document,
-    [
-      activityEvent(
-        {
-          device: deviceId(),
-          bookmarkId: bookmark.id,
-          url: bookmark.url,
-          cause: 'history-import',
-          before: 0,
-          after,
-          slot: changedSlot(null, bookmark, deviceId())
-        },
-        at
-      )
-    ],
-    at
-  );
-}
-
 /** Add every selected row, in one save rather than one per row. */
 function approveMany(rows) {
   let next = state.document;
@@ -5107,7 +4927,7 @@ function approveMany(rows) {
         { url: row.url, name: nameForCollected(row) },
         Date.now
       );
-      next = recordHistoryImport(result.document, result.bookmark);
+      next = result.document;
       added += 1;
     } catch (error) {
       if (error.code === 'DUPLICATE') {
@@ -5676,7 +5496,7 @@ function approveCollected(url, visits, label = '') {
       { url, name: nameForCollected({ url }) },
       Date.now
     );
-    state.document = recordHistoryImport(added, bookmark);
+    state.document = added;
     render();
     saveNow();
     announce(`Added ${labelOf(bookmark)}`);
@@ -5865,16 +5685,6 @@ async function handleAdd(event) {
     return;
   }
 
-  /* A count carried in from an older list starts the uses here; it is the seed for the manual
-     total, not a device slot the extension will keep adding to. */
-  const startRaw = addStart.value.trim();
-  const start = startRaw === '' ? 0 : Number(startRaw);
-  if (!Number.isInteger(start) || start < 0 || start > 1_000_000_000) {
-    track('bm:item_add_failed', 'invalid');
-    refuseAdd('The initial uses has to be a whole number, zero or more.');
-    return;
-  }
-
   try {
     const { document: next, bookmark } = addBookmark(
       state.document,
@@ -5884,7 +5694,6 @@ async function handleAdd(event) {
     state.document = next;
     addUrl.value = '';
     addName.value = '';
-    addStart.value = '';
     addCategoryCombo.set('');
     cancelSearchClear();
     searchInput.value = '';
@@ -6293,16 +6102,6 @@ function openEditModal(bookmark) {
           iconOnly,
           el('span', { text: 'Show as icon only' })
         ])
-      ]),
-      /* The timeline that explains when the sum moved. Read-only: a count is changed by using the
-         bookmark, not by editing this list. */
-      el('div', { class: 'activity-block' }, [
-        el('p', { class: 'field-label', text: 'Activity' }),
-        activityList(state.document, {
-          bookmarkId: bookmark.id,
-          limit: 20,
-          label: `Activity for ${labelOf(bookmark)}`
-        })
       ]),
       error
     ],
@@ -7619,16 +7418,6 @@ function openSettings() {
           handleImport({ onFilePicked: () => modal.close() });
         }, { action: 'Choose file' })
       ]),
-      heading('Recorded here', 'activity'),
-      el('p', {
-        class: 'modal-note',
-        text: 'Count changes recorded on this device, newest first — the counts sync, these lines do not. A bookmark’s own sheet shows its lines.'
-      }),
-      activityList(state.document, {
-        limit: 20,
-        showBookmark: true,
-        label: 'Recent count activity'
-      }),
       heading('Collection'),
       el('div', { class: 'settings-list' }, collectorPresent ? [
         (() => {
@@ -7661,10 +7450,9 @@ function openSettings() {
         collectorChoice(
           'Show collected links as',
           [
-            ['grouped', 'Sites, subdomains and pages'],
-            ['domains', 'Sites only'],
-            ['hosts', 'Subdomains only'],
-            ['addresses', 'Every page']
+            ['pages', 'Domains, subdomains and pages'],
+            ['hosts', 'Domains and subdomains'],
+            ['domains', 'Domains only']
           ],
           collector.level,
           (value) => setCollectorPrefs({ level: value })
