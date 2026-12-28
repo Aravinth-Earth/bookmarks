@@ -154,7 +154,7 @@ async function seed(page) {
   await fillCollected(page);
   /* The table is measured one row per address, so choose the flat rollup after the section appears. */
   await expect(page.locator('#collected')).toBeVisible({ timeout: 20_000 });
-  await page.locator('#collected-level').selectOption('addresses');
+  await page.locator('#collected-level').selectOption('pages');
   await expectCollectedCount(page, COLLECTED.length);
   await settle(page);
 }

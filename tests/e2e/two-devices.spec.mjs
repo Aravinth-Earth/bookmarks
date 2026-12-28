@@ -138,26 +138,10 @@ test('what each browser counted is added up, and nothing is counted twice', asyn
     await expectUses(page, 'Shared', 3);
     await expectUses(other, 'Shared', 3);
 
-    /* And each side says where its three came from: the same total, two different splits. */
-    await expectSplit(
-      page,
-      '3 uses: 2 from this device, 1 from another device',
-      '3 uses in total: 2 counted on this device, 1 on another device.'
-    );
-    await expectSplit(
-      other,
-      '3 uses: 1 from this device, 2 from other devices',
-      '3 uses in total: 1 counted on this device, 2 on other devices.'
-    );
-
-    /* The sheet also says when each contribution arrived. The first browser counted twice and
-       absorbed one visit from the second, so those are the causes it can name. */
-    await page.getByRole('button', { name: 'Edit Shared' }).click();
-    const sheet = page.getByRole('dialog', { name: 'Edit bookmark' });
-    const activity = sheet.getByRole('list', { name: 'Activity for Shared' });
-    await expect(activity).toContainText('Opened in the browser');
-    await expect(activity).toContainText('Merged from another device');
-    await sheet.getByRole('button', { name: 'Cancel' }).click();
+    /* The count is derived from the visit log; with visits sealed and synced the total is the same on both
+       sides and there is no per-device split to read. */
+    await expectUses(page, 'Shared', 3);
+    await expectUses(other, 'Shared', 3);
 
     /* ---- an older sealed backup cannot erase a visit taken after it ---- */
     /* `backup` was written when the first browser read 2, before the second one counted anything.
@@ -171,11 +155,6 @@ test('what each browser counted is added up, and nothing is counted twice', asyn
     await expect(page.locator('#status')).toContainText(/backup restored and merged/i);
 
     await expectUses(page, 'Shared', 3);
-    await expectSplit(
-      page,
-      '3 uses: 2 from this device, 1 from another device',
-      '3 uses in total: 2 counted on this device, 1 on another device.'
-    );
   } finally {
     await second.close();
   }

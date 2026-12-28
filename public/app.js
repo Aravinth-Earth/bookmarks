@@ -89,6 +89,7 @@ import { applyIcons, isDataIcon, localIconsOf } from './icon-local.js';
 import { createIconStore } from './icon-store.js';
 import { OUTCOME_VALUE, fetchIconOutcome, fetchPageTitle, isAnswer, retryDelayMs, stampAnswers, sweepHosts, ICON_RETRY_ATTEMPTS } from './icons.js';
 import { SyncClient, SyncError, describeSyncFailure } from './sync.js';
+import { advanceCursors, chunkVisits, openVisitChunk, sealVisitChunk } from './visit-sync.js';
 import { DEFAULT_VIEW, VIEW_NAMES, isView, nextView, viewToggleState } from './views.js';
 import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp } from './stamps.js';
 import { createBridge, isSnapshot } from './collector.js';
@@ -2320,6 +2321,7 @@ async function syncNow({ background = false } = {}) {
     markSynced();
     /* The wait is over: the next tick is allowed. */
     syncHoldUntil = 0;
+    await syncVisits();
     if (absorbed) announce('Updated from another device.');
   } catch (error) {
     handleSyncError(error);
@@ -4360,6 +4362,98 @@ async function recordManualVisit(url, { onlyIfNone = false } = {}) {
   collectedVisits = mergeVisits(collectedVisits, [visit]);
   if (insightsPageOpen) drawInsights();
   renderCollected();
+  scheduleVisitSync();
+}
+
+/* --------------------------------------------------------- visits sync (sealed chunks) */
+
+/* Visits sync only while sync is on: the local log stays this device's until then. The chunks are sealed under the
+   vault key, appended in order, and the server holds nothing but the ciphertext, its sequence number and arrival. */
+let visitSyncTimer = null;
+let visitSyncBusy = false;
+const VISIT_PUSH_IDLE_MS = 8000;
+const VISIT_PUSH_BATCH = 50;
+
+function visitSyncMetaKey() {
+  return state.accountId ? `visits-sync:${state.accountId}` : null;
+}
+
+async function readVisitSync() {
+  const key = visitSyncMetaKey();
+  if (!key) return { cursors: {}, afterSeq: 0 };
+  const saved = await visitStore.meta(key).catch(() => null);
+  return {
+    cursors: saved && typeof saved.cursors === 'object' && saved.cursors ? saved.cursors : {},
+    afterSeq: Number.isInteger(saved?.afterSeq) ? saved.afterSeq : 0
+  };
+}
+
+async function writeVisitSync(meta) {
+  const key = visitSyncMetaKey();
+  if (key) await visitStore.setMeta(key, meta).catch(() => null);
+}
+
+/** Put off a visit sync until the page has been idle for a moment, or until a batch is ready. */
+function scheduleVisitSync(delay = VISIT_PUSH_IDLE_MS) {
+  if (!syncEnabled() || !state.key || !authMaterial()) return;
+  if (visitSyncTimer !== null) return;
+  visitSyncTimer = setTimeout(() => {
+    visitSyncTimer = null;
+    void syncVisits();
+  }, delay);
+}
+
+/**
+ * One pass over the sealed visit chunks: read what other devices appended, fold it into the local log, then send
+ * whatever this device has not sent yet. Best effort: a failure waits for the next tick rather than blocking the vault.
+ */
+async function syncVisits() {
+  if (!syncEnabled() || !state.key || !state.accountId || !authMaterial()) return;
+  if (visitSyncBusy || !sync.signedIn) return;
+  visitSyncBusy = true;
+  try {
+    const meta = await readVisitSync();
+    let afterSeq = meta.afterSeq;
+    let cursors = meta.cursors;
+
+    for (let round = 0; round < 20; round += 1) {
+      const feed = await sync.pullVisitChunks(afterSeq);
+      if (feed.chunks.length === 0) {
+        if (feed.head <= afterSeq) break;
+        break;
+      }
+      const incoming = [];
+      for (const chunk of feed.chunks) {
+        try {
+          incoming.push(...(await openVisitChunk(state.key, chunk, state.accountId)));
+        } catch {
+          /* A chunk this key cannot open is left unread; the next chunk may still open. */
+        }
+        if (Number.isInteger(chunk.seq) && chunk.seq > afterSeq) afterSeq = chunk.seq;
+      }
+      if (incoming.length > 0) {
+        await visitStore.merge(incoming);
+        collectedVisits = await visitStore.all();
+        renderCollected();
+        if (insightsPageOpen) drawInsights();
+      }
+      if (afterSeq >= feed.head || feed.chunks.length < 20) break;
+    }
+
+    const all = await visitStore.all();
+    const chunks = chunkVisits(all, cursors, VISIT_PUSH_BATCH);
+    for (const chunk of chunks) {
+      const sealed = await sealVisitChunk(state.key, chunk, state.accountId);
+      await sync.pushVisitChunk(sealed);
+      cursors = advanceCursors(cursors, chunk);
+      await writeVisitSync({ cursors, afterSeq });
+    }
+    if (chunks.length === 0 && afterSeq !== meta.afterSeq) await writeVisitSync({ cursors, afterSeq });
+  } catch {
+    /* the next tick or unlock tries again */
+  } finally {
+    visitSyncBusy = false;
+  }
 }
 
 /**
@@ -4437,6 +4531,7 @@ async function loadCollected() {
   } else {
     await drain();
   }
+  scheduleVisitSync();
 
   /* Truthiness, not `!== null`: a bridge that is absent answers `undefined` on some paths, and `undefined !== null`
      was enough to show every control to a browser with nothing installed. */

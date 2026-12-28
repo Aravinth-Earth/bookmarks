@@ -10,9 +10,10 @@
  */
 
 const DB_NAME = 'bookmarks-visit-log';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const LEGACY_DB = 'bookmarks-visits';
 const VISITS = 'visits';
+const META = 'meta';
 
 function request(req) {
   return new Promise((resolve, reject) => {
@@ -66,6 +67,7 @@ function mergeTimes(existing, added) {
 
 function memoryStore() {
   const records = new Map();
+  const meta = new Map();
   return {
     async merge(list) {
       for (const [key, record] of group(list)) {
@@ -78,6 +80,13 @@ function memoryStore() {
     },
     async clear() {
       records.clear();
+      meta.clear();
+    },
+    async meta(key) {
+      return meta.has(key) ? meta.get(key) : null;
+    },
+    async setMeta(key, value) {
+      meta.set(key, value);
     }
   };
 }
@@ -143,6 +152,7 @@ export function createVisitStore({ indexedDB: provider = globalThis.indexedDB, n
         req.onupgradeneeded = () => {
           const database = req.result;
           if (!database.objectStoreNames.contains(VISITS)) database.createObjectStore(VISITS);
+          if (!database.objectStoreNames.contains(META)) database.createObjectStore(META);
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
@@ -183,8 +193,24 @@ export function createVisitStore({ indexedDB: provider = globalThis.indexedDB, n
 
     async clear() {
       const database = await db();
-      const tx = database.transaction(VISITS, 'readwrite');
+      const tx = database.transaction([VISITS, META], 'readwrite');
       tx.objectStore(VISITS).clear();
+      tx.objectStore(META).clear();
+      await done(tx);
+    },
+
+    /** Small device-local bookkeeping beside the log: how far sync has sent and read. */
+    async meta(key) {
+      const database = await db();
+      const tx = database.transaction(META, 'readonly');
+      const value = await request(tx.objectStore(META).get(key));
+      return value ?? null;
+    },
+
+    async setMeta(key, value) {
+      const database = await db();
+      const tx = database.transaction(META, 'readwrite');
+      tx.objectStore(META).put(value, key);
       await done(tx);
     }
   };

@@ -52,7 +52,7 @@ test('a page opened in the browser is grouped into its site, host and page by de
 test('every page is one row when the rollup says so, and opening it again raises its count', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
-  await showCollectedAs(page, 'addresses');
+  await showCollectedAs(page, 'pages');
 
   await visit(context, '/again');
   await expectCollectedCount(page, 1);
@@ -67,7 +67,7 @@ test('every page is one row when the rollup says so, and opening it again raises
 test('a page added to the vault leaves the section and keeps its visits', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
-  await showCollectedAs(page, 'addresses');
+  await showCollectedAs(page, 'pages');
 
   await visit(context, '/keep');
   await visit(context, '/keep');
@@ -87,7 +87,7 @@ test('a page added to the vault leaves the section and keeps its visits', async 
 test('a bookmark opened in the browser raises its own count', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
-  await showCollectedAs(page, 'addresses');
+  await showCollectedAs(page, 'pages');
 
   await visit(context, '/mirror');
   await expectCollectedCount(page, 1);
@@ -106,7 +106,7 @@ test('a bookmark opened in the browser raises its own count', async ({ page, con
 test('a batch of collected rows is added in one action', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
-  await showCollectedAs(page, 'addresses');
+  await showCollectedAs(page, 'pages');
 
   await visit(context, '/batch-one');
   await visit(context, '/batch-two');
@@ -125,7 +125,7 @@ test('a batch of collected rows is added in one action', async ({ page, context 
 test('dismissing a row removes it and leaves the vault alone', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
-  await showCollectedAs(page, 'addresses');
+  await showCollectedAs(page, 'pages');
 
   await visit(context, '/dismiss-me');
   await expectCollectedCount(page, 1);
@@ -159,7 +159,7 @@ test('the grouped view nests site, host and page, and the rollup switches withou
   await showCollectedAs(page, 'hosts');
   await expectCollectedCount(page, 1);
 
-  await showCollectedAs(page, 'addresses');
+  await showCollectedAs(page, 'pages');
   await expectCollectedCount(page, 3);
 });
 
@@ -183,7 +183,7 @@ test('the insights page draws the visits as charts and returns to the vault', as
 test('turning collection back on fills the section without a reload', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
-  await showCollectedAs(page, 'addresses');
+  await showCollectedAs(page, 'pages');
 
   await visit(context, '/kept-while-off');
   await expectCollectedCount(page, 1);
@@ -204,7 +204,7 @@ test('turning collection back on fills the section without a reload', async ({ p
 test('clearing removes what was collected and keeps the vault', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
-  await showCollectedAs(page, 'addresses');
+  await showCollectedAs(page, 'pages');
   await addBookmark(page, { url: 'https://e2e.local/saved', name: 'Saved' });
 
   await visit(context, '/cleared');

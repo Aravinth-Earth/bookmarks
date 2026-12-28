@@ -21,7 +21,7 @@ import {
 test('a page that is not a web address is never collected', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
-  await showCollectedAs(page, 'addresses');
+  await showCollectedAs(page, 'pages');
 
   const about = await context.newPage();
   await about.goto('about:blank');
@@ -38,7 +38,7 @@ test('a page that is not a web address is never collected', async ({ page, conte
 test('the search box narrows the collected list as well as the vault', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
-  await showCollectedAs(page, 'addresses');
+  await showCollectedAs(page, 'pages');
 
   await visit(context, '/alpha');
   await visit(context, '/beta');

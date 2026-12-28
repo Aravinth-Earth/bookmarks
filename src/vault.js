@@ -172,6 +172,13 @@ export const MAX_SMALL_BODY = 4 * 1024;
 export const MAX_ACCOUNT_BODY = 8 * 1024;
 /* A post-quantum proof is a few kilobytes, and rotation carries both the old proof and the new public key. */
 export const MAX_VAULT_BODY = 4 * 1024 * 1024;
+/* One sealed visit chunk: at most fifty visits, the address and the moment only. The sealed body is bounded here so
+   an oversized chunk is refused before it is stored. */
+export const MAX_VISIT_BODY = 128 * 1024;
+const VISIT_CHUNK_MAX_CT = 96_000;
+const VISIT_FEED_LIMIT = 20;
+const VISITS_PREFIX = 'visits:';
+const VISITS_HEAD_KEY = 'visits:head';
 
 /**
  * Read a JSON body up to `max` bytes, refusing it before the parser sees it.
@@ -283,7 +290,8 @@ const ROUTES = {
   '/delete': { methods: ['POST'], json: true },
   '/sessions': { methods: ['GET'] },
   [SESSION_ONE]: { methods: ['DELETE'] },
-  '/vault': { methods: ['GET', 'PUT'], json: true }
+  '/vault': { methods: ['GET', 'PUT'], json: true },
+  '/visits': { methods: ['GET', 'POST'], json: true }
 };
 
 /** The route a path names, or null when nothing answers there. */
@@ -568,6 +576,9 @@ export class Vault {
     /* `/vault` is the one path with two verbs, and the check above has already refused the rest. */
     if (path === '/vault') {
       return request.method === 'PUT' ? this.writeVault(request) : this.readVault(request);
+    }
+    if (path === '/visits') {
+      return request.method === 'POST' ? this.writeVisitChunk(request) : this.readVisitChunks(request);
     }
 
     return json({ error: 'not_found' }, 404);
@@ -1338,6 +1349,80 @@ export class Vault {
     await this.pruneHistory();
 
     return json(vault);
+  }
+
+  /**
+   * Append one sealed visit chunk.
+   *
+   * A chunk is an immutable row: this route only adds the next one, and there is no route that
+   * edits or deletes one. The server sees an opaque ciphertext and its arrival time, never an
+   * address or a visit.
+   */
+  async writeVisitChunk(request) {
+    const shut = await this.refuseDisabled();
+    if (shut) return shut;
+
+    const auth = await this.authorize(request);
+    if (!auth) return json({ error: 'unauthorized' }, 401);
+
+    const account = await this.storage.get('account');
+    if (!account) return json({ error: 'no_account' }, 404);
+
+    const body = await readJson(request, MAX_VISIT_BODY);
+    if (body.tooLarge) return json({ error: 'too_large' }, 413);
+    if (!body.value || typeof body.value !== 'object') return json({ error: 'invalid' }, 400);
+
+    const { iv, ct } = body.value;
+    if (typeof iv !== 'string' || iv.length !== 16 || !BASE64URL.test(iv)) {
+      return json({ error: 'bad_iv' }, 400);
+    }
+    if (typeof ct !== 'string' || ct.length === 0 || ct.length > VISIT_CHUNK_MAX_CT || !BASE64URL.test(ct)) {
+      return json({ error: 'bad_ct' }, 400);
+    }
+
+    const live = await this.storage.get('account');
+    if (!live) return json({ error: 'no_account' }, 404);
+
+    const stored = await this.storage.get(VISITS_HEAD_KEY);
+    const head = Number.isInteger(stored?.seq) && stored.seq >= 0 ? stored.seq : 0;
+    const seq = head + 1;
+    const at = this.now();
+
+    await this.storage.put(VISITS_PREFIX + seq, { seq, iv, ct, at });
+    await this.storage.put(VISITS_HEAD_KEY, { seq, at });
+    return json({ seq, at }, 201);
+  }
+
+  /**
+   * The sealed visit chunks after a cursor, oldest first, bounded per call. A device keeps the
+   * highest sequence it has folded in and asks from there.
+   */
+  async readVisitChunks(request) {
+    const shut = await this.refuseDisabled();
+    if (shut) return shut;
+
+    const auth = await this.authorize(request);
+    if (!auth) return json({ error: 'unauthorized' }, 401);
+
+    const account = await this.storage.get('account');
+    if (!account) return json({ error: 'no_account' }, 404);
+
+    const asked = Number.parseInt(new URL(request.url).searchParams.get('after') ?? '0', 10);
+    const floor = Number.isInteger(asked) && asked > 0 ? asked : 0;
+
+    const stored = await this.storage.get(VISITS_HEAD_KEY);
+    const head = Number.isInteger(stored?.seq) && stored.seq >= 0 ? stored.seq : 0;
+
+    const chunks = [];
+    for (const [key, value] of await this.storage.list({ prefix: VISITS_PREFIX })) {
+      if (key === VISITS_HEAD_KEY) continue;
+      if (value && Number.isInteger(value.seq) && value.seq > floor && typeof value.iv === 'string' && typeof value.ct === 'string') {
+        chunks.push({ seq: value.seq, iv: value.iv, ct: value.ct, at: value.at });
+      }
+    }
+    chunks.sort((left, right) => left.seq - right.seq);
+
+    return json({ head, chunks: chunks.slice(0, VISIT_FEED_LIMIT) });
   }
 
   async writeVault(request) {

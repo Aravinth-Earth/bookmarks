@@ -301,6 +301,14 @@ async function dismissUsage(page) {
     .then(() => true)
     .catch(() => false);
   if (seen) await dialog.getByRole('button', { name: 'Keep private' }).click();
+
+  /* When the companion extension is present, a first unlock also offers its first-run handoff. */
+  const handoff = page.getByRole('dialog', { name: 'Set up collection' });
+  const offered = await handoff
+    .waitFor({ state: 'visible', timeout: 1500 })
+    .then(() => true)
+    .catch(() => false);
+  if (offered) await handoff.getByRole('button', { name: /skip for now/i }).click();
 }
 
 export async function createVault(page) {

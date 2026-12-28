@@ -42,7 +42,7 @@ refusal answers. Pointed at someone else's server (`E2E_BASE_URL`), nothing is r
 |---|---|
 | `vault.spec.mjs` | create a vault, add, search, lock/unlock, duplicate refusal, wrong phrase, pills vs list, settings |
 | `shell.spec.mjs` | the app draws with its own stylesheets with the site blocked, the offline shell installs and reloads, and every icon and the manifest are served |
-| `collected.spec.mjs` | off by default, capture, repeat visits, approval, the vault's own count, batch add, dismiss, exclusion, per-site rule, clear, visit floor |
+| `collected.spec.mjs` | off by default, capture, repeat visits, approval, the vault's own count, batch add, dismiss, retention, per-site rule, clear, three fold levels |
 | `edge.spec.mjs` | non-web pages, search narrowing the section, a `javascript:` address, and a browser with no extension |
 | `roundtrip.spec.mjs` | a vault, a collected page, a sealed backup downloaded, the device wiped, the same vault restored |
 | `a11y.spec.mjs` | names and labels, keyboard reach, focus rings and focus movement, live regions, table and heading structure |

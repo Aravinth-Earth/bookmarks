@@ -15,7 +15,7 @@ import { docsPage } from './docs.js';
 import { legalPage } from './legal.js';
 import { logEvent } from './events.js';
 import { cachedVerdict, rememberVerdict } from './dns-cache.js';
-import { MAX_ACCOUNT_BODY, MAX_SMALL_BODY, MAX_VAULT_BODY } from './vault.js';
+import { MAX_ACCOUNT_BODY, MAX_SMALL_BODY, MAX_VAULT_BODY, MAX_VISIT_BODY } from './vault.js';
 
 /* The app is the whole of its own origin: the page sits at `/`, so there is no prefix to strip and
    no path to redirect. The path it was first served under is an unknown path here now, and the
@@ -387,6 +387,7 @@ const ROUTE_CLASS = {
   '/sessions': 'vault',
   '/status': 'signin',
   '/vault': 'vault',
+  '/visits': 'vault',
   '/usage': 'usage',
   [ICON_PATH]: 'fetch',
   [TITLE_PATH]: 'fetch'
@@ -1611,6 +1612,8 @@ async function handleApi(request, env, url) {
        as the backstop, because a caller can omit the length or lie about it. */
     const cap = forward === '/vault'
       ? MAX_VAULT_BODY
+      : forward === '/visits'
+        ? MAX_VISIT_BODY
       : forward === '/account'
           ? MAX_ACCOUNT_BODY
           : MAX_SMALL_BODY;

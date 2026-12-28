@@ -681,6 +681,51 @@ export class SyncClient {
     return { conflict: false, version: response.payload.version, updatedAt: response.payload.updatedAt };
   }
 
+  /** Append one sealed visit chunk. The answer names the sequence number the server gave it. */
+  async pushVisitChunk(sealed) {
+    this.requireSession();
+    const response = await this.request(`/a/${this.accountId}/visits`, {
+      method: 'POST',
+      token: this.token,
+      body: { iv: sealed.iv, ct: sealed.ct }
+    });
+
+    if (response.status === 401) {
+      this.token = null;
+      throw new SyncError('UNAUTHORIZED', 'The session expired.');
+    }
+    if (!response.ok) {
+      if (response.status === 429) throw throttle(response);
+      throw new SyncError('VISIT_PUSH_FAILED', 'Could not save visits to the server.', {
+        status: response.status
+      });
+    }
+    return { seq: response.payload.seq, at: response.payload.at };
+  }
+
+  /** The sealed visit chunks after a cursor, oldest first. */
+  async pullVisitChunks(after = 0) {
+    this.requireSession();
+    const response = await this.request(
+      `/a/${this.accountId}/visits?after=${encodeURIComponent(String(after))}`,
+      { token: this.token }
+    );
+
+    if (response.status === 401) {
+      this.token = null;
+      throw new SyncError('UNAUTHORIZED', 'The session expired.');
+    }
+    if (!response.ok) {
+      if (response.status === 429) throw throttle(response);
+      throw new SyncError('VISIT_PULL_FAILED', 'Could not read visits from the server.', {
+        status: response.status
+      });
+    }
+    const chunks = Array.isArray(response.payload?.chunks) ? response.payload.chunks : [];
+    const head = Number.isInteger(response.payload?.head) ? response.payload.head : 0;
+    return { head, chunks };
+  }
+
   /**
    * End this sign-in, from the list of places.
    *
