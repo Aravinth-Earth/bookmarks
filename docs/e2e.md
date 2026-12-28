@@ -44,12 +44,13 @@ It is the place for offline behaviour — the derived-count visit model, import/
 keyboard and accessibility, layout at three widths, XSS through a name, and generous performance budgets.
 
 ```sh
-python3 -m http.server 8792 --bind 127.0.0.1 --directory public &
-E2E_BASE_URL=http://127.0.0.1:8792 E2E_WORKERS=1 npx playwright test tests/e2e/offline-*.spec.mjs
+npm run test:e2e:offline             # starts scripts/offline-server.mjs on 127.0.0.1:8792; two workers by default
+E2E_WORKERS=1 npm run test:e2e:offline
 ```
 
-`E2E_BASE_URL` is what stops Playwright from starting its own `wrangler dev` build; the origin must be the static
-server so the extension built by `tests/e2e/fixtures.mjs` is pointed at it for the collection tests.
+`playwright.offline.config.mjs` runs only `offline-*.spec.mjs`, sets `E2E_BASE_URL` to the loopback origin so the
+extension built by `tests/e2e/fixtures.mjs` is pointed at it for the collection tests, and starts the static server
+unless one is already answering there (so an existing `python3 -m http.server 8792 --directory public` is reused).
 
 | File | Flows |
 |---|---|
