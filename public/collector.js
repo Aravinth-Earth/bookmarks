@@ -20,7 +20,7 @@ export const REPLY_TIMEOUT_MS = 1200;
 
 /** A reply as the rest of the page reads it: a snapshot, a count, or nothing. */
 export function isSnapshot(reply) {
-  return Boolean(reply) && reply.ok === true && Array.isArray(reply.items) && Boolean(reply.policy);
+  return Boolean(reply) && reply.ok === true && Array.isArray(reply.visits) && Boolean(reply.policy);
 }
 
 /**
@@ -104,7 +104,7 @@ export function createBridge({ window: host = window, timeout = REPLY_TIMEOUT_MS
     importHistory: (options) => send('import-history', options),
     backup: () => send('backup'),
     restore: (items) => send('restore', items),
-    ack: (seqs) => send('ack', seqs),
+    ack: (keys) => send('ack', keys),
     incognito: () => send('incognito'),
 
     /** Whether the last thing the extension said came from another version of the bridge. */

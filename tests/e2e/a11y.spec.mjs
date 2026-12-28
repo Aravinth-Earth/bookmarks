@@ -314,7 +314,7 @@ test('the list view draws a table header that a screen reader can read as one', 
   /* Name, Address, Uses and Last used are drawn as a header row over the values; the same four names must arrive as
      column headers inside a table, or the four columns are a stream of unlabelled text. */
   await expect.soft(page.getByRole('table', { name: 'Bookmarks' })).toHaveCount(1);
-  await expect.soft(page.getByRole('columnheader')).toHaveText(['Name', 'Address', 'Uses', 'Last used']);
+  await expect.soft(page.getByRole('columnheader')).toHaveText(['Name', 'Address', 'Visits', 'Last used']);
 });
 
 /* Known defect: aria-pressed is written only in the pressed position, and the name flips as well. */

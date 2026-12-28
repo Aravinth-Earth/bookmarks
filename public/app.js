@@ -138,12 +138,17 @@ let pausedNow = pausedUntil();
    memory for rendering, written back when the document changes. A device that cannot store them draws lettered tiles. */
 const iconStore = createIconStore();
 let localIcons = { icons: {}, collected: {}, tries: {} };
+/* Bumped whenever this device is cleared. The icon maps are read asynchronously at boot; a read that finishes after a
+   clear must not write its old stamps (or the icon-cache version) back onto a device that was just emptied. */
+let deviceEpoch = 0;
 
 const iconsReady = loadLocalIcons();
 
 async function loadLocalIcons() {
+  const epoch = deviceEpoch;
   try {
     const [icons, collected, tries] = await Promise.all([iconStore.icons(), iconStore.collected(), iconStore.tries()]);
+    if (epoch !== deviceEpoch) return;
     /* The retry map is pruned where it is read, not when a sweep next writes it: a map from a build that kept plaintext
        hostnames here survived every save (it was applied into the in-memory document and written back), so the names it
        was meant to remove stayed on the device until an icon was fetched. */
@@ -168,9 +173,11 @@ async function loadLocalIcons() {
       }
     }
     if (pruned.dropped > 0) {
-      void iconStore
-        .remember({ icons: localIcons.icons, collected: localIcons.collected, tries: localIcons.tries })
-        .catch(() => null);
+      if (epoch === deviceEpoch) {
+        void iconStore
+          .remember({ icons: localIcons.icons, collected: localIcons.collected, tries: localIcons.tries })
+          .catch(() => null);
+      }
     }
   } catch {
     /* No store: the list still works, with letters instead of pictures. */
@@ -451,7 +458,9 @@ function createCategoryCombo(input, menu) {
   const scope = input.parentElement;
 
   function onOutsidePointerDown(event) {
-    if (!scope.contains(event.target)) close();
+    /* The edit sheet's combo lives inside a sheet that is removed on close: when the input is detached its parent is
+       gone, and a press anywhere must close the list rather than throw inside the page. */
+    if (!scope || !scope.contains(event.target)) close();
   }
 
   function categoryLabels() {
@@ -1973,6 +1982,7 @@ async function forgetDeletedVault(message) {
     /* The server copy is gone; a storage refusal leaves the seal behind, not the account. */
   }
   clearDeviceStorage();
+  deviceEpoch += 1;
   /* The pictures are this device's, kept in memory beside the sealed list. Clearing the store removes them from disk;
      the module-level copy would otherwise ride into the next vault, which put the deleted vault's addresses back on
      screen under a different phrase. */
@@ -3494,6 +3504,7 @@ function forgetDeviceVault() {
     remove.textContent = 'Deleting…';
     try {
       await clearDevice({ vault: store });
+          deviceEpoch += 1;
       /* Another tab still holds the key and would write the vault back to this device. */
       lockSignal.broadcast();
       location.reload();
@@ -4257,7 +4268,7 @@ function render() {
     el('span', { text: 'Name' }),
     el('span', { text: 'Address' }),
     /* The number counts uses, not clicks: a bookmark opened from the browser's own list rises too. */
-    el('span', { class: 'clicks', text: 'Uses' }),
+    el('span', { class: 'clicks', text: 'Visits' }),
     el('span', { class: 'row-when', text: 'Last used' }),
     /* The last cell holds the row's buttons; it is not a column with a name. */
     el('span', { 'aria-hidden': 'true' })
@@ -4361,7 +4372,9 @@ async function recordManualVisit(url, { onlyIfNone = false } = {}) {
   await visitStore.merge([visit]);
   collectedVisits = mergeVisits(collectedVisits, [visit]);
   if (insightsPageOpen) drawInsights();
-  renderCollected();
+  /* The vault's own counts, last-used dates and visit orders are derived from this list, so the list is redrawn too —
+     a visit written here used to leave the row reading its old count until some other render. */
+  render();
   scheduleVisitSync();
 }
 
@@ -4554,7 +4567,10 @@ async function loadCollected() {
      that arrived while the vault was still opening could be remembered without being drawn — and every later poll then
      matched its own fingerprint and returned early, leaving the section empty for the rest of the session. A paint that
      throws leaves the fingerprint alone, so the next poll tries again instead of caching a failure. */
-  renderCollected();
+  /* The vault rows derive their counts and last-used dates from the visit log, so a log that moved redraws the list
+     too (render() draws the collected section as well); an unchanged fingerprint returned above. */
+  if (state.document) render();
+  else renderCollected();
   /* A snapshot can arrive while the collected pane is open: its selected count moves with the list. */
   if (settingsOpen()) refreshCollectorStatus();
   if (insightsPageOpen) drawInsights();
@@ -6206,6 +6222,7 @@ function openEditModal(bookmark) {
       clearTimeout(titleTimer);
       titleTimer = 0;
       titleSeq += 1;
+      categoryCombo.close();
     }
   });
 
@@ -6847,7 +6864,12 @@ async function exportPlainFile() {
   let collected;
   const reply = await collectorBridge.backup();
   if (reply?.ok === true && Array.isArray(reply.items)) collected = reply.items;
-  else if (Array.isArray(collectedSnapshot?.items)) collected = collectedSnapshot.items;
+  else if (Array.isArray(collectedSnapshot?.visits)) {
+    collected = [
+      ...(Array.isArray(collectedSnapshot.legacy) ? collectedSnapshot.legacy : []),
+      ...collectedSnapshot.visits.map((visit) => ({ url: visit.url, visitedMs: visit.visitedMs }))
+    ];
+  }
 
   const envelope = exportPlain(document, Date.now, collected);
   download(`bookmarks-${today()}.json`, JSON.stringify(envelope, null, 2), 'application/json');
@@ -7868,6 +7890,7 @@ function openSettings() {
           });
           if (!sure) return;
           await clearDevice({ vault: store });
+          deviceEpoch += 1;
           /* Another tab still holds the key and would write the vault back to this device. */
           lockSignal.broadcast();
           location.reload();

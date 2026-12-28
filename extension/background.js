@@ -95,10 +95,10 @@ const collector = createCollector({
    change the vault has to hear about, and the number of rows does not move for it. */
 let announced = null;
 
-function signature(items) {
-  return items
-    .map((item) => `${item.url}:${item.visits}`)
-    .join('|');
+function signature(visits, legacy) {
+  const seen = visits.map((visit) => `${visit.url}@${visit.visitedMs}`).join('|');
+  const counted = legacy.map((row) => `${row.url}:${row.visits}`).join('|');
+  return `${seen}#${counted}`;
 }
 
 /**
@@ -111,12 +111,12 @@ function signature(items) {
  */
 async function badge() {
   try {
-    const { policy, items } = await collector.list();
-    const count = policy.enabled ? items.length : 0;
+    const { policy, visits, legacy } = await collector.list();
+    const count = policy.enabled ? visits.length : 0;
     await chrome.action.setBadgeText({ text: '' });
 
 
-    const stamp = signature(items);
+    const stamp = signature(visits, legacy);
     if (stamp === announced) return;
     announced = stamp;
 

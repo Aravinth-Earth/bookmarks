@@ -302,13 +302,20 @@ async function dismissUsage(page) {
     .catch(() => false);
   if (seen) await dialog.getByRole('button', { name: 'Keep private' }).click();
 
-  /* When the companion extension is present, a first unlock also offers its first-run handoff. */
-  const handoff = page.getByRole('dialog', { name: 'Set up collection' });
-  const offered = await handoff
-    .waitFor({ state: 'visible', timeout: 1500 })
-    .then(() => true)
-    .catch(() => false);
-  if (offered) await handoff.getByRole('button', { name: /skip for now/i }).click();
+  /* When the companion extension is present, a first unlock may offer a handoff or an onboarding question. Answer
+     each with its own decline button so a test that is about something else is not blocked by it. */
+  for (const [name, decline] of [
+    ['Set up collection', /skip for now/i],
+    ['Bring in this browser’s history?', /not now/i],
+    ['Save future visits in this vault?', /not now/i]
+  ]) {
+    const dialog = page.getByRole('dialog', { name });
+    const offered = await dialog
+      .waitFor({ state: 'visible', timeout: 1200 })
+      .then(() => true)
+      .catch(() => false);
+    if (offered) await dialog.getByRole('button', { name: decline }).click();
+  }
 }
 
 export async function createVault(page) {
@@ -350,6 +357,10 @@ export async function unlockVault(page, phrase) {
 export async function lockVault(page) {
   const modal = await openSettings(page);
   await (await settingsItem(modal, /lock the vault/i)).click();
+  /* Locking forgets the remembered key, so it asks once before doing it. */
+  const confirm = page.locator('#modal-root').getByRole('button', { name: /^Lock$/ });
+  const asked = await confirm.waitFor({ state: 'visible', timeout: 2000 }).then(() => true).catch(() => false);
+  if (asked) await confirm.click();
   await expect(page.locator('#lock-view')).toBeVisible({ timeout: 30_000 });
 }
 
@@ -371,22 +382,44 @@ export async function addBookmark(page, { url, name = '' }) {
 
 export async function openSettings(page) {
   await page.locator('#settings-button').click();
-  const modal = page.locator('#modal-root');
-  await expect(modal.locator('.settings-list').first()).toBeVisible();
-  return modal;
+  const body = page.locator('#settings-view #settings-body');
+  await expect(page.locator('#settings-view')).toBeVisible();
+  await expect(body.locator('.settings-nav-item').first()).toBeVisible();
+  return body;
 }
 
 /**
- * One row of the settings sheet. Every section of the sheet is open at once, so the row is simply found.
+ * One row of the settings page, found wherever it lives.
+ *
+ * Settings is a page of panes. The helper walks the pane buttons until the row named is rendered, opens
+ * the advanced disclosure when the row is inside one, and returns the row locator so the caller can
+ * press or read it.
  */
-export async function settingsItem(modal, label) {
-  return modal.locator('.settings-item').filter({ hasText: label }).first();
+export async function settingsItem(body, label) {
+  const page = body.page();
+  const nav = body.locator('.settings-nav-item');
+  const count = await nav.count();
+  for (let index = 0; index < count; index += 1) {
+    await nav.nth(index).click();
+    const pane = body.locator('.settings-pane');
+    await expect(pane).toBeVisible();
+    const details = pane.locator('details.settings-more');
+    for (let at = 0; at < await details.count(); at += 1) {
+      const open = await details.nth(at).getAttribute('open');
+      if (open === null) await details.nth(at).locator('summary').click();
+    }
+    const matches = pane.locator('.settings-item').filter({ hasText: label });
+    if ((await matches.count()) > 0) return matches.first();
+  }
+  return body.locator('.settings-item').filter({ hasText: label }).first();
 }
 
-/** Settings closes and reopens itself after a change, so this is the way back out. */
+/** Settings is a page now: Back leaves it, and the bookmarks return. */
 export async function closeSettings(page) {
-  await page.keyboard.press('Escape');
-  await expect(page.locator('#modal-root .settings-list')).toHaveCount(0);
+  if (await page.locator('#settings-view').isVisible()) {
+    await page.locator('#settings-back').click();
+    await expect(page.locator('#settings-view')).toBeHidden();
+  }
 }
 
 /** Collection is off until the vault says otherwise, and the vault says it here. */
@@ -464,7 +497,10 @@ export const test = base.extend({
     await browser.close();
   },
   page: async ({ context }, use) => {
-    const page = await openVault(await context.newPage());
+    const page = await context.newPage();
+    /* A selector that never resolves should fail its own step, not run the test to its wall-clock limit. */
+    page.setDefaultTimeout(20_000);
+    await openVault(page);
     await use(page);
   }
 });

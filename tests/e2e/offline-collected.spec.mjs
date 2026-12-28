@@ -1,0 +1,169 @@
+/**
+ * Offline collection flows — the companion extension against the local vault, with no server anywhere.
+ *
+ * The extension is the development build pointed at the static origin; pages it visits are mocked by
+ * Playwright. These tests drive fold levels, derived counts, auto-add, pause, clear and the legacy block.
+ */
+
+import {
+  addBookmark,
+  closeSettings,
+  collectedRows,
+  createVault,
+  enableCollection,
+  expect,
+  openSettings,
+  settingsItem,
+  test,
+  vaultRows,
+  visit
+} from './fixtures.mjs';
+import { OFFLINE_URL } from './offline-helpers.mjs';
+
+/** Visit three pages across two sites and wait for the section to show them. */
+async function visitSample(context) {
+  await visit(context, '/pricing');
+  await visit(context, '/pricing');
+  await visit(context, '/docs/start');
+  await visit(context, '/blog/post');
+}
+
+test('collection off by default; turning it on fills the section with the three fold levels', async ({ page, context }) => {
+  test.setTimeout(120_000);
+  await createVault(page);
+
+  await visit(context, '/while-off');
+  await page.waitForTimeout(2_500);
+  await expect(page.locator('#collected')).toBeHidden();
+
+  await enableCollection(page);
+  await visitSample(context);
+  await expect(page.locator('#collected')).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('#collected-list .row:not(.row-head)').first()).toBeVisible({ timeout: 30_000 });
+
+  const levels = await page.locator('#collected-level option').evaluateAll((nodes) => nodes.map((n) => n.value));
+  expect(levels).toEqual(['pages', 'hosts', 'domains']);
+
+  /* The default fold is pages: site, host, address rows with depths 0, 1, 2. */
+  await expect.poll(async () => (await collectedRows(page)).some((row) => row.depth === 2), { timeout: 30_000 }).toBe(true);
+  const pages = await collectedRows(page);
+  expect(pages.map((row) => row.depth)[0]).toBe(0);
+  expect(pages.every((row) => [0, 1, 2].includes(row.depth))).toBe(true);
+
+  /* Switching to domains folds every row to the site grain and loses no visits. */
+  await page.locator('#collected-level').selectOption('domains');
+  await expect.poll(async () => (await collectedRows(page)).every((row) => row.depth === 0)).toBe(true);
+  const domains = await collectedRows(page);
+  expect(domains.length).toBeGreaterThan(0);
+
+  /* Switching to hosts folds to sites and subdomains: no depth 2 rows, and the site totals are the same. */
+  const domainTotal = domains.reduce((sum, row) => sum + row.visits, 0);
+  await page.locator('#collected-level').selectOption('hosts');
+  await expect.poll(async () => (await collectedRows(page)).every((row) => row.depth <= 1)).toBe(true);
+  const hosts = await collectedRows(page);
+  expect(hosts.filter((row) => row.depth === 0).reduce((sum, row) => sum + row.visits, 0)).toBe(domainTotal);
+
+  /* Back to pages: the same total again. */
+  await page.locator('#collected-level').selectOption('pages');
+  await expect.poll(async () => (await collectedRows(page)).some((row) => row.depth === 2)).toBe(true);
+  const pagesAgain = await collectedRows(page);
+  expect(pagesAgain.filter((row) => row.depth === 0).reduce((sum, row) => sum + row.visits, 0)).toBe(domainTotal);
+});
+
+test('adding a collected row to the vault moves it there and keeps its derived visits', async ({ page, context }) => {
+  test.setTimeout(120_000);
+  await createVault(page);
+  await enableCollection(page);
+
+  await visit(context, '/handoff');
+  await visit(context, '/handoff');
+  await expect(page.locator('#collected-list .row:not(.row-head)').first()).toBeVisible({ timeout: 30_000 });
+
+  /* The per-row Add button lives in the list view; the pills view is for opening pages. */
+  await page.locator('#view-toggle').click();
+  await expect(page.locator('#list')).toHaveAttribute('data-view', 'list');
+  /* The page's own row (depth 2), not the site row above it: the site row's Add would save the site root. */
+  const pageRow = page.locator('#collected-list .row:not(.row-head)[data-url="https://e2e.local/handoff"]');
+  await expect(pageRow).toBeVisible();
+  await pageRow.locator('[data-action="collect"]').click();
+  await expect(page.locator('#collected-list .row:not(.row-head)')).toHaveCount(0, { timeout: 30_000 });
+
+  await expect.poll(async () => (await vaultRows(page)).length, { timeout: 15_000 }).toBe(1);
+  /* The bookmark's row shows a count derived from the visit log, not a stored count. */
+  await expect.poll(async () => (await vaultRows(page))[0].uses, { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+});
+
+test('auto-add saves each new visit as a vault bookmark while the page is open', async ({ page, context }) => {
+  test.setTimeout(120_000);
+  await createVault(page);
+  await enableCollection(page);
+
+  const body = await openSettings(page);
+  const row = await settingsItem(body, /add collected links to the vault automatically/i);
+  await row.locator('input[type=checkbox]').click();
+  await closeSettings(page);
+
+  await visit(context, '/auto-added');
+  await expect.poll(async () => (await vaultRows(page)).length, { timeout: 30_000 }).toBe(1);
+  await expect(page.locator('#collected-list .row:not(.row-head)')).toHaveCount(0, { timeout: 30_000 });
+});
+
+test('pausing collection stops new visits without clearing the list', async ({ page, context }) => {
+  test.setTimeout(120_000);
+  await createVault(page);
+  await enableCollection(page);
+
+  await visit(context, '/before-pause');
+  await expect(page.locator('#collected-list .row:not(.row-head)').first()).toBeVisible({ timeout: 30_000 });
+  const before = (await collectedRows(page)).filter((row) => row.depth === 2).length;
+
+  const body = await openSettings(page);
+  await body.locator('.settings-nav-item').filter({ hasText: /^Collected links$/i }).click();
+  const pause = body.locator('.settings-pane .settings-choice').filter({ hasText: /pause collecting/i });
+  await pause.locator('select').selectOption('15');
+  await expect(page.locator('#status')).toContainText(/paused for 15 minutes/i);
+  await closeSettings(page);
+
+  await visit(context, '/during-pause');
+  await page.waitForTimeout(4_000);
+  const after = (await collectedRows(page)).filter((row) => row.depth === 2);
+  expect(after.length).toBe(before);
+  expect(after.every((row) => !row.url.includes('during-pause'))).toBe(true);
+});
+
+test('clear collected links asks first, clears the buffer and leaves the vault bookmarks alone', async ({ page, context }) => {
+  test.setTimeout(120_000);
+  await createVault(page);
+  await addBookmark(page, { url: 'https://e2e.local/keep-me', name: 'Keep me' });
+  await expect.poll(async () => (await vaultRows(page)).length).toBe(1);
+  await enableCollection(page);
+
+  await visit(context, '/clear-buffer');
+  await expect(page.locator('#collected-list .row:not(.row-head)').first()).toBeVisible({ timeout: 30_000 });
+
+  const body = await openSettings(page);
+  await (await settingsItem(body, /clear collected links/i)).click();
+  const confirm = page.locator('#modal-root').getByRole('button', { name: /^Clear$/ });
+  await expect(confirm).toBeVisible();
+  await confirm.click();
+
+  await expect(page.locator('#status')).toContainText(/collected links cleared/i);
+  await expect.poll(async () => (await collectedRows(page)).length, { timeout: 20_000 }).toBe(0);
+  expect((await vaultRows(page)).map((row) => row.name)).toEqual(['Keep me']);
+});
+
+test('offline collection: every request the page makes stays on the local origin', async ({ page, context }) => {
+  test.setTimeout(120_000);
+  const external = [];
+  page.on('request', (request) => {
+    const url = request.url();
+    if (!url.startsWith(OFFLINE_URL) && !/^(data|blob|about):/.test(url)) external.push(url);
+  });
+
+  await createVault(page);
+  await enableCollection(page);
+  await visit(context, '/origin-check');
+  await expect(page.locator('#collected-list .row:not(.row-head)').first()).toBeVisible({ timeout: 30_000 });
+  await page.waitForTimeout(2_000);
+  expect(external).toEqual([]);
+});
