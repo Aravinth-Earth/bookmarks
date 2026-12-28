@@ -84,7 +84,7 @@ unless one is already answering there (so an existing `python3 -m http.server 87
 | `theme.spec.mjs` | dark regardless of the system setting, a light theme saved by an older build, and the picker |
 | `setup.spec.mjs` | the install link, the consent question, the defaults, "keep it off", and that the question is asked once |
 
-183 tests in twenty-seven files, 78 of them the offline suite above. A full run against
+184 tests in twenty-seven files, 79 of them the offline suite above. A full run against
 `wrangler dev` takes about eight minutes on four workers, about twenty on one (`E2E_WORKERS=1`); the offline suite
 alone is about twelve minutes on one worker and about six on two.
  Every test opens its own browser profile, so running them side by side is safe; the performance
