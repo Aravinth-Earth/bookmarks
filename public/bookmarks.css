@@ -600,6 +600,8 @@ a:focus-visible {
     top: 0;
     z-index: 5;
     display: flex;
+    /* A zoomed page or a narrow window wraps its controls instead of pushing them past the edge. */
+    flex-wrap: wrap;
     gap: var(--space-2, 0.5rem);
     align-items: center;
     padding: var(--space-2, 0.5rem) 0;
