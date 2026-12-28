@@ -167,3 +167,68 @@ test('offline collection: every request the page makes stays on the local origin
   await page.waitForTimeout(2_000);
   expect(external).toEqual([]);
 });
+
+test('plain export carries the collected visits, and importing the file restores them', async ({ page, context }) => {
+  test.setTimeout(150_000);
+  await createVault(page);
+  await enableCollection(page);
+
+  await visit(context, '/exported');
+  await visit(context, '/exported');
+  await expect(page.locator('#collected-list .row:not(.row-head)').first()).toBeVisible({ timeout: 30_000 });
+  await expect.poll(async () => (await collectedRows(page)).reduce((sum, row) => (row.depth === 2 ? sum + row.visits : sum), 0)).toBe(2);
+
+  /* Export through Settings -> Vault -> Advanced -> Plain JSON. */
+  const body = await openSettings(page);
+  await body.locator('.settings-nav-item').first().click();
+  const vaultPane = body.locator('.settings-pane');
+  const details = vaultPane.locator('details.settings-more').first();
+  if ((await details.getAttribute('open')) === null) await details.locator('summary').click();
+  const downloadPromise = page.waitForEvent('download');
+  await vaultPane.locator('.settings-item').filter({ hasText: /plain json/i }).click();
+  const download = await downloadPromise;
+  const stream = await download.createReadStream();
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  const file = Buffer.concat(chunks).toString('utf8');
+  const parsed = JSON.parse(file);
+  expect(Array.isArray(parsed.collected)).toBe(true);
+  const visits = parsed.collected.filter((row) => row.url === 'https://e2e.local/exported');
+  expect(visits).toHaveLength(2);
+  expect(visits.every((row) => Number.isFinite(row.visitedMs))).toBe(true);
+  expect(JSON.stringify(parsed.collected)).not.toContain('"uses"');
+
+  /* Clear the collected list, then import the same file back. */
+  await vaultPane.scrollIntoViewIfNeeded();
+  const collectedNav = body.locator('.settings-nav-item').filter({ hasText: /^Collected links$/i });
+  await collectedNav.click();
+  await (await settingsItem(body, /clear collected links/i)).click();
+  const confirm = page.locator('#modal-root').getByRole('button', { name: /^Clear$/ });
+  await expect(confirm).toBeVisible();
+  await confirm.click();
+  /* Clearing closes settings and returns to the list. */
+  await expect(page.locator('#settings-view')).toBeHidden();
+  await expect.poll(async () => (await collectedRows(page)).length, { timeout: 20_000 }).toBe(0);
+
+  /* Import: the file chooser is opened from the Vault pane's Advanced disclosure. */
+  const reopened = await openSettings(page);
+  await reopened.locator('.settings-nav-item').first().click();
+  const pane = reopened.locator('.settings-pane');
+  const adv = pane.locator('details.settings-more').first();
+  if ((await adv.getAttribute('open')) === null) await adv.locator('summary').click();
+  const chooserPromise = page.waitForEvent('filechooser');
+  await pane.locator('.settings-item').filter({ hasText: /a json or html file/i }).click();
+  const chooser = await chooserPromise;
+  await chooser.setFiles({ name: 'with-collected.json', mimeType: 'application/json', buffer: Buffer.from(file, 'utf8') });
+  const dialog = page.locator('#modal-root .modal').filter({ hasText: /Import bookmarks/i });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Merge' }).click();
+
+  await expect(page.locator('#status')).toContainText(/restored 2 collected links/i, { timeout: 30_000 });
+  await expect(page.locator('#collected-list .row:not(.row-head)').first()).toBeVisible({ timeout: 30_000 });
+  await expect
+    .poll(async () => (await collectedRows(page)).reduce((sum, row) => (row.depth === 2 ? sum + row.visits : sum), 0), {
+      timeout: 30_000
+    })
+    .toBe(2);
+});

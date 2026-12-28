@@ -258,3 +258,54 @@ test('a corrupt stored vault record fails safely to the lock screen rather than 
   await expect(page.locator('#app-view')).toBeHidden();
   expect(errors).toEqual([]);
 });
+
+test('turning sync on with no server answers stays local and says so', async ({ page }) => {
+  test.setTimeout(90_000);
+  await createVault(page);
+  await showList(page);
+  await addBookmark(page, { url: 'https://offline.example/local', name: 'Local' });
+  await expect.poll(async () => (await rows(page)).length).toBe(1);
+
+  const body = await openSettings(page);
+  await body.locator('.settings-nav-item').filter({ hasText: /^Sync$/i }).click();
+  const pane = body.locator('.settings-pane');
+  await pane.locator('.settings-item').filter({ hasText: /sync: off/i }).first().click();
+
+  await expect(page.locator('#status')).toContainText(/could not be turned on/i, { timeout: 20_000 });
+  await expect(pane).toContainText(/sync: off/i);
+  /* The vault keeps working after the refusal, and nothing was lost. */
+  await closeSettings(page);
+  await addBookmark(page, { url: 'https://offline.example/after-refusal', name: 'After refusal' });
+  await expect.poll(async () => (await rows(page)).length).toBe(2);
+});
+
+test('with sync off the only server calls are the icon and title look-ups, and their refusing is harmless', async ({
+  page,
+  context
+}) => {
+  test.setTimeout(90_000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await createVault(page);
+  await showList(page);
+  const apiCalls = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/api/')) apiCalls.push(request.url());
+  });
+  /* Recording starts after the vault exists: the boot check for a local server is the only earlier call. */
+  await addBookmark(page, { url: 'https://offline.example/quiet', name: 'Quiet' });
+  await expect.poll(async () => (await rows(page)).length).toBe(1);
+  const [opened] = await Promise.all([
+    context.waitForEvent('page'),
+    page.locator('#list .row:not(.row-head) .row-link').first().click()
+  ]);
+  await opened.close().catch(() => {});
+  await page.waitForTimeout(1_000);
+
+  /* The icon and title routes are this app's own, asked once each and allowed to fail on a static server; no sync
+     route (account, challenge, vault, visits, sessions) is touched with sync off. */
+  const syncCalls = apiCalls.filter((url) => !/\/api\/(?:icon|title)\?/.test(url));
+  expect(syncCalls).toEqual([]);
+  expect(apiCalls.every((url) => url.startsWith(OFFLINE_URL))).toBe(true);
+  expect(errors).toEqual([]);
+});
