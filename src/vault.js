@@ -291,6 +291,25 @@ function routeOf(path) {
   return ROUTES[path] ?? (path.startsWith(SESSION_ONE) ? ROUTES[SESSION_ONE] : null);
 }
 
+/* The class a route belongs to, for an operator line written inside the object. It matches the
+   Worker's mapping so one failure has the same `route` on both lines. */
+function objectRouteOf(path) {
+  if (path.startsWith('/admin-')) return 'admin';
+  if (path === '/account' || path === '/challenge' || path === '/login' || path === '/delete' || path === '/status') {
+    return 'signin';
+  }
+  if (
+    path === '/vault' ||
+    path === '/logout' ||
+    path === '/pause' ||
+    path === '/sessions' ||
+    path.startsWith(SESSION_ONE)
+  ) {
+    return 'vault';
+  }
+  return 'api';
+}
+
 /* A shared operator secret is a bearer key: short enough and it can be guessed outright, and every
    operator action then answers to whoever guessed it. Thirty-two bytes is the floor the operator
    view puts on its own session key, so neither half of the pair can be the weak one, measured in
@@ -537,6 +556,23 @@ export class Vault {
   }
 
   async fetch(request) {
+    try {
+      return await this.answer(request);
+    } catch (error) {
+      /* The Worker's boundary line says the request failed; this one, written where the object
+         still holds the exception, says what failed. It is a separate event so the `server_error`
+         alert still counts one failure once, and it is rethrown so the caller gets the same 500. */
+      await logEvent('object_error', {
+        route: objectRouteOf(new URL(request.url).pathname),
+        reason: 'unhandled',
+        account: this.ctx?.id?.name,
+        error
+      });
+      throw error;
+    }
+  }
+
+  async answer(request) {
     const path = new URL(request.url).pathname;
 
     const route = routeOf(path);

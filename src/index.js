@@ -1678,14 +1678,16 @@ export default {
     if (url.pathname === API_PREFIX || url.pathname.startsWith(`${API_PREFIX}/`)) {
       try {
         return await handleApi(request, env, url);
-      } catch {
+      } catch (error) {
         /* One line at the boundary, then the same 500 the caller always got. The class and the
            account are read from the path, so an exception inside an object is attributable
-           without naming the account or the route's arguments. */
+           without naming the account or the route's arguments; the exception's own summary says
+           what failed without writing a stack or a body. */
         await logEvent('server_error', {
           route: routeClassOf(url.pathname),
           reason: 'unhandled',
-          account: accountOf(url.pathname)
+          account: accountOf(url.pathname),
+          error
         });
         return json({ error: 'internal' }, 500);
       }

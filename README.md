@@ -369,12 +369,13 @@ writes `account_deleted`. So a record means something was refused, failed, or er
 
 | Field | Value |
 |---|---|
-| `event` | `signin_failed`, `signin_locked`, `create_refused`, `account_deleted`, `rate_limited`, `proxy_refused`, `server_error` |
+| `event` | `signin_failed`, `signin_locked`, `create_refused`, `account_deleted`, `rate_limited`, `proxy_refused`, `server_error`, `object_error` |
 | `route` | The class the route is counted as — `signin`, `fetch` or `vault` — or `api` when an exception surfaced before a class was known |
 | `reason` | The code the refusing branch answered with: `bad_proof`, `challenge_expired`, `no_account`, `too_large`, `cap_full`, `invalid`, `mismatch`, `locked`, `throttled`, `over_limit`, `bad_host`, `blocked_host`, `bad_hash`, `timeout`, `fetch_failed`, `unhandled` |
 | `account` | The first 12 hex characters of SHA-256(account id), present when the branch holds the account. The id itself is never written. |
 | `source` | The first 12 hex characters of SHA-256 over the account-keyed source digest the Worker forwarded, present when the sign-in was counted against a source. Never an address. |
 | `retry_after` | Whole seconds; on `rate_limited` and `signin_locked` only |
+| `error` | One bounded line on `server_error` and `object_error`: the exception's name and message, with URLs, hostnames, addresses, long identifier-shaped runs and control characters replaced. Never a stack or a request body. |
 
 The shape is defined once, in `src/events.js`, and `logEvent` is the only writer. It takes an
 event name, a fixed reason code and at most an account id, and the id leaves only as that digest
@@ -382,11 +383,13 @@ prefix. The phrase, the auth secret, a proof, a nonce, a session token, a sealed
 hostname and the caller's address are not fields and never appear; the rate limiter keys on a
 digest of its own and never passes it here.
 
-The account object writes `signin_failed`, `signin_locked`, `create_refused` and the one served
-line, `account_deleted`. The Worker writes `rate_limited`, `proxy_refused` and `server_error`.
-`tests/events.test.mjs` reads the records the way the platform would — by capturing the console —
-and checks both the fields, that they are flat primitives rather than a JSON string, and the
-absence of anything identifying.
+The account object writes `signin_failed`, `signin_locked`, `create_refused`, `object_error`
+and the one served line, `account_deleted`. The Worker writes `rate_limited`, `proxy_refused`
+and `server_error`. A failure crossing the object boundary therefore leaves two lines with the
+same `route` and `account`: `object_error` from where the exception still exists, then
+`server_error` from the Worker's 500. `tests/events.test.mjs` reads the records the way the
+platform would — by capturing the console — and checks both the fields, that they are flat
+primitives rather than a JSON string, and the absence of anything identifying.
 
 Workers Issues is on for this Worker: it groups 5xx answers and uncaught exceptions and can notify
 on the first occurrence. Log Monitors, set up in the Cloudflare dashboard, can alert on a threshold
