@@ -43,13 +43,13 @@ test('the create sheet shows the phrase and nothing else', () => {
   const create = body(APP, 'openCreateModal');
   assert.match(create, /Copy phrase/, 'copy is on the sheet');
   assert.match(create, /Generate another/, 'a new phrase can be made');
-  assert.match(create, /text: 'Next'/, 'and one way forward');
+  assert.match(create, /text: t\('Next'\)/, 'and one way forward');
   assert.doesNotMatch(create, /Stay unlocked on this device/, 'the remember choice lives on the unlock screen');
   assert.doesNotMatch(create, /I have saved these twenty words/, 'saving is acknowledged on the last step');
 });
 
 test('the account id row reads as a value and says it copies', () => {
-  assert.match(APP, /action: accountName \? 'Copy' : ''/, 'a signed-in row offers Copy');
+  assert.match(APP, /action: accountName \? t\('Copy'\) : ''/, 'a signed-in row offers Copy');
   assert.match(APP, /settings-value/, 'the value gets its own presentation');
   assert.match(APP, /settings-action/, 'and the affordance is a separate, unspoken chip');
   assert.match(
@@ -77,7 +77,7 @@ test('a sheet that asks for the phrase keeps its confirmation above the bar', ()
 
 test('one screen asks for an add once', () => {
   const form = body(APP, 'setAddForm');
-  assert.match(form, /textContent = open \? 'Close' : 'Add'/);
+  assert.match(form, /textContent = open \? t\('Close'\) : t\('Add'\)/);
   assert.match(form, /classList\.toggle\('adding'/, 'the empty-state button is hidden while the form is open');
   assert.match(CSS, /body\.adding #empty button\s*\{\s*display: none/);
 });
@@ -142,15 +142,15 @@ test('bulk dismiss asks first, because it cannot be undone', () => {
   const app = APP.slice(APP.indexOf("collectedBar.addEventListener('click'"));
   const branch = app.slice(app.indexOf('collectedDismissButton'), app.indexOf('collectedExcludeButton'));
   assert.match(branch, /await askModal\(/, 'the bar asks');
-  assert.match(branch, /confirmLabel: 'Dismiss'/, 'with the action as the answer');
+  assert.match(branch, /confirmLabel: t\('Dismiss'\)/, 'with the action as the answer');
   assert.match(branch, /danger: true/, 'and in the danger colour');
   assert.match(branch, /if \(!sure\) return;/, 'a cancelled question dismisses nothing');
 });
 
 test('an export does not close the settings page under the person', () => {
   const settings = body(APP, 'openSettings');
-  const start = settings.indexOf("heading('Export')");
-  const end = settings.indexOf("heading('Import')");
+  const start = settings.indexOf("heading(t('Export'))");
+  const end = settings.indexOf("heading(t('Import'))");
   assert.ok(start !== -1 && end > start, 'the export group is there');
   const group = settings.slice(start, end);
   assert.doesNotMatch(group, /modal\.close\(\)/, 'downloading a file does not shut the page');
@@ -197,7 +197,7 @@ test('a refused save is persistent and retried, not a six-second note', () => {
   assert.match(save, /updateStatusLine\(\)/, 'the line under the list repaints at once');
   assert.match(save, /scheduleSaveRetry\(\)/, 'and a retry is scheduled');
   assert.match(save, /saveFailed = false/, 'a later success clears it');
-  assert.match(APP, /saveFailed\s*\?\s*' · not saved — the change is in this tab only'/, 'the line does not claim it is stored');
+  assert.match(APP, /saveFailed\s*\?\s*t\(' · not saved — the change is in this tab only'\)/, 'the line does not claim it is stored');
   const retry = body(APP, 'scheduleSaveRetry');
   assert.match(retry, /SAVE_RETRY_MS/);
   assert.match(retry, /void saveNow\(\)/);
@@ -223,7 +223,7 @@ test('a stale write does not advance the version or write over the copy that won
 
 test('the stale offer survives the next message and does not fade', () => {
   const announce = body(APP, 'announce');
-  assert.match(announce, /if \(staleWrite && action !== 'Use the newer copy'\) status\.append\(staleOfferButton\(\)\)/, 'a later message keeps the way out');
+  assert.match(announce, /if \(staleWrite && action !== t\('Use the newer copy'\)\) status\.append\(staleOfferButton\(\)\)/, 'a later message keeps the way out');
   assert.match(announce, /statusTimer = staleWrite \? 0 : setTimeout/, 'and the line does not time out while the tab is behind');
   const button = body(APP, 'staleOfferButton');
   assert.match(button, /adoptNewestCopy\(\)/, 'the offer reads the copy that won');
@@ -396,8 +396,8 @@ test('a device without pictures offers the fetch instead of sweeping by itself',
 });
 
 test('the export and import rows name the action they perform', () => {
-  assert.equal((APP.match(/action: 'Download'/g) ?? []).length, 3, 'each export row says Download');
-  assert.match(APP, /action: 'Choose file'/, 'the import row says what the button opens');
+  assert.equal((APP.match(/action: t\('Download'\)/g) ?? []).length, 3, 'each export row says Download');
+  assert.match(APP, /action: t\('Choose file'\)/, 'the import row says what the button opens');
 });
 
 test('canceling the import picker leaves Settings open', () => {
@@ -411,7 +411,7 @@ test('the collected select rows stack instead of squeezing their words', () => {
   assert.match(APP, /collectorChoice = \(label[\s\S]{0,500}?settings-choice/, 'the limits rows use the choice layout');
   assert.match(
     APP,
-    /settings-choice' \}, \[\s*el\('strong', \{ text: paused \? 'Collection paused' : 'Pause collecting' \}\)/,
+    /settings-choice' \}, \[\s*el\('strong', \{ text: paused \? t\('Collection paused'\) : t\('Pause collecting'\) \}\)/,
     'the pause row uses it too'
   );
 });

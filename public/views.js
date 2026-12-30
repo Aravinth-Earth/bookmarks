@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 /**
  * Bookmarks — the two ways the list can look, and the one control that switches between them.
  *
@@ -30,7 +32,7 @@ export function viewToggleState(view) {
   return {
     current,
     target,
-    label: `Switch to ${target} view`,
-    title: 'Switch between the pills and list views'
+    label: target === 'list' ? t('Switch to list view') : t('Switch to pills view'),
+    title: t('Switch between the pills and list views')
   };
 }

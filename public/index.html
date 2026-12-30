@@ -60,7 +60,7 @@
                     <button id="welcome-open" class="button button-quiet" type="button">I have a phrase</button>
                     <button id="welcome-restore" class="button button-quiet" type="button">Restore a sealed backup</button>
                 </div>
-                <p class="field-hint lock-guide"><a href="/docs/start">Read the guide</a> — what the vault keeps, and what it does not. <a href="/usage/">How usage is counted</a>.</p>
+                <p class="field-hint lock-guide" data-i18n-html><a href="/docs/start">Read the guide</a> — what the vault keeps, and what it does not. <a href="/usage/">How usage is counted</a>.</p>
             </div>
 
             <form id="lock-form" class="lock-form" novalidate>
@@ -201,7 +201,7 @@
                 </span>
                 <div class="sync-refusal-copy">
                     <p id="sync-refusal-title" class="sync-refusal-title">No room for a new account</p>
-                    <p class="sync-refusal-text">
+                    <p class="sync-refusal-text" data-i18n-html>
                         This server has a fixed number of vault spaces and all of them are in use, so it cannot create a new account.
                         Write to <a href="mailto:aravinth@332321.xyz?subject=Bookmarks%20account%20request">aravinth@332321.xyz</a> to ask for one; this vault keeps working on this device.
                     </p>
@@ -258,8 +258,8 @@
             <button id="icon-suggestion" class="button button-quiet icon-suggestion" type="button" hidden></button>
 
             <p id="view-hint" class="view-hint" hidden>
-                <span id="view-hint-pills">This view opens pages. To edit or delete, switch the view to <strong>List</strong>.</span>
-                <span id="view-hint-manual" hidden>Drag a row to reorder, or press Alt+↑/↓ on a focused row. This order stays on this device.</span>
+                <span id="view-hint-pills" data-i18n-html>This view opens pages. To edit or delete, switch the view to <strong>List</strong>.</span>
+                <span id="view-hint-manual" hidden data-i18n-html>Drag a row to reorder, or press Alt+↑/↓ on a focused row. This order stays on this device.</span>
             </p>
 
             <ul id="list" class="list" aria-label="Bookmarks"></ul>
@@ -271,7 +271,7 @@
                     Collected on this device
                     <span id="collected-count" class="collected-count"></span>
                 </h2>
-                <p class="view-hint" id="collected-hint">Kept by the browser extension: one row per visit with its address and time. Visits stay in this browser until you add them. The <strong>⋯</strong> menu on a row can remove it.</p>
+                <p class="view-hint" id="collected-hint" data-i18n-html>Kept by the browser extension: one row per visit with its address and time. Visits stay in this browser until you add them. The <strong>⋯</strong> menu on a row can remove it.</p>
                 <label class="collected-scope collected-level">
                     <span class="collected-scope-label">Show</span>
                     <select id="collected-level">
