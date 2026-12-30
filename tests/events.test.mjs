@@ -31,7 +31,7 @@ const OTHER_ACCOUNT = await deriveAccount(WORDLIST.slice(13, 26).join(' '));
 /* The only field an account may appear as: the prefix of its digest, never the id. */
 const REF = createHash('sha256').update(ACCOUNT.accountId).digest('hex').slice(0, ACCOUNT_REF_HEX);
 const SOURCE = '203.0.113.7';
-const FIELDS = new Set(['event', 'route', 'reason', 'account', 'source', 'retry_after']);
+const FIELDS = new Set(['event', 'route', 'reason', 'account', 'source', 'retry_after', 'error']);
 
 /* --------------------------------------------------------------- the helper itself */
 
@@ -772,8 +772,59 @@ test('an unhandled exception writes one server_error and keeps the same 500', as
   assert.equal(result.status, 500);
   assert.deepEqual(await result.json(), { error: 'internal' });
   assert.deepEqual(parsed(lines), [
-    { event: 'server_error', route: 'vault', reason: 'unhandled', account: REF }
+    {
+      event: 'server_error',
+      route: 'vault',
+      reason: 'unhandled',
+      account: REF,
+      error: 'Error: the object failed'
+    }
   ]);
+});
+
+test('an exception inside the object writes object_error with the summary, then the Worker writes server_error', async () => {
+  const harness = vaultObject();
+  harness.vault.storage.get = async () => {
+    throw new Error(`storage failed for ${ACCOUNT.accountId} at 203.0.113.7 from printer.local`);
+  };
+
+  const { lines } = await withEvents(async () => {
+    await assert.rejects(
+      harness.vault.fetch(new Request('https://vault/vault', {
+        headers: { authorization: `Bearer ${'x'.repeat(43)}` }
+      })),
+      /storage failed/
+    );
+  });
+
+  const line = parsed(lines)[0];
+  assert.deepEqual(line, {
+    event: 'object_error',
+    route: 'vault',
+    reason: 'unhandled',
+    account: REF,
+    error: 'Error: storage failed for [redacted] at [ip] from [host]'
+  });
+  assert.equal(serialized(lines[0]).includes(ACCOUNT.accountId), false, 'no account id');
+  assert.equal(serialized(lines[0]).includes('203.0.113.7'), false, 'no address');
+  assert.equal(serialized(lines[0]).includes('printer.local'), false, 'no hostname');
+});
+
+test('the error field is bounded, single-line, and redacts identifier-shaped runs', async () => {
+  const { lines } = await withEvents(() =>
+    logEvent('server_error', {
+      route: 'api',
+      reason: 'unhandled',
+      error: new TypeError(`bad\n${ACCOUNT.authSecret} ${'x'.repeat(300)}`)
+    })
+  );
+
+  const line = parsed(lines)[0];
+  assert.equal(line.error.startsWith('TypeError: bad '), true);
+  assert.equal(line.error.includes(ACCOUNT.authSecret), false, 'no secret');
+  assert.equal(serialized(line).includes('\n'), false, 'one line');
+  assert.equal(line.error.length <= 200, true, 'bounded');
+  assert.match(line.error, /\[redacted\]/);
 });
 
 test('no line carries an account id, a secret, a token, a hostname or a raw address', async () => {

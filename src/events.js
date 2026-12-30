@@ -15,8 +15,8 @@
  *
  * The shape, one flat record per event and no nested object:
  *
- *   event        signin_failed | signin_locked | create_refused | rate_limited |
- *                proxy_refused | account_refused | server_error
+ *   event        signin_failed | signin_locked | create_refused | account_deleted |
+ *                rate_limited | proxy_refused | account_refused | server_error | object_error
  *   route        the class the route is counted as — signin, fetch or vault — or `api` when the
  *                exception surfaced before a class was known
  *   reason       the fixed code the refusing branch answered with: bad_proof,
@@ -29,6 +29,9 @@
  *                forwarded, which is keyed to the account it was forwarded for. Present when the
  *                branch counted a sign-in against a source.
  *   retry_after  whole seconds; only on `rate_limited` and `signin_locked`
+ *   error        one bounded line describing the exception on `server_error` and `object_error`.
+ *                URLs, hostnames, addresses, long identifier-shaped runs and control characters
+ *                are replaced before it is written; never a stack or a request body.
  *
  * Deliberately absent, and never accepted as a field: the account id, the phrase, the auth
  * secret, a proof, a nonce, a session token, a sealed vault blob, a hostname, or a caller's
@@ -81,6 +84,38 @@ export async function accountRef(accountId) {
   return digestHex(accountId, ACCOUNT_REF_HEX);
 }
 
+/* One bounded, identifier-free line about a thrown value. The event stream is on Workers Logs
+   and is read by an operator, not by the caller, so the exception's name and message are the
+   thing it has to carry; a stack or a body can hold paths and values the line must not. Long
+   runs that look like ids, secrets or tokens, URLs, hostnames, addresses and control characters
+   are replaced rather than trusted. */
+const ERROR_TEXT_MAX = 200;
+const ERROR_LONG_RUN = /[A-Za-z0-9_-]{22,}/g;
+
+export function errorSummary(error) {
+  let name = '';
+  let message = '';
+  try {
+    if (error && typeof error === 'object') {
+      name = typeof error.name === 'string' ? error.name : '';
+      message = typeof error.message === 'string' ? error.message : '';
+    } else if (typeof error === 'string') {
+      message = error;
+    }
+  } catch {
+    /* A hostile getter is not a log line. */
+  }
+  return `${name}${name && message ? ': ' : ''}${message}`
+    .replace(/https?:\/\/[^\s]+/gi, '[url]')
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, '[ip]')
+    .replace(/\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}\b/gi, '[host]')
+    .replace(ERROR_LONG_RUN, '[redacted]')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, ERROR_TEXT_MAX);
+}
+
 /**
  * Write one event as one structured record.
  *
@@ -109,6 +144,11 @@ export async function logEvent(name, fields = {}, sink = console.log) {
   }
 
   if (Number.isInteger(fields.retry_after)) line.retry_after = fields.retry_after;
+
+  if (fields.error !== undefined && fields.error !== null) {
+    const error = errorSummary(fields.error);
+    if (error !== '') line.error = error;
+  }
 
   try {
     sink(line);
