@@ -716,7 +716,10 @@
     "Manual": "கையேடு",
     "Filter by category": "வகைப்படி வடிகட்டு",
     "Insights": "பார்வைகள்",
-    "Computed on this device from your visits": "உங்கள் வருகைகளிலிருந்து இந்தச் சாதனத்திலேயே கணக்கிடப்பட்டது"
+    "Computed on this device from your visits": "உங்கள் வருகைகளிலிருந்து இந்தச் சாதனத்திலேயே கணக்கிடப்பட்டது",
+    "That backup’s collected history could not be opened. Nothing was changed on this device.": "அந்தக் காப்புப்பிரதியின் சேகரிக்கப்பட்ட வரலாற்றைத் திறக்க முடியவில்லை. இந்தச் சாதனத்தில் எதுவும் மாற்றப்படவில்லை.",
+    "count": "எண்ணிக்கை",
+    "counts": "எண்ணிக்கைகள்"
   },
   "templates": {
     "${dropped} could not be read and ${dropped === 1 ? 'was' : 'were'} left out.": {
@@ -1339,6 +1342,34 @@
     },
     "Those ${duplicate} collected links are already here.": {
       "fmt": "அந்த {0} சேகரிக்கப்பட்ட இணைப்புகளும் ஏற்கனவே இங்கே உள்ளன."
+    },
+    "It also holds ${historyVisits} collected ${historyVisits === 1 ? 'visit' : 'visits'} and ${historyEarlier} earlier ${historyEarlier === 1 ? 'count' : 'counts'}. They go back to the collected list, not the vault.": {
+      "fmt": "அதில் {0} சேகரிக்கப்பட்ட {1} மற்றும் {2} முந்தைய {3} உள்ளன. அவை வால்ட்டுக்கு அல்ல, சேகரிக்கப்பட்ட பட்டியலுக்கே திரும்பும்.",
+      "values": {
+        "1": {
+          "visit": "வருகை",
+          "visits": "வருகைகள்"
+        },
+        "3": {
+          "count": "எண்ணிக்கை",
+          "counts": "எண்ணிக்கைகள்"
+        }
+      }
+    },
+    "Restored ${count} collected visits.": {
+      "fmt": "{0} சேகரிக்கப்பட்ட வருகைகள் மீட்டெடுக்கப்பட்டன."
+    },
+    "Restored ${count} earlier counts.": {
+      "fmt": "{0} முந்தைய எண்ணிக்கைகள் மீட்டெடுக்கப்பட்டன."
+    },
+    "That file holds ${fileCollected} collected ${fileCollected === 1 ? 'link' : 'links'} and no bookmarks.": {
+      "fmt": "அந்தக் கோப்பில் {0} சேகரிக்கப்பட்ட {1} மட்டுமே உள்ளன, புக்மார்க்கங்கள் இல்லை.",
+      "values": {
+        "1": {
+          "link": "இணைப்பு",
+          "links": "இணைப்புகள்"
+        }
+      }
     }
   }
 }

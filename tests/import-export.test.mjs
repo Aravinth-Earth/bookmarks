@@ -20,15 +20,21 @@ import {
   MAX_IMPORT_BYTES,
   MAX_IMPORT_SKEW_MS,
   PLAIN_FORMAT,
+  PROFILE_PLAIN_FORMAT,
+  PROFILE_SEALED_FORMAT,
   SEALED_FORMAT,
   exportBrowserBookmarks,
   exportPlain,
+  exportPlainProfile,
   exportSealed,
+  exportSealedProfile,
   importBrowserBookmarks,
   importPlain,
   linkHref,
   mergeInto,
+  normalizeHistory,
   parseSealed,
+  parseSealedBackup,
   sanitizeDocument
 } from '../public/import-export.js';
 
@@ -647,4 +653,97 @@ test('a browser bookmark file imports with no category', () => {
   const { document } = importBrowserBookmarks(html, now);
 
   assert.equal(document.bookmarks[0].category, '', 'browser exports stay uncategorised');
+});
+
+test('a profile plain backup carries the vault and the collected history together', () => {
+  const document = exportPlain(createDocument(), now).document;
+  const history = {
+    visits: [
+      { url: 'https://a.example/', visitedMs: 1_700_000_000_000, profileId: 'p1' },
+      { url: 'https://a.example/', visitedMs: 1_700_000_000_000, profileId: 'p1' },
+      { url: 'https://b.example/', visitedMs: 1_700_000_001_000, profileId: 'p1' },
+      { url: 'javascript:alert(1)', visitedMs: 1_700_000_002_000 }
+    ],
+    earlier: [
+      { url: 'https://old.example/', visits: 8, firstSeenAt: '2024-01-01T00:00:00Z', lastSeenAt: '2025-01-01T00:00:00Z' },
+      { url: 'https://old.example/', visits: 12, firstSeenAt: '2024-06-01T00:00:00Z', lastSeenAt: '2025-06-01T00:00:00Z' },
+      { url: 'https://zero.example/', visits: 0 }
+    ]
+  };
+
+  const envelope = exportPlainProfile(document, history, now);
+  assert.equal(envelope.format, PROFILE_PLAIN_FORMAT);
+  assert.equal(envelope.history.visits.length, 2, 'the repeated visit is kept once and the bad URL is dropped');
+  assert.deepEqual(envelope.history.earlier, [
+    {
+      url: 'https://old.example/',
+      visits: 12,
+      firstSeenAt: '2024-01-01T00:00:00.000Z',
+      lastSeenAt: '2025-06-01T00:00:00.000Z'
+    }
+  ]);
+
+  const back = importPlain(JSON.stringify(envelope), now);
+  assert.equal(back.document.bookmarks.length, 0);
+  assert.equal(back.collected.length, 0, 'a profile backup does not use the old flat collected list');
+  assert.deepEqual(back.history, envelope.history, 'the history round-trips unchanged');
+});
+
+test('a profile plain backup refuses a nested envelope, like the older wrapper', () => {
+  const envelope = exportPlainProfile(exportPlain(createDocument(), now).document, { visits: [], earlier: [] }, now);
+  const nested = { format: PROFILE_PLAIN_FORMAT, document: envelope, history: { visits: [], earlier: [] } };
+  assert.throws(() => importPlain(nested, now), /wrapped more than once/);
+});
+
+test('a profile sealed backup keeps both boxes and still parses the vault half', () => {
+  const sealed = { iv: 'aXY', ct: 'Y3Q', at: 4, kdf: 'argon2id', iterations: 210000 };
+  const box = { iv: 'boxiv', ct: 'boxct' };
+  const envelope = exportSealedProfile(sealed, box, now);
+  assert.equal(envelope.format, PROFILE_SEALED_FORMAT);
+  assert.deepEqual(envelope.vault, { iv: 'aXY', ct: 'Y3Q', at: 4, kdf: 'argon2id', iterations: 210000 });
+  assert.deepEqual(envelope.history, box);
+
+  const parsed = parseSealedBackup(JSON.stringify(envelope));
+  assert.equal(parsed.format, PROFILE_SEALED_FORMAT);
+  assert.deepEqual(parsed.sealed, sealed);
+  assert.deepEqual(parsed.historyBox, box);
+  assert.deepEqual(parseSealed(envelope), sealed, 'the vault-only reader still finds the sealed vault');
+
+  const legacy = parseSealedBackup(exportSealed(sealed, now));
+  assert.equal(legacy.format, SEALED_FORMAT);
+  assert.equal(legacy.historyBox, null, 'an older backup has no collected history');
+
+  assert.throws(() => exportSealedProfile(sealed, null, now), /no collected history/);
+  assert.throws(
+    () => parseSealedBackup({ ...envelope, history: undefined }),
+    /no collected history/,
+    'a newer backup without its history box is refused rather than silently restored as vault-only'
+  );
+});
+
+test('normalizeHistory keeps only usable rows and sorts them', () => {
+  const history = normalizeHistory({
+    visits: [
+      { url: 'https://b.example/', visitedMs: 2, profileId: 'p' },
+      { url: 'https://a.example/', visitedMs: 2, profileId: 'p' },
+      { url: 'https://a.example/', visitedMs: -1 },
+      { url: 'not a url', visitedMs: 3 }
+    ],
+    earlier: [{ url: 'https://b.example/', visits: 2 }, { url: 'https://a.example/', visits: 1 }]
+  });
+  assert.deepEqual(history.visits.map((visit) => visit.url), ['https://a.example/', 'https://b.example/']);
+  assert.deepEqual(history.earlier.map((row) => row.url), ['https://a.example/', 'https://b.example/']);
+  const withExtension = normalizeHistory({
+    extension: {
+      visits: [{ url: 'https://ext.example/', visitedMs: 5 }, { url: 'javascript:alert(1)', visitedMs: 6 }],
+      earlier: [{ url: 'https://ext-old.example/', visits: 3 }]
+    }
+  });
+  assert.deepEqual(withExtension.extension.visits, [{ url: 'https://ext.example/', visitedMs: 5 }]);
+  assert.equal(withExtension.extension.earlier[0].url, 'https://ext-old.example/');
+  assert.deepEqual(
+    normalizeHistory(null),
+    { visits: [], earlier: [], extension: { visits: [], earlier: [] } },
+    'no history is an empty history'
+  );
 });

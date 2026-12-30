@@ -89,8 +89,10 @@ test('plain JSON exports collected rows and import restores both lists without d
   const exported = JSON.parse(readFileSync(file, 'utf8'));
   expect(exported.document.bookmarks.map((bookmark) => bookmark.name)).toContain('Kept');
   /* The backup carries visits, not counts: one row per visit with its address and time. */
-  expect(exported.collected).toHaveLength(2);
-  for (const visit of exported.collected) {
+  expect(exported.format).toBe('bookmarks-plain/2');
+  const exportedVisits = [...exported.history.visits, ...exported.history.extension.visits];
+  expect(exportedVisits.filter((visit) => visit.url === 'https://e2e.local/restore-me')).toHaveLength(2);
+  for (const visit of exportedVisits.filter((row) => row.url === 'https://e2e.local/restore-me')) {
     expect(visit).toMatchObject({ url: 'https://e2e.local/restore-me' });
     expect(Number.isFinite(visit.visitedMs)).toBe(true);
   }
@@ -112,9 +114,10 @@ test('plain JSON exports collected rows and import restores both lists without d
     const dialog = page.getByRole('dialog', { name: 'Import bookmarks' });
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText(/holds 1 bookmark/i);
-    await expect(dialog).toContainText(/also holds 2 collected links/i);
+    await expect(dialog).toContainText(/also holds 3 collected visits/i);
     await dialog.getByRole('button', { name: 'Merge' }).click();
   }
+
 
   await importFile();
   await expect(page.locator('#status')).toContainText(/imported 1 bookmark/i);

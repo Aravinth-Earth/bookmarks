@@ -207,8 +207,12 @@ visit log. A chunk is immutable once stored: the server gives it a sequence numb
 address, a visit or a count — only the ciphertext, its length and when it arrived. The log itself stays on the device
 that wrote it; turning sync off leaves it exactly as it is.
 
-Restoring a sealed backup merges it with the vault this device already holds, so a backup taken
-before a visit cannot erase that visit. A device that holds no vault simply gets the backup.
+Both backups carry the collected history of the browser profile beside the vault: the page's visit log, its earlier
+counted rows and the extension's buffer. The sealed format seals that history in its own box under the same
+phrase-derived key, with its own associated data; the plain format writes it beside the document, readable like the
+rest of the file. Restoring either one merges the history into this device's stores as well as merging the vault, so
+a row already held is not doubled and a backup taken before a visit cannot erase that visit. A device that holds no
+vault simply gets the backup.
 
 Creation is invite-only and bounded: one Registry object caps how many accounts may exist, and a
 code is what lets one more be created. The cap falls back to 50 in `src/registry.js` when no deploy

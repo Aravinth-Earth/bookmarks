@@ -76,15 +76,17 @@ import { createVault, indexedDbAdapter } from './vault.js';
 import {
   MAX_IMPORT_BYTES,
   exportBrowserBookmarks,
-  exportPlain,
-  exportSealed,
+  exportPlainProfile,
+  exportSealedProfile,
   importBrowserBookmarks,
   importPlain,
   linkHref,
   mergeInto,
-  parseSealed,
+  normalizeHistory,
+  parseSealedBackup,
   sanitizeDocument
 } from './import-export.js';
+import { openHistory, sealHistory } from './backup.js';
 import { tileFor } from './tiles.js';
 import { applyIcons, isDataIcon, localIconsOf } from './icon-local.js';
 import { createIconStore } from './icon-store.js';
@@ -95,7 +97,7 @@ import { DEFAULT_VIEW, VIEW_NAMES, isView, nextView, viewToggleState } from './v
 import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp } from './stamps.js';
 import { createBridge, isSnapshot } from './collector.js';
 import { DEFAULT_ORDER, ORDERS, addressLabel, barState, canonicalUrl, siteOf } from './collected.js';
-import { createVisitStore } from './visit-store.js';
+import { createVisitStore, readLegacyVisitRows } from './visit-store.js';
 import { DAY_PARTS, deltaSummary, displayRows, findSurprise, foldVisits, inRange, legacyTotal, movers, profileSplit, rediscover, rhythmHeatmap, routines, saveWorthy, siteTimeMatrix, summariseVisits } from './visits.js';
 
 /* Domain events: what a click cannot describe. One funnel per page module; the guard stays here so
@@ -690,6 +692,9 @@ function messageFor(error) {
   }
   if (/was not sealed under this key/.test(message)) {
     return t('That phrase does not open this vault.');
+  }
+  if (error?.code === 'INVALID_HISTORY') {
+    return t('That backup’s collected history could not be opened. Nothing was changed on this device.');
   }
   return message;
 }
@@ -3894,14 +3899,15 @@ async function handleRestore() {
     track('bm:restore_attempt');
 
     try {
-      sealed = parseSealed(await file.text());
+      const parsed = parseSealedBackup(await file.text());
+      sealed = parsed.sealed;
+      pendingRestore = { sealed, name: file.name, historyBox: parsed.historyBox };
     } catch (error) {
       restoreFlowOpen = false;
       track('bm:restore_failed', 'bad_file');
       showLockError(restoreProblem(error));
       return;
     }
-    pendingRestore = { sealed, name: file.name };
     restoreFlowOpen = true;
   }
 
@@ -3949,6 +3955,16 @@ async function handleRestore() {
     const backupDocument = await openVault(vaultKey, sealed, accountId, sealed.at ?? 1, {
       allowLegacy: sealed.at === undefined
     });
+    let backupHistory = null;
+    if (pendingRestore?.historyBox) {
+      try {
+        backupHistory = await openHistory(vaultKey, pendingRestore.historyBox, accountId);
+      } catch {
+        const refused = new Error('bookmarks: that backup’s collected history could not be opened');
+        refused.code = 'INVALID_HISTORY';
+        throw refused;
+      }
+    }
     const stored = await store.load(accountId);
 
     /* A backup is a copy from another moment, not a replacement for what this device has seen.
@@ -3996,6 +4012,15 @@ async function handleRestore() {
       await store.forget();
     }
 
+    let restoredHistory = null;
+    if (backupHistory) {
+      try {
+        restoredHistory = await restoreHistory(backupHistory);
+      } catch {
+        restoredHistory = null;
+      }
+    }
+
     enter({
       accountId,
       serverId,
@@ -4011,10 +4036,18 @@ async function handleRestore() {
     });
     track('bm:restore_ok', mergedWithCurrent ? 'merged' : 'fresh');
     forgetPendingRestore();
+    const historyNote =
+      restoredHistory && restoredHistory.added > 0
+        ? t(
+            " Restored ${accepted} collected ${accepted === 1 ? 'link' : 'links'}.",
+            [' Restored ', ' collected ', '.'],
+            [restoredHistory.added, restoredHistory.added === 1 ? t('link') : t('links')]
+          )
+        : '';
     announce(
       `${mergedWithCurrent ? t('Backup restored and merged with this device’s vault.') : t('Backup restored.')}${
         dropped > 0 ? ` ${droppedSentence(dropped)}` : ''
-      }`
+      }${historyNote}`
     );
     maybeAskUsage();
   } catch (error) {
@@ -4460,13 +4493,14 @@ async function readDocument(raw) {
 
 /** What the section would draw, in one string: the same answer must not repaint the list. */
 function collectedKey(snapshot) {
-  if (snapshot === null) return 'none';
+  const local = `${collectedVisits.length}|${collectedLegacyRows.reduce((sum, row) => sum + (row.visits ?? 0), 0)}`;
+  /* A browser without the extension draws only the page's own log, so its size is the whole shape of the answer:
+     a constant 'none' left an import or a cleared list unpainted until the next reload. */
+  if (snapshot === null) return `none|${local}`;
 
   /* The settings are part of the shape of what is drawn, not only of what is counted: switching collection on or off
      changes whether the section appears at all, and the section used to stay as it was until the page was reloaded. */
-  return `${snapshot.policy?.enabled === true ? 'on' : 'off'}|${(snapshot.visits ?? []).length}|${
-    collectedVisits.length
-  }|${collectedLegacyRows.reduce((sum, row) => sum + (row.visits ?? 0), 0)}`;
+  return `${snapshot.policy?.enabled === true ? 'on' : 'off'}|${(snapshot.visits ?? []).length}|${local}`;
 }
 
 let collectedFingerprint = null;
@@ -4491,6 +4525,120 @@ function visitCountsByUrl() {
 /** One list of visits, oldest first: the extension's rows and the ones this page made itself. */
 function mergeVisits(...lists) {
   return lists.flat().sort((left, right) => left.visitedMs - right.visitedMs);
+}
+
+/**
+ * The collected history this browser profile holds, in the backup shape.
+ *
+ * A backup has to carry both halves of what a person would lose: the vault document, and everything the collection
+ * gathered beside it — the page's own visit log, its earlier-count rows, any old unmigrated visit database, and the
+ * extension's buffer. The old database is read before the store folds it, so a backup taken before a migration still
+ * contains the rows it is about to move.
+ */
+async function profileHistory() {
+  const oldVisits = await readLegacyVisitRows().catch(() => []);
+  const pageVisits = await visitStore.all().catch(() => []);
+  const earlier = [...(await visitStore.legacyAll().catch(() => []))];
+
+  let extensionRows = [];
+  const reply = await collectorBridge.backup();
+  if (reply?.ok === true && Array.isArray(reply.items)) extensionRows = reply.items;
+  else if (Array.isArray(collectedSnapshot?.visits)) {
+    extensionRows = [
+      ...(Array.isArray(collectedSnapshot.legacy) ? collectedSnapshot.legacy : []),
+      ...collectedSnapshot.visits
+    ];
+  }
+
+  const here = deviceId();
+  const visits = [];
+  const addVisit = (visit, fallbackProfile) => {
+    if (!visit || typeof visit !== 'object' || typeof visit.url !== 'string' || !Number.isFinite(visit.visitedMs)) {
+      return;
+    }
+    const profileId =
+      typeof visit.profileId === 'string' && visit.profileId !== '' ? visit.profileId : fallbackProfile;
+    visits.push({ url: visit.url, visitedMs: visit.visitedMs, ...(profileId === '' ? {} : { profileId }) });
+  };
+  for (const visit of pageVisits) addVisit(visit, here);
+  for (const visit of oldVisits) addVisit(visit, here);
+
+  const extensionVisits = [];
+  const extensionEarlier = [];
+  for (const row of extensionRows) {
+    if (!row || typeof row !== 'object') continue;
+    if (Number.isFinite(row.visitedMs)) extensionVisits.push({ url: row.url, visitedMs: row.visitedMs });
+    else if (typeof row.url === 'string') extensionEarlier.push(row);
+  }
+
+  return normalizeHistory({
+    visits,
+    earlier,
+    extension: { visits: extensionVisits, earlier: extensionEarlier }
+  });
+}
+
+/**
+ * Put a backup's or import file's collected history back into this device's stores.
+ *
+ * Visits are appended by (profile, address, moment) and earlier-count rows merged by address, so the same file
+ * restored twice changes nothing. Returns what was added and what the device already held, for the sentence a
+ * person reads afterwards.
+ */
+async function restoreHistory(raw) {
+  const history = normalizeHistory(raw);
+  const extension = history.extension;
+  const extensionRows = [...extension.earlier, ...extension.visits];
+  if (history.visits.length === 0 && history.earlier.length === 0 && extensionRows.length === 0) return null;
+
+  const here = deviceId();
+  const keyOf = (visit) => `${visit.profileId ?? ''}|${visit.url}|${visit.visitedMs}`;
+  let addedVisits = 0;
+  let duplicateVisits = 0;
+  let addedEarlier = 0;
+  let addedExtension = 0;
+  let duplicateExtension = 0;
+  let skippedExtension = 0;
+
+  const before = new Set((await visitStore.all().catch(() => [])).map(keyOf));
+  const incoming = history.visits.map((visit) => ({ ...visit, profileId: visit.profileId || here }));
+  const fresh = incoming.filter((visit) => !before.has(keyOf(visit)));
+  if (fresh.length > 0) await visitStore.merge(fresh);
+  addedVisits += fresh.length;
+  duplicateVisits += incoming.length - fresh.length;
+  if (history.earlier.length > 0) {
+    await visitStore.mergeLegacy(history.earlier);
+    addedEarlier += history.earlier.length;
+  }
+
+  if (extensionRows.length > 0) {
+    let reply = null;
+    try {
+      reply = await collectorBridge.restore(extensionRows);
+    } catch {
+      reply = null;
+    }
+    if (reply?.ok === true && reply.counts && Number.isInteger(reply.counts.added)) {
+      addedExtension += reply.counts.added + (Number.isInteger(reply.counts.merged) ? reply.counts.merged : 0);
+      duplicateExtension += Number.isInteger(reply.counts.duplicate) ? reply.counts.duplicate : 0;
+      skippedExtension += Number.isInteger(reply.counts.skipped) ? reply.counts.skipped : 0;
+    } else {
+      /* No extension here (or one that refused): the rows stay in this page's own stores, so the file still restores
+         both halves of the history on a browser without the companion installed. */
+      const fallback = extension.visits.map((visit) => ({ ...visit, profileId: here }));
+      const after = new Set((await visitStore.all().catch(() => [])).map(keyOf));
+      const freshFallback = fallback.filter((visit) => !after.has(keyOf(visit)));
+      if (freshFallback.length > 0) await visitStore.merge(freshFallback);
+      if (extension.earlier.length > 0) await visitStore.mergeLegacy(extension.earlier);
+      addedVisits += freshFallback.length;
+      duplicateVisits += fallback.length - freshFallback.length;
+      addedEarlier += extension.earlier.length;
+    }
+  }
+
+  const added = addedVisits + addedEarlier + addedExtension;
+  const duplicate = duplicateVisits + duplicateExtension;
+  return { added, duplicate, skipped: skippedExtension, earlier: addedEarlier };
 }
 
 /**
@@ -7020,7 +7168,11 @@ async function exportSealedBackup() {
     announce(t('The vault has not been saved yet.'));
     return;
   }
-  const envelope = exportSealed(state.sealed);
+  /* The collected history rides in its own sealed box under the same key, so one file restores both halves of this
+     browser profile and nothing about it is readable without the phrase. */
+  const history = await profileHistory();
+  const historyBox = await sealHistory(state.key, history, state.accountId);
+  const envelope = exportSealedProfile(state.sealed, historyBox);
   download(`bookmarks-backup-${today()}.json`, JSON.stringify(envelope, null, 2), 'application/json');
   track('bm:export', 'sealed');
   announce(t('Sealed backup downloaded.'));
@@ -7028,23 +7180,11 @@ async function exportSealedBackup() {
 
 async function exportPlainFile() {
   /* The same list the sealed copy carries: pictures and the local log are this device's, and a plain file that carried
-     them would be several times larger for data a browser has no use for. */
+     them would be several times larger for data a browser has no use for. The collected history still rides beside
+     the document: a plain backup that left it out was only half a backup. */
   const document = documentForSeal(state.document);
-
-  /* The collected list lives in the extension, not the vault, so it is fetched fresh when the extension answers. An
-     older extension that does not know the backup message still has its last snapshot on the page; a browser with no
-     extension has neither and gets a vault-only file, exactly as before. */
-  let collected;
-  const reply = await collectorBridge.backup();
-  if (reply?.ok === true && Array.isArray(reply.items)) collected = reply.items;
-  else if (Array.isArray(collectedSnapshot?.visits)) {
-    collected = [
-      ...(Array.isArray(collectedSnapshot.legacy) ? collectedSnapshot.legacy : []),
-      ...collectedSnapshot.visits.map((visit) => ({ url: visit.url, visitedMs: visit.visitedMs }))
-    ];
-  }
-
-  const envelope = exportPlain(document, Date.now, collected);
+  const history = await profileHistory();
+  const envelope = exportPlainProfile(document, history);
   download(`bookmarks-${today()}.json`, JSON.stringify(envelope, null, 2), 'application/json');
   track('bm:export', 'plain');
   announce(t('Plain export downloaded. It is not encrypted.'));
@@ -7094,8 +7234,13 @@ async function handleImport({ onFilePicked } = {}) {
      grows laxer than `normalizeUrl`. */
   const { document: parsedDocument, dropped } = await readDocument(parsed.document);
   const collected = Array.isArray(parsed.collected) ? parsed.collected : [];
+  const history = parsed.history ?? normalizeHistory(null);
+  const historyVisits = history.visits.length + history.extension.visits.length;
+  const historyEarlier = history.earlier.length + history.extension.earlier.length;
+  const historyCount = historyVisits + historyEarlier;
+  const fileCollected = collected.length + historyCount;
 
-  if (parsedDocument.bookmarks.length === 0 && collected.length === 0) {
+  if (parsedDocument.bookmarks.length === 0 && fileCollected === 0) {
     importFlowOpen = false;
     track('bm:import_failed', 'empty');
     announce(
@@ -7137,8 +7282,8 @@ async function handleImport({ onFilePicked } = {}) {
         el('p', {
           class: 'modal-note',
           text:
-            held === 0 && collected.length > 0
-              ? t("That file holds ${collected.length} collected ${collected.length === 1 ? 'link' : 'links'} and no bookmarks.", ['That file holds ', ' collected ', ' and no bookmarks.'], [collected.length, collected.length === 1 ? t('link') : t('links')])
+            held === 0 && fileCollected > 0
+              ? t("That file holds ${fileCollected} collected ${fileCollected === 1 ? 'link' : 'links'} and no bookmarks.", ['That file holds ', ' collected ', ' and no bookmarks.'], [fileCollected, fileCollected === 1 ? t('link') : t('links')])
               : t("That file holds ${held} bookmark${held === 1 ? '' : 's'}.", ["That file holds "," bookmark","."], [held, held === 1 ? '' : 's'])
         }),
         ...(held === 0
@@ -7169,6 +7314,18 @@ async function handleImport({ onFilePicked } = {}) {
               el('p', {
                 class: 'modal-note',
                 text: t("It also holds ${collected.length} collected ${collected.length === 1 ? 'link' : 'links'}. They go back to the collected list, not the vault.", ['It also holds ', ' collected ', '. They go back to the collected list, not the vault.'], [collected.length, collected.length === 1 ? t('link') : t('links')])
+              })
+            ]),
+        ...(historyCount === 0
+          ? []
+          : [
+              el('p', {
+                class: 'modal-note',
+                text: t(
+                  "It also holds ${historyVisits} collected ${historyVisits === 1 ? 'visit' : 'visits'} and ${historyEarlier} earlier ${historyEarlier === 1 ? 'count' : 'counts'}. They go back to the collected list, not the vault.",
+                  ['It also holds ', ' collected ', ' and ', ' earlier ', '. They go back to the collected list, not the vault.'],
+                  [historyVisits, historyVisits === 1 ? t('visit') : t('visits'), historyEarlier, historyEarlier === 1 ? t('count') : t('counts')]
+                )
               })
             ]),
         ...(unreadable === 0
@@ -7255,8 +7412,16 @@ async function handleImport({ onFilePicked } = {}) {
      restore there would lose the rows from a file that has them. */
   let restoreReply;
   if (collected.length > 0) restoreReply = await collectorBridge.restore(collected);
+  let restoredHistory = null;
+  if (historyCount > 0) {
+    try {
+      restoredHistory = await restoreHistory(history);
+    } catch {
+      restoredHistory = null;
+    }
+  }
   if (collectorPresent || restoreReply?.ok === true) pushCollectorPolicy();
-  if (restoreReply?.ok === true) await loadCollected();
+  if (restoreReply?.ok === true || restoredHistory) await loadCollected();
 
   const bookmarkCount = parsedDocument.bookmarks.length;
   let message =
@@ -7288,7 +7453,20 @@ async function handleImport({ onFilePicked } = {}) {
       message += t(' ${collected.length} collected links were not restored — install the extension, then import the file again.', [' ', ' collected links were not restored — install the extension, then import the file again.'], [collected.length]);
     }
   }
-  announce(message, { duration: collected.length > 0 ? 8000 : undefined });
+  if (restoredHistory) {
+    const accepted = restoredHistory.added;
+    const duplicate = restoredHistory.duplicate;
+    if (accepted > 0) message += t(" Restored ${accepted} collected ${accepted === 1 ? 'link' : 'links'}.", [' Restored ', ' collected ', '.'], [accepted, accepted === 1 ? t('link') : t('links')]);
+    if (duplicate > 0) {
+      message += accepted > 0
+        ? t(' ${duplicate} already here.', [' ', ' already here.'], [duplicate])
+        : duplicate === 1
+          ? t(' That collected link is already here.')
+          : t(' Those ${duplicate} collected links are already here.', [' Those ', ' collected links are already here.'], [duplicate]);
+    }
+    if (restoredHistory.skipped > 0) message += t(' ${counts.skipped} could not be read.', [' ', ' could not be read.'], [restoredHistory.skipped]);
+  }
+  announce(message, { duration: collected.length > 0 || historyCount > 0 ? 8000 : undefined });
 
   /* An imported file carries no icons of its own, and the rows keep their letters. Asking here
      would name every host in the file to the server, one request at a time, for a list the person

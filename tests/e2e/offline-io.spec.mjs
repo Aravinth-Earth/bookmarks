@@ -93,7 +93,7 @@ test('plain JSON export carries the bookmarks and settings, with no stored count
   const file = await downloadFor(page, /plain json/i);
   expect(file.name).toMatch(/^bookmarks-\d{4}-\d{2}-\d{2}\.json$/);
   const parsed = JSON.parse(file.text);
-  expect(parsed.format).toBe('bookmarks-plain/1');
+  expect(parsed.format).toBe('bookmarks-plain/2');
   expect(parsed.document.schema).toBe(1);
   expect(parsed.document.bookmarks).toHaveLength(1);
   expect(parsed.document.bookmarks[0]).toMatchObject({
@@ -107,6 +107,9 @@ test('plain JSON export carries the bookmarks and settings, with no stored count
   expect(parsed.document.prefs.sort).toBe('name');
   expect(file.text).not.toContain(phrase);
   expect(parsed.collected).toBeUndefined();
+  expect(Array.isArray(parsed.history.visits)).toBe(true);
+  expect(Array.isArray(parsed.history.earlier)).toBe(true);
+  expect(parsed.history.visits.some((visit) => visit.url === 'https://offline.example/alpha')).toBe(true);
 });
 
 test('a plain export imported into a fresh vault restores the bookmarks without doubling', async ({ page, browser }) => {
@@ -234,9 +237,11 @@ test('a sealed backup downloads encrypted, restores on a new device with the phr
 
   const file = await downloadFor(page, /sealed backup/i);
   const envelope = JSON.parse(file.text);
-  expect(envelope.format).toBe('bookmarks-sealed/1');
+  expect(envelope.format).toBe('bookmarks-sealed/2');
   expect(envelope.vault.iv).toBeTruthy();
   expect(envelope.vault.ct).toBeTruthy();
+  expect(envelope.history.iv).toBeTruthy();
+  expect(envelope.history.ct).toBeTruthy();
   expect(file.text).not.toContain('offline.example/backup-a');
   await closeSettings(page);
 

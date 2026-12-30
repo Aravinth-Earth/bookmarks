@@ -51,7 +51,12 @@ test('a vault, a collected page, a backup, a wiped device, and the same vault ba
 
   /* Wipe the device, which is what someone would do before handing a laptop on. */
   const clearModal = await openSettings(page);
-  await (await settingsItem(clearModal, /clear this device/i)).click();
+  /* The Sync pane's Delete account description also mentions clearing the device, so name the row itself. */
+  await clearModal.locator('.settings-nav-item').filter({ hasText: /^This device$/i }).click();
+  await clearModal
+    .locator('.settings-pane .settings-item')
+    .filter({ hasText: /Clear this device/i })
+    .click();
   await page.locator('#modal-root').getByRole('button', { name: /^clear/i }).click();
   await expect(page.locator('#lock-view')).toBeVisible({ timeout: 30_000 });
 

@@ -210,11 +210,14 @@ test('plain export carries the collected visits, and importing the file restores
   for await (const chunk of stream) chunks.push(chunk);
   const file = Buffer.concat(chunks).toString('utf8');
   const parsed = JSON.parse(file);
-  expect(Array.isArray(parsed.collected)).toBe(true);
-  const visits = parsed.collected.filter((row) => row.url === 'https://e2e.local/exported');
+  expect(parsed.format).toBe('bookmarks-plain/2');
+  expect(Array.isArray(parsed.history.visits)).toBe(true);
+  const visits = [...parsed.history.visits, ...parsed.history.extension.visits].filter(
+    (row) => row.url === 'https://e2e.local/exported'
+  );
   expect(visits).toHaveLength(2);
   expect(visits.every((row) => Number.isFinite(row.visitedMs))).toBe(true);
-  expect(JSON.stringify(parsed.collected)).not.toContain('"uses"');
+  expect(JSON.stringify(parsed.history)).not.toContain('"uses"');
 
   /* Clear the collected list, then import the same file back. */
   await vaultPane.scrollIntoViewIfNeeded();

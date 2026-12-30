@@ -141,10 +141,22 @@ function memoryStore() {
 }
 
 /**
- * Read the pre-dictionary stores once (`bookmarks-visits`: seq-keyed visits and a `local` store) and fold them into
- * the new records, then drop the old database. A browser without them simply gets an empty log.
+ * Read the pre-dictionary visit database without changing it: its rows are the visits it kept, oldest store first.
+ *
+ * Returns null when there is no old database, so a caller can tell "no old rows" from "no old store". A browser that
+ * cannot list its databases opens the name as before; a store opened only to look is closed without a delete.
  */
-async function migrateLegacy(provider, merge) {
+async function readLegacyDatabase(provider) {
+  if (!provider) return null;
+  try {
+    if (typeof provider.databases === 'function') {
+      const known = await provider.databases();
+      if (Array.isArray(known) && !known.some((database) => database?.name === LEGACY_DB)) return null;
+    }
+  } catch {
+    /* A browser without the list is answered by the open below. */
+  }
+
   let legacy = null;
   try {
     legacy = await new Promise((resolve) => {
@@ -155,7 +167,7 @@ async function migrateLegacy(provider, merge) {
   } catch {
     legacy = null;
   }
-  if (!legacy) return;
+  if (!legacy) return null;
 
   const rows = [];
   const names = [...legacy.objectStoreNames];
@@ -176,6 +188,27 @@ async function migrateLegacy(provider, merge) {
     }
   }
   legacy.close();
+  return rows;
+}
+
+/**
+ * The rows the old `bookmarks-visits` database holds, read without folding or deleting it.
+ *
+ * A backup written before migration needs them beside the visit log it carries; the migration itself reads the same
+ * rows through the same reader.
+ */
+export async function readLegacyVisitRows(provider = globalThis.indexedDB) {
+  const rows = await readLegacyDatabase(provider);
+  return rows ?? [];
+}
+
+/**
+ * Read the pre-dictionary stores once (`bookmarks-visits`: seq-keyed visits and a `local` store) and fold them into
+ * the new records, then drop the old database. A browser without them simply gets an empty log.
+ */
+async function migrateLegacy(provider, merge) {
+  const rows = await readLegacyDatabase(provider);
+  if (rows === null) return;
   if (rows.length > 0) await merge(rows);
   try {
     await new Promise((resolve) => {

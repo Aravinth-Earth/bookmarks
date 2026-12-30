@@ -95,7 +95,7 @@ test('two browsers settle on the same visit counts, and nothing is counted twice
   await closeSettings(page);
   await expectUses(page, 'Shared', 3);
 
-  /* ---- the sealed backup, carried to the second browser (the document only: visits travel as chunks) ---- */
+  /* ---- the sealed backup, carried to the second browser: the document, and the history this profile held then ---- */
   const modal = await openSettings(page);
   const download = page.waitForEvent('download');
   await (await settingsItem(modal, /sealed backup/i)).click();
@@ -147,8 +147,8 @@ test('two browsers settle on the same visit counts, and nothing is counted twice
     await expectUses(other, 'Shared', 5);
 
     /* ---- an older sealed backup cannot erase a visit taken after it ---- */
-    /* `backup` was written before the second browser counted anything, and carries no visits at all:
-       restoring it merges the document and leaves this device's visit log as it is. */
+    /* `backup` was written before the second browser counted anything; restoring it merges the document and the
+       rows it carries, which are already in this device's log, so the later visits stay exactly as they are. */
     await lockVault(page);
     await page.locator('#phrase').fill(phrase);
     const restoreChooser = page.waitForEvent('filechooser');

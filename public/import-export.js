@@ -25,6 +25,11 @@ import {
 
 export const PLAIN_FORMAT = 'bookmarks-plain/1';
 export const SEALED_FORMAT = 'bookmarks-sealed/1';
+/* A profile backup carries both halves of this browser profile: the vault, and the collected history that lives
+   beside it (the visit log, its earlier-count rows and the extension's buffer). The document keeps its old envelope
+   field; the history sits in `history`, sealed in the sealed format. */
+export const PROFILE_PLAIN_FORMAT = 'bookmarks-plain/2';
+export const PROFILE_SEALED_FORMAT = 'bookmarks-sealed/2';
 
 /* The key-derivation function a vault was sealed under. It names an algorithm, not a secret: a
    restore has to know which one before it can derive anything, and the work factor alone cannot
@@ -214,6 +219,90 @@ function addImported(document, entry, now, { id }) {
 }
 
 /**
+ * The collected history a profile backup carries.
+ *
+ * It has two sides that stay apart because they are put back in different places: this page's own visit log and
+ * earlier-count rows, and the extension's buffer. Both are read through the same rules as the live stores: an address
+ * that cannot be kept is left out, a visit is identified by its profile, address and moment so exporting the same
+ * history twice does not double it, and an earlier-count row keeps the larger total and the wider date range when a
+ * file names the same address twice. The result is sorted so two descriptions of the same history compare equal.
+ */
+function historyUrl(value) {
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  try {
+    return normalizeUrl(value).url;
+  } catch {
+    return null;
+  }
+}
+
+function historyStamp(value) {
+  if (typeof value !== 'string' || value === '') return null;
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? null : new Date(at).toISOString();
+}
+
+function normalizeHistoryVisits(raw) {
+  const visits = new Map();
+  for (const rawVisit of Array.isArray(raw) ? raw : []) {
+    if (!rawVisit || typeof rawVisit !== 'object') continue;
+    const url = historyUrl(rawVisit.url);
+    const visitedMs = Number.isFinite(rawVisit.visitedMs) ? Math.trunc(rawVisit.visitedMs) : null;
+    if (url === null || visitedMs === null || visitedMs < 0) continue;
+    const profileId = typeof rawVisit.profileId === 'string' ? rawVisit.profileId : '';
+    const key = `${profileId}|${url}|${visitedMs}`;
+    if (!visits.has(key)) {
+      visits.set(key, { url, visitedMs, ...(profileId === '' ? {} : { profileId }) });
+    }
+  }
+  return [...visits.values()].sort(
+    (left, right) =>
+      left.visitedMs - right.visitedMs ||
+      left.url.localeCompare(right.url) ||
+      (left.profileId ?? '').localeCompare(right.profileId ?? '')
+  );
+}
+
+function normalizeHistoryEarlier(raw) {
+  const earlier = new Map();
+  for (const rawRow of Array.isArray(raw) ? raw : []) {
+    if (!rawRow || typeof rawRow !== 'object') continue;
+    const url = historyUrl(rawRow.url);
+    const count = Number.isInteger(rawRow.visits) && rawRow.visits > 0 ? rawRow.visits : 0;
+    if (url === null || count === 0) continue;
+    const row = {
+      url,
+      visits: count,
+      firstSeenAt: historyStamp(rawRow.firstSeenAt),
+      lastSeenAt: historyStamp(rawRow.lastSeenAt)
+    };
+    const before = earlier.get(url);
+    if (!before) {
+      earlier.set(url, row);
+      continue;
+    }
+    earlier.set(url, {
+      url,
+      visits: Math.max(before.visits, row.visits),
+      firstSeenAt: [before.firstSeenAt, row.firstSeenAt].filter(Boolean).sort()[0] ?? null,
+      lastSeenAt: [before.lastSeenAt, row.lastSeenAt].filter(Boolean).sort().pop() ?? null
+    });
+  }
+  return [...earlier.values()].sort((left, right) => left.url.localeCompare(right.url));
+}
+
+export function normalizeHistory(raw) {
+  return {
+    visits: normalizeHistoryVisits(raw?.visits),
+    earlier: normalizeHistoryEarlier(raw?.earlier),
+    extension: {
+      visits: normalizeHistoryVisits(raw?.extension?.visits),
+      earlier: normalizeHistoryEarlier(raw?.extension?.earlier)
+    }
+  };
+}
+
+/**
  * Turn a payload into a document.
  *
  * Accepts an array (the old `sites.json`), a plain export wrapper around a document, or a
@@ -228,6 +317,7 @@ export function importPlain(payload, now = Date.now, options = {}) {
   let prefs = null;
   let tombstones = [];
   let collected = [];
+  let history = normalizeHistory(null);
 
   let body = typeof payload === 'string' ? importText(payload) : payload;
 
@@ -236,7 +326,15 @@ export function importPlain(payload, now = Date.now, options = {}) {
        are restored by the extension, so they travel back with the result instead of becoming records here. */
     if (Array.isArray(body.collected)) collected = body.collected;
     body = typeof body.document === 'string' ? importText(body.document) : body.document;
-    if (body?.format === PLAIN_FORMAT) {
+    if (body?.format === PLAIN_FORMAT || body?.format === PROFILE_PLAIN_FORMAT) {
+      throw fail('INVALID_IMPORT', 'that file is wrapped more than once');
+    }
+  } else if (body?.format === PROFILE_PLAIN_FORMAT) {
+    /* A profile backup keeps the collected history beside the document in its own section: the page's visit log,
+       its earlier-count rows and whatever the extension's buffer held when the file was written. */
+    history = normalizeHistory(body.history);
+    body = typeof body.document === 'string' ? importText(body.document) : body.document;
+    if (body?.format === PLAIN_FORMAT || body?.format === PROFILE_PLAIN_FORMAT) {
       throw fail('INVALID_IMPORT', 'that file is wrapped more than once');
     }
   }
@@ -333,7 +431,7 @@ export function importPlain(payload, now = Date.now, options = {}) {
     prefs: prefs ?? document.prefs
   });
 
-  return { document, statistics, collected };
+  return { document, statistics, collected, history };
 }
 
 /**
@@ -603,6 +701,16 @@ export function exportPlain(document, now = Date.now, collected = undefined) {
   return envelope;
 }
 
+/** The whole profile in plain text: the vault document and the collected history this browser profile holds. */
+export function exportPlainProfile(document, history, now = Date.now) {
+  return {
+    format: PROFILE_PLAIN_FORMAT,
+    exported_at: new Date(now()).toISOString(),
+    document,
+    history: normalizeHistory(history)
+  };
+}
+
 /** A bookmark file any browser can import. */
 export function exportBrowserBookmarks(document) {
   const lines = [
@@ -639,7 +747,7 @@ export function exportBrowserBookmarks(document) {
  * `at` is the version the vault was sealed at. It is part of the associated data, so a backup
  * that dropped it could not be opened again; it names a counter, not a person or a device.
  */
-export function exportSealed(sealed, now = Date.now) {
+function sealedVaultPart(sealed) {
   if (!sealed || typeof sealed.iv !== 'string' || typeof sealed.ct !== 'string') {
     throw fail('INVALID_VAULT', 'there is no sealed vault to export');
   }
@@ -651,23 +759,44 @@ export function exportSealed(sealed, now = Date.now) {
   /* The work factor rides with the box: a backup restored on a device that has never seen this vault needs it before it
      can derive anything, and the count a box was sealed at is part of how it opens. */
   if (Number.isInteger(sealed.iterations)) vault.iterations = sealed.iterations;
+  return vault;
+}
+
+export function exportSealed(sealed, now = Date.now) {
   return {
     format: SEALED_FORMAT,
     exported_at: new Date(now()).toISOString(),
-    vault
+    vault: sealedVaultPart(sealed)
+  };
+}
+
+/**
+ * The whole profile, sealed: the vault box plus the collected history sealed under the same phrase-derived key with
+ * its own associated data. The history never shares the vault's associated data, so a box for one profile's log
+ * cannot be replayed as the vault, and the envelope still carries no account id.
+ */
+export function exportSealedProfile(sealed, historyBox, now = Date.now) {
+  if (!historyBox || typeof historyBox.iv !== 'string' || typeof historyBox.ct !== 'string') {
+    throw fail('INVALID_VAULT', 'that backup carries no collected history');
+  }
+  return {
+    format: PROFILE_SEALED_FORMAT,
+    exported_at: new Date(now()).toISOString(),
+    vault: sealedVaultPart(sealed),
+    history: { iv: historyBox.iv, ct: historyBox.ct }
   };
 }
 
 /** Read a backup envelope, or throw. The caller still has to open it with the phrase. */
-export function parseSealed(payload) {
+export function parseSealedBackup(payload) {
   if (typeof payload === 'string') {
     try {
-      return parseSealed(JSON.parse(payload));
+      return parseSealedBackup(JSON.parse(payload));
     } catch {
       throw fail('INVALID_VAULT', 'that backup is not JSON');
     }
   }
-  if (payload?.format !== SEALED_FORMAT) {
+  if (payload?.format !== SEALED_FORMAT && payload?.format !== PROFILE_SEALED_FORMAT) {
     throw fail('INVALID_VAULT', 'that file is not a sealed backup');
   }
   const vault = payload.vault;
@@ -680,7 +809,20 @@ export function parseSealed(payload) {
   if (Number.isInteger(vault.at)) sealed.at = vault.at;
   if (KDFS.has(vault.kdf)) sealed.kdf = vault.kdf;
   if (Number.isInteger(vault.iterations) && vault.iterations > 0) sealed.iterations = vault.iterations;
-  return sealed;
+  let historyBox = null;
+  if (payload.format === PROFILE_SEALED_FORMAT) {
+    const box = payload.history;
+    if (!box || typeof box.iv !== 'string' || typeof box.ct !== 'string') {
+      throw fail('INVALID_VAULT', 'that backup carries no collected history');
+    }
+    historyBox = { iv: box.iv, ct: box.ct };
+  }
+  return { format: payload.format, sealed, historyBox };
+}
+
+/** Read a sealed envelope and keep only the vault half, for callers that never restore the collected history. */
+export function parseSealed(payload) {
+  return parseSealedBackup(payload).sealed;
 }
 
 /** Re-exported so a caller does not need to reach into the model for the one URL rule. */
