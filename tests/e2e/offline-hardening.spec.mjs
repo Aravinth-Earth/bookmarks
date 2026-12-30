@@ -500,6 +500,7 @@ test('a cold load renders the shell inside a budget and asks its own origin only
   expect(timing.dom).toBeLessThan(3_000);
   expect(timing.load).toBeLessThan(5_000);
   expect(elapsed).toBeLessThan(8_000);
-  expect(timing.requests).toBeLessThan(40);
+  /* The shell loads about 40 files: the app modules, the crypto vendor code and now i18n.js. */
+  expect(timing.requests).toBeLessThan(45);
   expect(urls.every((url) => url.startsWith(OFFLINE_URL))).toBe(true);
 });
