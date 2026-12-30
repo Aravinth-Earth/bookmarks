@@ -677,6 +677,7 @@ test('a profile plain backup carries the vault and the collected history togethe
   assert.deepEqual(envelope.history.earlier, [
     {
       url: 'https://old.example/',
+      source: 'legacy',
       visits: 12,
       firstSeenAt: '2024-01-01T00:00:00.000Z',
       lastSeenAt: '2025-06-01T00:00:00.000Z'
@@ -741,6 +742,25 @@ test('normalizeHistory keeps only usable rows and sorts them', () => {
   });
   assert.deepEqual(withExtension.extension.visits, [{ url: 'https://ext.example/', visitedMs: 5 }]);
   assert.equal(withExtension.extension.earlier[0].url, 'https://ext-old.example/');
+  assert.equal(withExtension.extension.earlier[0].source, 'legacy');
+
+  /* Two sources for one address are two rows (their totals add); a repeated source keeps the larger number. */
+  const slots = normalizeHistory({
+    earlier: [
+      { url: 'https://slot.example/', source: 'uses:one', visits: 5, firstSeenAt: '2025-01-01T00:00:00Z' },
+      { url: 'https://slot.example/', source: 'uses:two', visits: 3, firstSeenAt: '2024-01-01T00:00:00Z' },
+      { url: 'https://slot.example/', source: 'uses:one', visits: 7, firstSeenAt: '2025-06-01T00:00:00Z' }
+    ]
+  });
+  assert.deepEqual(
+    slots.earlier.map((row) => [row.source, row.visits]),
+    [
+      ['uses:one', 7],
+      ['uses:two', 3]
+    ],
+    'sources stay separate and a repeated source keeps its larger total'
+  );
+  assert.equal(slots.earlier[0].firstSeenAt, '2025-01-01T00:00:00.000Z');
   assert.deepEqual(
     normalizeHistory(null),
     { visits: [], earlier: [], extension: { visits: [], earlier: [] } },

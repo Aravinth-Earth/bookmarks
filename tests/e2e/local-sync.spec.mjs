@@ -189,3 +189,100 @@ test('turning sync off on the loaded device keeps the local vault and its visits
   await a.context.close();
   await b.context.close();
 });
+
+test('earlier counts travel as sealed chunks and add across profiles without doubling', async ({ browser }) => {
+  test.setTimeout(300_000);
+  const a = await device(browser);
+  const phrase = await vaultOn(a.page);
+
+  /* Device A: one old aggregate count for the bookmark's address, then a hand-add that writes one visit. */
+  await a.page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const request = indexedDB.open('bookmarks-visit-log', 4);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          for (const name of ['visits', 'meta', 'legacy']) {
+            if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+          }
+        };
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('legacy', 'readwrite');
+          tx.objectStore('legacy').put(
+            {
+              url: 'https://local.example/earlier',
+              source: 'legacy',
+              visits: 5,
+              firstSeenAt: '2024-01-01T00:00:00.000Z',
+              lastSeenAt: '2025-01-01T00:00:00.000Z'
+            },
+            'https://local.example/earlier\u0000legacy'
+          );
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        request.onerror = () => reject(request.error);
+      })
+  );
+  await addBookmark(a.page, { url: 'https://local.example/earlier', name: 'Earlier' });
+  await expect.poll(async () => (await rows(a.page))[0]?.visits, { timeout: 30_000 }).toBe(6);
+  await waitSynced(a.page);
+  /* The visit and earlier chunks reach the server on the idle/batch timer. */
+  await a.page.waitForTimeout(12_000);
+  expect((await rows(a.page))[0].visits).toBe(6, 'a device never echoes its own earlier rows back into a second copy');
+
+  /* Device B loads the vault, its visits and the earlier counts from the server. */
+  const b = await device(browser);
+  await b.page.locator('#welcome-open').click();
+  await b.page.locator('#phrase').fill(phrase);
+  await b.page.locator('#unlock-button').click();
+  const chooser = b.page.locator('#modal-root .modal');
+  await expect(chooser).toBeVisible({ timeout: 20_000 });
+  await chooser.getByRole('button', { name: /load from server/i }).click();
+  await expect(b.page.locator('#app-view')).toBeVisible({ timeout: 30_000 });
+  await dismissFirstRun(b.page);
+  await showList(b.page);
+  await expect.poll(async () => (await rows(b.page))[0]?.visits, { timeout: 60_000 }).toBe(6);
+  await waitSynced(b.page);
+
+  /* Device B's own extension-side earlier count is a separate source: the two totals add on both devices. */
+  await b.page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const request = indexedDB.open('bookmarks-visit-log', 4);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          for (const name of ['visits', 'meta', 'legacy']) {
+            if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+          }
+        };
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('legacy', 'readwrite');
+          tx.objectStore('legacy').put(
+            {
+              url: 'https://local.example/earlier',
+              source: 'ext:b-device',
+              visits: 4,
+              firstSeenAt: '2024-06-01T00:00:00.000Z',
+              lastSeenAt: '2025-06-01T00:00:00.000Z'
+            },
+            'https://local.example/earlier\u0000ext:b-device'
+          );
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        request.onerror = () => reject(request.error);
+      })
+  );
+
+  /* One visit plus the 5 aggregate plus B's 4 = 10 on both devices, and polling again changes nothing. */
+  await expect.poll(async () => (await rows(b.page))[0]?.visits, { timeout: 60_000 }).toBe(10);
+  await expect.poll(async () => (await rows(a.page))[0]?.visits, { timeout: 90_000 }).toBe(10);
+  await a.page.waitForTimeout(12_000);
+  expect((await rows(a.page))[0].visits).toBe(10);
+  expect((await rows(b.page))[0].visits).toBe(10);
+  await a.context.close();
+  await b.context.close();
+});

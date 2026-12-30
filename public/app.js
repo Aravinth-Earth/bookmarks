@@ -82,6 +82,7 @@ import {
   importPlain,
   linkHref,
   mergeInto,
+  normalizeEarlierRows,
   normalizeHistory,
   parseSealedBackup,
   sanitizeDocument
@@ -92,13 +93,13 @@ import { applyIcons, isDataIcon, localIconsOf } from './icon-local.js';
 import { createIconStore } from './icon-store.js';
 import { OUTCOME_VALUE, fetchIconOutcome, fetchPageTitle, isAnswer, retryDelayMs, stampAnswers, sweepHosts, ICON_RETRY_ATTEMPTS } from './icons.js';
 import { SyncClient, SyncError, describeSyncFailure } from './sync.js';
-import { advanceCursors, chunkVisits, openVisitChunk, sealVisitChunk } from './visit-sync.js';
+import { advanceCursors, chunkEarlierRows, chunkVisits, digestEarlierRows, openFeedChunk, sealEarlierChunk, sealVisitChunk } from './visit-sync.js';
 import { DEFAULT_VIEW, VIEW_NAMES, isView, nextView, viewToggleState } from './views.js';
 import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp } from './stamps.js';
 import { createBridge, isSnapshot } from './collector.js';
 import { DEFAULT_ORDER, ORDERS, addressLabel, barState, canonicalUrl, siteOf } from './collected.js';
 import { createVisitStore, readLegacyVisitRows } from './visit-store.js';
-import { DAY_PARTS, deltaSummary, displayRows, findSurprise, foldVisits, inRange, legacyTotal, movers, profileSplit, rediscover, rhythmHeatmap, routines, saveWorthy, siteTimeMatrix, summariseVisits } from './visits.js';
+import { DAY_PARTS, combineLegacyRows, deltaSummary, displayRows, findSurprise, foldVisits, inRange, legacyTotal, movers, profileSplit, rediscover, rhythmHeatmap, routines, saveWorthy, siteTimeMatrix, summariseVisits } from './visits.js';
 
 /* Domain events: what a click cannot describe. One funnel per page module; the guard stays here so
    no call site has to repeat it and no call site can name a bookmark, a phrase or a file. */
@@ -4372,40 +4373,10 @@ let collectedLegacyRows = [];
 let collectedExtensionLegacy = [];
 let collectedTimer = null;
 
-/** One URL's earlier count: the larger total wins and the wider date range is kept. */
-function mergeLegacyRow(left, right) {
-  const visits = Math.max(left?.visits ?? 0, right?.visits ?? 0);
-  const first = [left?.firstSeenAt, right?.firstSeenAt].filter((value) => typeof value === 'string').sort()[0] ?? null;
-  const last = [left?.lastSeenAt, right?.lastSeenAt].filter((value) => typeof value === 'string').sort().pop() ?? null;
-  return { url: left?.url ?? right?.url, visits, firstSeenAt: first, lastSeenAt: last };
-}
-
-/** The earlier counted rows this device knows: the migrated ones and any the extension still holds, by address. */
-function combineLegacyRows(stored, extension) {
-  const byUrl = new Map();
-  const add = (raw) => {
-    if (!raw || typeof raw.url !== 'string') return;
-    const url = canonicalUrl(raw.url);
-    if (url === null) return;
-    const row = {
-      url,
-      visits: Number.isInteger(raw.visits) && raw.visits > 0 ? raw.visits : 0,
-      firstSeenAt: typeof raw.firstSeenAt === 'string' ? raw.firstSeenAt : null,
-      lastSeenAt: typeof raw.lastSeenAt === 'string' ? raw.lastSeenAt : null
-    };
-    if (row.visits === 0) return;
-    const before = byUrl.get(url);
-    byUrl.set(url, before === undefined ? row : mergeLegacyRow(before, row));
-  };
-  for (const row of Array.isArray(stored) ? stored : []) add(row);
-  for (const row of Array.isArray(extension) ? extension : []) add(row);
-  return [...byUrl.values()];
-}
-
 /** Reload the combined earlier-count rows for the section and the bookmark counts. */
 async function refreshLegacyRows() {
   const stored = await visitStore.legacyAll().catch(() => []);
-  collectedLegacyRows = combineLegacyRows(stored, collectedExtensionLegacy);
+  collectedLegacyRows = combineLegacyRows(stored, collectedExtensionLegacy, `ext:${deviceId()}`);
 }
 
 /**
@@ -4439,26 +4410,24 @@ async function harvestLegacyCounts(document) {
       cleaned.push(bookmark);
       continue;
     }
-    let total = Number.isInteger(bookmark.clickCount) && bookmark.clickCount > 0 ? bookmark.clickCount : 0;
-    let slots = 0;
+    /* Each number keeps the name of the counter it came from: a device's `uses` slot, the old `clickCount`, or the
+       single `openCount` a build before slots wrote. Merging is per source, so two devices' counts add and a copy of
+       the same source keeps the larger number. */
+    const firstSeenAt = typeof bookmark.createdAt === 'string' ? bookmark.createdAt : null;
+    const lastSeenAt = typeof bookmark.lastClickedAt === 'string' ? bookmark.lastClickedAt : null;
+    const clickCount = Number.isInteger(bookmark.clickCount) && bookmark.clickCount > 0 ? bookmark.clickCount : 0;
+    if (clickCount > 0) rows.push({ url: bookmark.url, source: 'click', visits: clickCount, firstSeenAt, lastSeenAt });
+    let used = 0;
     if (hasSlots) {
-      for (const count of Object.values(bookmark.uses)) {
-        if (Number.isInteger(count) && count > 0) {
-          total += count;
-          slots += count;
+      for (const [device, count] of Object.entries(bookmark.uses)) {
+        if (typeof device === 'string' && device !== '' && Number.isInteger(count) && count > 0) {
+          rows.push({ url: bookmark.url, source: `uses:${device}`, visits: count, firstSeenAt, lastSeenAt });
+          used += count;
         }
       }
     }
-    if (slots === 0 && Number.isInteger(bookmark.openCount) && bookmark.openCount > 0) {
-      total = Math.max(total, bookmark.openCount);
-    }
-    if (total > 0) {
-      rows.push({
-        url: bookmark.url,
-        visits: total,
-        firstSeenAt: typeof bookmark.createdAt === 'string' ? bookmark.createdAt : null,
-        lastSeenAt: typeof bookmark.lastClickedAt === 'string' ? bookmark.lastClickedAt : null
-      });
+    if (used === 0 && Number.isInteger(bookmark.openCount) && bookmark.openCount > 0) {
+      rows.push({ url: bookmark.url, source: 'open', visits: bookmark.openCount, firstSeenAt, lastSeenAt });
     }
     const {
       uses: _uses,
@@ -4475,8 +4444,23 @@ async function harvestLegacyCounts(document) {
 
   if (rows.length > 0) {
     try {
+      /* A row written before sources existed is the aggregate of the old document's counts for that address. Once
+         the slots are written, the aggregate is dropped when it covers no more than they do; `combineLegacyRows`
+         keeps the larger of the two either way, so a stale aggregate can never be added on top of its own slots. */
+      const existing = await visitStore.legacyAll();
+      const slotTotals = new Map();
+      for (const row of rows) {
+        slotTotals.set(row.url, (slotTotals.get(row.url) ?? 0) + row.visits);
+      }
+      const superseded = existing
+        .filter((row) => row.source === 'legacy' && slotTotals.has(row.url) && slotTotals.get(row.url) >= row.visits)
+        .map((row) => ({ url: row.url, source: 'legacy' }));
+      /* Write the slots first: if that write is refused the aggregate is still there and the document keeps its
+         fields; both present is safe because `combineLegacyRows` takes the larger of the two, never their sum. */
       await visitStore.mergeLegacy(rows);
+      if (superseded.length > 0) await visitStore.removeLegacy(superseded);
       await refreshLegacyRows();
+      scheduleVisitSync();
     } catch {
       /* The local store refused: keep the record as it came so the counts are not lost before they can be kept. */
       return document;
@@ -4568,7 +4552,13 @@ async function profileHistory() {
   for (const row of extensionRows) {
     if (!row || typeof row !== 'object') continue;
     if (Number.isFinite(row.visitedMs)) extensionVisits.push({ url: row.url, visitedMs: row.visitedMs });
-    else if (typeof row.url === 'string') extensionEarlier.push(row);
+    else if (typeof row.url === 'string') {
+      extensionEarlier.push({
+        ...row,
+        source:
+          typeof row.source === 'string' && row.source !== '' ? row.source : `ext:${here}`
+      });
+    }
   }
 
   return normalizeHistory({
@@ -4586,16 +4576,35 @@ async function profileHistory() {
  * person reads afterwards.
  */
 async function restoreHistory(raw) {
-  const history = normalizeHistory(raw);
+  /* A file written before extension rows carried a source gets one before validation, so its counts stay a separate
+     extension slot instead of folding into the old-document aggregate. */
+  const prepared =
+    raw && typeof raw === 'object' && Array.isArray(raw.extension?.earlier)
+      ? {
+          ...raw,
+          extension: {
+            ...raw.extension,
+            earlier: raw.extension.earlier.map((row) =>
+              row && typeof row === 'object' && (typeof row.source !== 'string' || row.source === '')
+                ? { ...row, source: 'ext:backup' }
+                : row
+            )
+          }
+        }
+      : raw;
+  const history = normalizeHistory(prepared);
   const extension = history.extension;
-  const extensionRows = [...extension.earlier, ...extension.visits];
-  if (history.visits.length === 0 && history.earlier.length === 0 && extensionRows.length === 0) return null;
+  const extensionVisits = extension.visits;
+  const extensionEarlier = extension.earlier;
+  const earlierRows = normalizeEarlierRows([...history.earlier, ...extensionEarlier]);
+  if (history.visits.length === 0 && earlierRows.length === 0 && extensionVisits.length === 0) return null;
 
   const here = deviceId();
   const keyOf = (visit) => `${visit.profileId ?? ''}|${visit.url}|${visit.visitedMs}`;
   let addedVisits = 0;
   let duplicateVisits = 0;
   let addedEarlier = 0;
+  let duplicateEarlier = 0;
   let addedExtension = 0;
   let duplicateExtension = 0;
   let skippedExtension = 0;
@@ -4606,15 +4615,32 @@ async function restoreHistory(raw) {
   if (fresh.length > 0) await visitStore.merge(fresh);
   addedVisits += fresh.length;
   duplicateVisits += incoming.length - fresh.length;
-  if (history.earlier.length > 0) {
-    await visitStore.mergeLegacy(history.earlier);
-    addedEarlier += history.earlier.length;
+  if (earlierRows.length > 0) {
+    const held = new Map(
+      (await visitStore.legacyAll().catch(() => [])).map((row) => [`${row.url}\u0000${row.source}`, row])
+    );
+    for (const row of earlierRows) {
+      const beforeRow = held.get(`${row.url}\u0000${row.source}`);
+      if (
+        beforeRow &&
+        beforeRow.visits === row.visits &&
+        (beforeRow.firstSeenAt ?? null) === (row.firstSeenAt ?? null) &&
+        (beforeRow.lastSeenAt ?? null) === (row.lastSeenAt ?? null)
+      ) {
+        duplicateEarlier += 1;
+      } else {
+        addedEarlier += 1;
+      }
+    }
+    await visitStore.mergeLegacy(earlierRows);
   }
 
-  if (extensionRows.length > 0) {
+  if (extensionVisits.length > 0) {
     let reply = null;
     try {
-      reply = await collectorBridge.restore(extensionRows);
+      reply = await collectorBridge.restore(
+        extensionVisits.map((visit) => ({ url: visit.url, visitedMs: visit.visitedMs }))
+      );
     } catch {
       reply = null;
     }
@@ -4623,21 +4649,21 @@ async function restoreHistory(raw) {
       duplicateExtension += Number.isInteger(reply.counts.duplicate) ? reply.counts.duplicate : 0;
       skippedExtension += Number.isInteger(reply.counts.skipped) ? reply.counts.skipped : 0;
     } else {
-      /* No extension here (or one that refused): the rows stay in this page's own stores, so the file still restores
+      /* No extension here (or one that refused): the visits stay in this page's own log, so the file still restores
          both halves of the history on a browser without the companion installed. */
-      const fallback = extension.visits.map((visit) => ({ ...visit, profileId: here }));
+      const fallback = extensionVisits.map((visit) => ({ ...visit, profileId: here }));
       const after = new Set((await visitStore.all().catch(() => [])).map(keyOf));
       const freshFallback = fallback.filter((visit) => !after.has(keyOf(visit)));
       if (freshFallback.length > 0) await visitStore.merge(freshFallback);
-      if (extension.earlier.length > 0) await visitStore.mergeLegacy(extension.earlier);
       addedVisits += freshFallback.length;
       duplicateVisits += fallback.length - freshFallback.length;
-      addedEarlier += extension.earlier.length;
     }
   }
 
+  await refreshLegacyRows().catch(() => {});
+  scheduleVisitSync();
   const added = addedVisits + addedEarlier + addedExtension;
-  const duplicate = duplicateVisits + duplicateExtension;
+  const duplicate = duplicateVisits + duplicateEarlier + duplicateExtension;
   return { added, duplicate, skipped: skippedExtension, earlier: addedEarlier };
 }
 
@@ -4675,12 +4701,24 @@ function visitSyncMetaKey() {
 
 async function readVisitSync() {
   const key = visitSyncMetaKey();
-  if (!key) return { cursors: {}, afterSeq: 0 };
+  if (!key) return { cursors: {}, afterSeq: 0, earlierDigest: '' };
   const saved = await visitStore.meta(key).catch(() => null);
   return {
     cursors: saved && typeof saved.cursors === 'object' && saved.cursors ? saved.cursors : {},
-    afterSeq: Number.isInteger(saved?.afterSeq) ? saved.afterSeq : 0
+    afterSeq: Number.isInteger(saved?.afterSeq) ? saved.afterSeq : 0,
+    earlierDigest: typeof saved?.earlierDigest === 'string' ? saved.earlierDigest : ''
   };
+}
+
+/** Every earlier-count slot this device knows: the stored rows and the extension's pre-visit rows, by source. */
+async function currentEarlierRows() {
+  const stored = await visitStore.legacyAll().catch(() => []);
+  const here = deviceId();
+  const extension = (Array.isArray(collectedExtensionLegacy) ? collectedExtensionLegacy : []).map((row) => ({
+    ...row,
+    source: typeof row.source === 'string' && row.source !== '' ? row.source : `ext:${here}`
+  }));
+  return normalizeEarlierRows([...stored, ...extension]);
 }
 
 async function writeVisitSync(meta) {
@@ -4710,34 +4748,55 @@ async function syncVisits() {
     const meta = await readVisitSync();
     let afterSeq = meta.afterSeq;
     let cursors = meta.cursors;
+    let earlierDigestValue = meta.earlierDigest;
+
+    /* Whether this device had earlier-count changes waiting before it reads the feed. If it did, the push below
+       sends the merged set (including anything just pulled); if not, pulled rows are recorded as already on the
+       server instead of being echoed straight back as a chunk of this device's own. */
+    const pendingEarlierBefore = (await digestEarlierRows(await currentEarlierRows())) !== earlierDigestValue;
+
+    let pulledEarlier = false;
+    let pulledVisits = false;
+    const incomingEarlier = [];
 
     for (let round = 0; round < 20; round += 1) {
       const feed = await sync.pullVisitChunks(afterSeq);
-      if (feed.chunks.length === 0) {
-        if (feed.head <= afterSeq) break;
-        break;
-      }
-      const incoming = [];
+      if (feed.chunks.length === 0) break;
+      const incomingVisits = [];
       for (const chunk of feed.chunks) {
         try {
-          incoming.push(...(await openVisitChunk(state.key, chunk, state.accountId)));
+          const opened = await openFeedChunk(state.key, chunk, state.accountId);
+          if (opened.kind === 'earlier') {
+            incomingEarlier.push(...opened.rows);
+            pulledEarlier = true;
+          } else {
+            incomingVisits.push(...opened.visits);
+          }
         } catch {
           /* A chunk this key cannot open is left unread; the next chunk may still open. */
         }
         if (Number.isInteger(chunk.seq) && chunk.seq > afterSeq) afterSeq = chunk.seq;
       }
-      if (incoming.length > 0) {
-        await visitStore.merge(incoming);
+      if (incomingVisits.length > 0) {
+        await visitStore.merge(incomingVisits);
         collectedVisits = await visitStore.all();
-        /* The vault rows derive their counts from this log, so a pulled chunk redraws the list as well. */
-        if (state.document) render();
-        else renderCollected();
-        if (insightsPageOpen) drawInsights();
+        pulledVisits = true;
       }
       /* A pulled visit is already on the server: moving the cursors past what came in is what stops this device
          from pushing the other device's visits back up as a chunk of its own. */
-      cursors = advanceCursors(cursors, incoming);
+      cursors = advanceCursors(cursors, incomingVisits);
       if (afterSeq >= feed.head || feed.chunks.length < 20) break;
+    }
+
+    if (incomingEarlier.length > 0) {
+      await visitStore.mergeLegacy(incomingEarlier);
+      await refreshLegacyRows();
+    }
+    if (pulledVisits || incomingEarlier.length > 0) {
+      /* The vault rows derive their counts from these logs, so a pulled chunk redraws the list as well. */
+      if (state.document) render();
+      else renderCollected();
+      if (insightsPageOpen) drawInsights();
     }
 
     const all = await visitStore.all();
@@ -4746,10 +4805,27 @@ async function syncVisits() {
       const sealed = await sealVisitChunk(state.key, chunk, state.accountId);
       await sync.pushVisitChunk(sealed);
       cursors = advanceCursors(cursors, chunk);
-      await writeVisitSync({ cursors, afterSeq });
+      await writeVisitSync({ cursors, afterSeq, earlierDigest: earlierDigestValue });
     }
-    if (chunks.length === 0 && (afterSeq !== meta.afterSeq || JSON.stringify(cursors) !== JSON.stringify(meta.cursors))) {
-      await writeVisitSync({ cursors, afterSeq });
+
+    const earlierRows = await currentEarlierRows();
+    const currentDigest = await digestEarlierRows(earlierRows);
+    if (pulledEarlier && !pendingEarlierBefore) {
+      earlierDigestValue = currentDigest;
+    } else if (currentDigest !== earlierDigestValue) {
+      for (const rows of chunkEarlierRows(earlierRows)) {
+        const sealed = await sealEarlierChunk(state.key, rows, state.accountId);
+        await sync.pushVisitChunk(sealed);
+      }
+      earlierDigestValue = currentDigest;
+    }
+
+    if (
+      afterSeq !== meta.afterSeq ||
+      JSON.stringify(cursors) !== JSON.stringify(meta.cursors) ||
+      earlierDigestValue !== meta.earlierDigest
+    ) {
+      await writeVisitSync({ cursors, afterSeq, earlierDigest: earlierDigestValue });
     }
   } catch {
     /* the next tick or unlock tries again */

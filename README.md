@@ -203,9 +203,11 @@ bookmark's own sheet says how many visits its address has and when it was last s
 With sync on, visits travel too, and only as sealed chunks. The page groups unsent visits into chunks of at most
 fifty (`{url, visitedMs, profileId}` each), seals each chunk under the vault key with the account id as associated
 data, and appends it to the account object; another device reads chunks after its cursor and folds them into its own
-visit log. A chunk is immutable once stored: the server gives it a sequence number and keeps it, and never sees an
-address, a visit or a count — only the ciphertext, its length and when it arrived. The log itself stays on the device
-that wrote it; turning sync off leaves it exactly as it is.
+visit log. Earlier-count rows travel the same sealed pipe in their own marked chunks: two profiles' counts for one
+address add, a repeated copy of one source keeps the larger number, and a count written before sources existed is
+never added on top of the slots it covers. A chunk is immutable once stored: the server gives it a sequence number
+and keeps it, and never sees an address, a visit or a count — only the ciphertext, its length and when it arrived.
+The log itself stays on the device that wrote it; turning sync off leaves it exactly as it is.
 
 Both backups carry the collected history of the browser profile beside the vault: the page's visit log, its earlier
 counted rows and the extension's buffer. The sealed format seals that history in its own box under the same

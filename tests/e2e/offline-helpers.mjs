@@ -174,7 +174,7 @@ export async function statusText(page) {
 export async function seedVisits(page, records) {
   await page.evaluate(async (items) => {
     await new Promise((resolve, reject) => {
-      const request = indexedDB.open('bookmarks-visit-log', 3);
+      const request = indexedDB.open('bookmarks-visit-log');
       request.onupgradeneeded = () => {
         const db = request.result;
         if (!db.objectStoreNames.contains('visits')) db.createObjectStore('visits');

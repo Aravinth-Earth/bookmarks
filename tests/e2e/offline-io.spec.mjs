@@ -14,6 +14,7 @@ import {
   settingsRow,
   showList,
   test,
+  unlockVault,
   OFFLINE_URL
 } from './offline-helpers.mjs';
 
@@ -434,4 +435,73 @@ test('an imported file from an older build keeps its stored counts as earlier vi
   await importText(page, { text: payload, choice: 'Merge' });
   await expect(page.locator('#status')).toContainText(/imported 2 bookmarks/i, { timeout: 15_000 });
   await expect.poll(async () => (await rows(page)).find((row) => row.name === 'Counted')?.visits).toBe(801);
+});
+
+test('a version 3 earlier-count row becomes the legacy aggregate, and an old file neither doubles nor lowers it', async ({
+  page
+}) => {
+  test.setTimeout(150_000);
+
+  /* Seed the page's visit database the way the previous build stored earlier counts: one row keyed by address. */
+  await page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const request = indexedDB.open('bookmarks-visit-log', 3);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          for (const name of ['visits', 'meta', 'legacy']) {
+            if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+          }
+        };
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('legacy', 'readwrite');
+          tx.objectStore('legacy').put(
+            {
+              url: 'https://offline.example/old-legacy',
+              visits: 9,
+              firstSeenAt: '2024-01-01T00:00:00.000Z',
+              lastSeenAt: '2025-01-01T00:00:00.000Z'
+            },
+            'https://offline.example/old-legacy'
+          );
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        request.onerror = () => reject(request.error);
+      })
+  );
+
+  const phrase = await createVault(page);
+  await showList(page);
+  await addBookmark(page, { url: 'https://offline.example/old-legacy', name: 'Old legacy' });
+  /* The migrated aggregate is 9, plus the one visit the hand-add wrote: 10. */
+  await expect.poll(async () => (await rows(page))[0]?.visits, { timeout: 15_000 }).toBe(10);
+  await expect(page.locator('#collected-legacy')).toContainText(/9 visits across 1 address/i);
+
+  const oldFile = (count) =>
+    plainExport([{ ...bookmark('Old legacy', 'https://offline.example/old-legacy'), clickCount: count }]);
+
+  /* An old file equal to the aggregate replaces it with its slot at the same total: still 10, not 19. */
+  await importText(page, { text: oldFile(9), choice: 'Merge' });
+  await expect.poll(async () => (await rows(page))[0]?.visits, { timeout: 15_000 }).toBe(10);
+  await expect(page.locator('#collected-legacy')).toContainText(/9 visits across 1 address/i);
+
+  /* A higher count raises the same slot: 12 + 1 visit = 13. */
+  await importText(page, { text: oldFile(12), choice: 'Merge' });
+  await expect.poll(async () => (await rows(page))[0]?.visits, { timeout: 15_000 }).toBe(13);
+  await expect(page.locator('#collected-legacy')).toContainText(/12 visits across 1 address/i);
+
+  /* A lower count does not replace the slot: still 12 + 1. */
+  await importText(page, { text: oldFile(2), choice: 'Merge' });
+  await expect.poll(async () => (await rows(page))[0]?.visits, { timeout: 15_000 }).toBe(13);
+  await expect(page.locator('#collected-legacy')).toContainText(/12 visits across 1 address/i);
+
+  /* The slots are in the version 4 store: a reload and unlock reads the same totals. */
+  await page.reload();
+  await expect(page.locator('#lock-view')).toBeVisible();
+  await unlockVault(page, phrase);
+  await showList(page);
+  await expect.poll(async () => (await rows(page))[0]?.visits, { timeout: 15_000 }).toBe(13);
+  await expect(page.locator('#collected-legacy')).toContainText(/12 visits across 1 address/i);
 });

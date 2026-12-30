@@ -10,7 +10,10 @@
  */
 
 const DB_NAME = 'bookmarks-visit-log';
-const DB_VERSION = 3;
+/* Version 4 keys an earlier-count row by address and source. Version 3 keyed it by address alone; its rows become
+   the legacy aggregate source when the database opens. */
+const DB_VERSION = 4;
+const LEGACY_AGGREGATE = 'legacy';
 const LEGACY_DB = 'bookmarks-visits';
 const VISITS = 'visits';
 const META = 'meta';
@@ -67,13 +70,23 @@ function mergeTimes(existing, added) {
 }
 
 /**
- * The pre-visit counted rows: one record per address (`{url, visits, firstSeenAt, lastSeenAt}`), keyed by the URL.
+ * The pre-visit counted rows: one record per address and source (`{url, source, visits, firstSeenAt, lastSeenAt}`),
+ * keyed by both. Two devices' counts for one address are two rows whose totals add; two copies of the same device's
+ * count share a source and the larger number wins.
  *
- * They come from two places that are the same totals seen twice — the vault's old per-device counts, migrated once
- * from a document that carried them, and any earlier counted row the extension still holds. A row is a total, never
- * a visit: it is kept as one number and never expanded into fabricated times.
+ * `source` names where the count came from: `uses:<device>` / `click` / `open` for the counts an old vault document
+ * carried, `ext:<device>` for an extension's pre-visit rows, and `legacy` for an aggregate written before sources
+ * existed. A row is a total, never a visit: it is kept as one number and never expanded into fabricated times.
  */
-function normaliseLegacyRow(row) {
+export function legacyKeyOf(url, source) {
+  return `${url}\u0000${source}`;
+}
+
+function legacySourceOf(row) {
+  return typeof row?.source === 'string' && row.source !== '' ? row.source : LEGACY_AGGREGATE;
+}
+
+export function normaliseLegacyRow(row) {
   if (!row || typeof row !== 'object') return null;
   const url = typeof row.url === 'string' && row.url !== '' ? row.url : null;
   const visits = Number.isInteger(row.visits) && row.visits > 0 ? row.visits : 0;
@@ -86,20 +99,27 @@ function normaliseLegacyRow(row) {
   }
   return {
     url,
+    source: legacySourceOf(row),
     visits,
     firstSeenAt: typeof row.firstSeenAt === 'string' ? row.firstSeenAt : null,
     lastSeenAt: typeof row.lastSeenAt === 'string' ? row.lastSeenAt : null
   };
 }
 
-function mergeLegacyRow(before, added) {
+export function mergeLegacyRow(before, added) {
   const left = normaliseLegacyRow(before);
   const right = normaliseLegacyRow(added);
   if (left === null) return right;
   if (right === null) return left;
   const first = [left.firstSeenAt, right.firstSeenAt].filter(Boolean).sort()[0] ?? null;
   const last = [left.lastSeenAt, right.lastSeenAt].filter(Boolean).sort().pop() ?? null;
-  return { url: left.url, visits: Math.max(left.visits, right.visits), firstSeenAt: first, lastSeenAt: last };
+  return {
+    url: left.url,
+    source: left.source,
+    visits: Math.max(left.visits, right.visits),
+    firstSeenAt: first,
+    lastSeenAt: last
+  };
 }
 
 function memoryStore() {
@@ -128,13 +148,20 @@ function memoryStore() {
       meta.set(key, value);
     },
     async legacyAll() {
-      return [...legacy.values()];
+      return [...legacy.values()].map((row) => ({ ...row }));
     },
     async mergeLegacy(rows) {
       for (const raw of Array.isArray(rows) ? rows : []) {
         const row = normaliseLegacyRow(raw);
         if (row === null) continue;
-        legacy.set(row.url, mergeLegacyRow(legacy.get(row.url), row));
+        const key = legacyKeyOf(row.url, row.source);
+        legacy.set(key, mergeLegacyRow(legacy.get(key), row));
+      }
+    },
+    async removeLegacy(entries) {
+      for (const entry of Array.isArray(entries) ? entries : [entries]) {
+        const row = normaliseLegacyRow({ ...(typeof entry === 'string' ? { url: entry } : entry), visits: 1 });
+        if (row !== null) legacy.delete(legacyKeyOf(row.url, row.source));
       }
     }
   };
@@ -222,6 +249,27 @@ async function migrateLegacy(provider, merge) {
   }
 }
 
+/**
+ * Re-key the version 3 earlier-count rows (one per address) as the legacy aggregate source. Runs inside the upgrade
+ * transaction: the cursor collects every row first, then the store is cleared and each row written under its new
+ * key before the transaction commits, so a refusal leaves the old rows in place.
+ */
+function migrateLegacyStoreKeys(objectStore) {
+  const collected = [];
+  const cursorRequest = objectStore.openCursor();
+  cursorRequest.onsuccess = () => {
+    const cursor = cursorRequest.result;
+    if (!cursor) {
+      objectStore.clear();
+      for (const [key, value] of collected) objectStore.put(value, key);
+      return;
+    }
+    const row = normaliseLegacyRow(cursor.value);
+    if (row !== null) collected.push([legacyKeyOf(row.url, row.source), row]);
+    cursor.continue();
+  };
+}
+
 export function createVisitStore({ indexedDB: provider = globalThis.indexedDB, name = DB_NAME } = {}) {
   if (!provider) return memoryStore();
 
@@ -231,11 +279,12 @@ export function createVisitStore({ indexedDB: provider = globalThis.indexedDB, n
     if (opening === null) {
       opening = new Promise((resolve, reject) => {
         const req = provider.open(name, DB_VERSION);
-        req.onupgradeneeded = () => {
+        req.onupgradeneeded = (event) => {
           const database = req.result;
           if (!database.objectStoreNames.contains(VISITS)) database.createObjectStore(VISITS);
           if (!database.objectStoreNames.contains(META)) database.createObjectStore(META);
           if (!database.objectStoreNames.contains(LEGACY)) database.createObjectStore(LEGACY);
+          else if (event.oldVersion === 3) migrateLegacyStoreKeys(req.transaction.objectStore(LEGACY));
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
@@ -283,7 +332,7 @@ export function createVisitStore({ indexedDB: provider = globalThis.indexedDB, n
       await done(tx);
     },
 
-    /** The earlier counted rows kept on this device, one per address. */
+    /** The earlier counted rows kept on this device, one per address and source. */
     async legacyAll() {
       const database = await db();
       const tx = database.transaction(LEGACY, 'readonly');
@@ -291,7 +340,7 @@ export function createVisitStore({ indexedDB: provider = globalThis.indexedDB, n
       return (rows ?? []).map(normaliseLegacyRow).filter(Boolean);
     },
 
-    /** Add or raise a counted row: the larger total wins and the wider date range is kept. */
+    /** Add or raise a counted row for one source: the larger total wins and the wider date range is kept. */
     async mergeLegacy(rows) {
       const incoming = (Array.isArray(rows) ? rows : []).map(normaliseLegacyRow).filter(Boolean);
       if (incoming.length === 0) return;
@@ -299,9 +348,23 @@ export function createVisitStore({ indexedDB: provider = globalThis.indexedDB, n
       const tx = database.transaction(LEGACY, 'readwrite');
       const objectStore = tx.objectStore(LEGACY);
       for (const row of incoming) {
-        const before = await request(objectStore.get(row.url));
-        objectStore.put(mergeLegacyRow(before, row), row.url);
+        const key = legacyKeyOf(row.url, row.source);
+        const before = await request(objectStore.get(key));
+        objectStore.put(mergeLegacyRow(before, row), key);
       }
+      await done(tx);
+    },
+
+    /** Remove named counted rows (by address and source), leaving every other source in place. */
+    async removeLegacy(entries) {
+      const list = (Array.isArray(entries) ? entries : [entries])
+        .map((entry) => normaliseLegacyRow({ ...(typeof entry === 'string' ? { url: entry } : entry), visits: 1 }))
+        .filter(Boolean);
+      if (list.length === 0) return;
+      const database = await db();
+      const tx = database.transaction(LEGACY, 'readwrite');
+      const objectStore = tx.objectStore(LEGACY);
+      for (const row of list) objectStore.delete(legacyKeyOf(row.url, row.source));
       await done(tx);
     },
 

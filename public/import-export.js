@@ -270,25 +270,38 @@ function normalizeHistoryEarlier(raw) {
     const url = historyUrl(rawRow.url);
     const count = Number.isInteger(rawRow.visits) && rawRow.visits > 0 ? rawRow.visits : 0;
     if (url === null || count === 0) continue;
+    /* The source names whose count this is: one device's old count and another's share a row only when the source
+       matches, so two profiles sum and a repeated copy of one profile's count keeps the larger number. */
+    const source = typeof rawRow.source === 'string' && rawRow.source !== '' ? rawRow.source : 'legacy';
+    const key = `${url}\u0000${source}`;
     const row = {
       url,
+      source,
       visits: count,
       firstSeenAt: historyStamp(rawRow.firstSeenAt),
       lastSeenAt: historyStamp(rawRow.lastSeenAt)
     };
-    const before = earlier.get(url);
+    const before = earlier.get(key);
     if (!before) {
-      earlier.set(url, row);
+      earlier.set(key, row);
       continue;
     }
-    earlier.set(url, {
+    earlier.set(key, {
       url,
+      source,
       visits: Math.max(before.visits, row.visits),
       firstSeenAt: [before.firstSeenAt, row.firstSeenAt].filter(Boolean).sort()[0] ?? null,
       lastSeenAt: [before.lastSeenAt, row.lastSeenAt].filter(Boolean).sort().pop() ?? null
     });
   }
-  return [...earlier.values()].sort((left, right) => left.url.localeCompare(right.url));
+  return [...earlier.values()].sort(
+    (left, right) => left.url.localeCompare(right.url) || left.source.localeCompare(right.source)
+  );
+}
+
+/** The earlier-count rows of a set of inputs, validated and merged per address and source. */
+export function normalizeEarlierRows(raw) {
+  return normalizeHistoryEarlier(raw);
 }
 
 export function normalizeHistory(raw) {

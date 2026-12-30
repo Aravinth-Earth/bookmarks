@@ -56,8 +56,8 @@ unless one is already answering there (so an existing `python3 -m http.server 87
 |---|---|
 | `offline-helpers.mjs` | the shared harness: fresh browser context per test, create/unlock/lock, settings pane walking, add form, list rows, visit-log seeding |
 | `offline-vault.spec.mjs` | create, normalise, invalid and duplicate refusals, edit and cancel, delete and Undo, pin, search, sort, category filter, pills vs list, view/sort persistence, lock and wrong phrase, no plaintext after lock, settings panes |
-| `offline-visits.spec.mjs` | derived counts from the local visit log, manual and opened visits, reload and unlock, most-used and last-used order, seeded log and malformed records, the insights page, no collection without the extension |
-| `offline-io.spec.mjs` | plain JSON export/import round trip, Replace/Merge, invalid JSON, unsafe schemes skipped, legacy `sites.json`, browser HTML file, sealed backup restore on a new device and merge over a newer list, wrong phrase, non-backup file, clear this device |
+| `offline-visits.spec.mjs` | derived counts from the local visit log, manual and opened visits, reload and unlock, most-used and last-used order, seeded log and malformed records, the insights page, no collection without the extension, an old document's click/uses/open slots adding once each |
+| `offline-io.spec.mjs` | plain JSON export/import round trip, Replace/Merge, invalid JSON, unsafe schemes skipped, legacy `sites.json`, browser HTML file, sealed backup restore on a new device and merge over a newer list, wrong phrase, non-backup file, clear this device, a version 3 earlier-count row upgraded without an old file doubling or lowering it |
 | `offline-collected.spec.mjs` | the extension pointed at the static origin: three fold levels and their rollups, add-to-vault, auto-add, pause, clear, every request staying on the local origin |
 | `offline-backup.spec.mjs` | profile backups carrying both the vault and the collected history in plain and sealed form, restored on a fresh profile, and a second import that doubles nothing |
 | `offline-hardening.spec.mjs` | markup rendered as text, unsafe schemes, link targets and no render fetches, locked page hygiene, own-origin scripts, skip link, control names, focus management and rings, table roles, reduced motion, three viewports, live region, text contrast on the lock screen and list, cold-load timing, 200 bookmarks and 20,000 visits inside budgets |
@@ -68,7 +68,7 @@ unless one is already answering there (so an existing `python3 -m http.server 87
 `local-*.spec.mjs` runs against the real Worker in local mode: `npm run local` on 127.0.0.1:8791 (a loopback request
 plus `LOCAL=true`). It covers what needs the Durable Object — creating an account from a phrase and pushing the first
 sealed copy, a second device loading the server copy with its phrase, visits crossing between the two devices as
-sealed chunks, and turning sync off without losing the local vault.
+sealed chunks, earlier-count slots crossing the same pipe and adding across profiles without doubling, and turning sync off without losing the local vault.
 
 ```sh
 npm run local &                       # in another terminal, on 8791
@@ -101,7 +101,7 @@ or clear `.wrangler/local-state` to start from an empty server.
 | `theme.spec.mjs` | dark regardless of the system setting, a light theme saved by an older build, and the picker |
 | `setup.spec.mjs` | the install link, the consent question, the defaults, "keep it off", and that the question is asked once |
 
-191 tests in twenty-seven files: 84 offline, 4 local-sync, the rest against the full Worker. A full run against
+194 tests in twenty-seven files: 86 offline, 5 local-sync, the rest against the full Worker. A full run against
 `wrangler dev` takes about eight minutes on four workers, about twenty on one (`E2E_WORKERS=1`); the offline suite
 alone is about twelve minutes on one worker and about six on two.
  Every test opens its own browser profile, so running them side by side is safe; the performance

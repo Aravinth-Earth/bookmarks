@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 
 import * as visitsModule from '../public/visits.js';
 import {
+  combineLegacyRows,
   DEFAULT_LEVEL,
   LEVELS,
   ORDERS,
@@ -230,4 +231,45 @@ test('the site-by-time-of-day matrix has the top sites and their four day parts'
   assert.equal(Object.values(parts).reduce((sum, count) => sum + count, 0), 4);
   assert.equal(matrix[1].site, 'kaviya.in');
   assert.equal(siteTimeMatrix(visits, { limit: 1 }).length, 1);
+});
+
+test('earlier-count slots add across devices and never add an aggregate on top of its own slots', () => {
+  const rows = combineLegacyRows(
+    [
+      { url: 'https://mix.example/', source: 'uses:one', visits: 5 },
+      { url: 'https://mix.example/', source: 'uses:two', visits: 3 },
+      { url: 'https://mix.example/', source: 'click', visits: 2 },
+      { url: 'https://mix.example/', source: 'ext:one', visits: 4 },
+      { url: 'https://mix.example/', source: 'ext:two', visits: 1 }
+    ],
+    [{ url: 'https://mix.example/', visits: 6 }, { url: 'https://mix.example/', visits: 2 }],
+    'ext:here'
+  );
+  const total = legacyTotal(rows);
+  assert.equal(total.visits, 10 + 4 + 1 + 6, 'doc slots sum, extension rows add, and the unsourced fallback is one source at max');
+  assert.equal(total.addresses, 1, 'one address per URL even with several source rows');
+
+  /* An aggregate from before sources existed covers the slots it was made from: the larger of the two wins. */
+  const aggregateWithSlots = combineLegacyRows([
+    { url: 'https://old.example/', source: 'legacy', visits: 802 },
+    { url: 'https://old.example/', source: 'uses:one', visits: 500 },
+    { url: 'https://old.example/', source: 'uses:two', visits: 300 },
+    { url: 'https://old.example/', source: 'click', visits: 2 }
+  ]);
+  assert.equal(legacyTotal(aggregateWithSlots).visits, 802, 'the aggregate is not added on top of the slots it covers');
+
+  const newerSlots = combineLegacyRows([
+    { url: 'https://old.example/', source: 'legacy', visits: 802 },
+    { url: 'https://old.example/', source: 'uses:one', visits: 805 }
+  ]);
+  assert.equal(legacyTotal(newerSlots).visits, 805, 'newer slots raise the total, and a smaller aggregate never lowers it');
+
+  /* An extension row for the same address is a separate device's count and adds to the document's total. */
+  const withExtension = combineLegacyRows(
+    [{ url: 'https://old.example/', source: 'legacy', visits: 802 }],
+    [{ url: 'https://old.example/', visits: 5 }],
+    'ext:here'
+  );
+  assert.equal(legacyTotal(withExtension).visits, 807);
+  assert.equal(legacyTotal(combineLegacyRows([{ url: 'javascript:alert(1)', source: 'click', visits: 4 }], [], 'ext:here')).visits, 0);
 });

@@ -56,8 +56,12 @@ function visitKey(visit) {
   return `${visit.profileId ?? ''}|${visit.url}|${visit.visitedMs}`;
 }
 
-function earlierKey(row) {
-  return `${row.url}|${row.visits}|${row.firstSeenAt ?? ''}|${row.lastSeenAt ?? ''}`;
+function earlierSlot(row) {
+  return `${row.url}\u0000${row.source ?? ''}`;
+}
+
+function earlierDigest(row) {
+  return `${row.visits}|${row.firstSeenAt ?? ''}|${row.lastSeenAt ?? ''}`;
 }
 
 /**
@@ -77,12 +81,12 @@ export function compareHistory(backedUp, current) {
   const missingVisits = [...backupVisits.keys()].filter((key) => !liveVisits.has(key));
   const newVisits = [...liveVisits.keys()].filter((key) => !backupVisits.has(key));
 
-  const backupEarlier = new Map(backup.earlier.map((row) => [row.url, row]));
-  const liveEarlier = new Map(live.earlier.map((row) => [row.url, row]));
-  const missingEarlier = [...backupEarlier.keys()].filter((url) => !liveEarlier.has(url));
-  const newEarlier = [...liveEarlier.keys()].filter((url) => !backupEarlier.has(url));
+  const backupEarlier = new Map(backup.earlier.map((row) => [earlierSlot(row), earlierDigest(row)]));
+  const liveEarlier = new Map(live.earlier.map((row) => [earlierSlot(row), earlierDigest(row)]));
+  const missingEarlier = [...backupEarlier.keys()].filter((slot) => !liveEarlier.has(slot));
+  const newEarlier = [...liveEarlier.keys()].filter((slot) => !backupEarlier.has(slot));
   const changedEarlier = [...backupEarlier.keys()].filter(
-    (url) => liveEarlier.has(url) && earlierKey(backupEarlier.get(url)) !== earlierKey(liveEarlier.get(url))
+    (slot) => liveEarlier.has(slot) && backupEarlier.get(slot) !== liveEarlier.get(slot)
   );
 
   const matches =

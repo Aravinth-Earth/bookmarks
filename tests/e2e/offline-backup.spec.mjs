@@ -48,7 +48,7 @@ async function importFile(page, { name = 'backup.json', text, choice = 'Merge' }
 async function seedEarlierRow(page, row) {
   await page.evaluate(async (entry) => {
     await new Promise((resolve, reject) => {
-      const request = indexedDB.open('bookmarks-visit-log', 3);
+      const request = indexedDB.open('bookmarks-visit-log');
       request.onupgradeneeded = () => {
         const db = request.result;
         if (!db.objectStoreNames.contains('visits')) db.createObjectStore('visits');
@@ -57,8 +57,9 @@ async function seedEarlierRow(page, row) {
       };
       request.onsuccess = () => {
         const db = request.result;
+        const source = typeof entry.source === 'string' && entry.source !== '' ? entry.source : 'legacy';
         const tx = db.transaction('legacy', 'readwrite');
-        tx.objectStore('legacy').put(entry, entry.url);
+        tx.objectStore('legacy').put({ ...entry, source }, `${entry.url}\u0000${source}`);
         tx.oncomplete = () => { db.close(); resolve(); };
         tx.onerror = () => reject(tx.error);
       };
@@ -100,6 +101,7 @@ test('a plain backup carries the vault, the visit log and the earlier counts, an
   expect(parsed.history.earlier).toEqual([
     {
       url: 'https://offline.example/earlier',
+      source: 'legacy',
       visits: 7,
       firstSeenAt: '2024-01-01T00:00:00.000Z',
       lastSeenAt: '2025-01-01T00:00:00.000Z'

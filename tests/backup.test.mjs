@@ -25,7 +25,7 @@ const HISTORY = {
     { url: 'https://b.example/', visitedMs: 1_700_000_001_000, profileId: 'p1' }
   ],
   earlier: [
-    { url: 'https://old.example/', visits: 800, firstSeenAt: '2024-01-01T00:00:00.000Z', lastSeenAt: '2025-01-01T00:00:00.000Z' }
+    { url: 'https://old.example/', source: 'legacy', visits: 800, firstSeenAt: '2024-01-01T00:00:00.000Z', lastSeenAt: '2025-01-01T00:00:00.000Z' }
   ],
   extension: { visits: [], earlier: [] }
 };
@@ -80,6 +80,14 @@ test('comparing a backup with the live device reports missing, new and changed d
   assert.equal(changedEarlier.earlier.changed, 1);
   assert.equal(changedEarlier.matches, false);
 
+  /* The same address under another source is a separate count: a backup holding one source is not matched by a
+     device that only has the other. */
+  const otherSource = { ...HISTORY, earlier: [{ ...HISTORY.earlier[0], source: 'uses:other' }] };
+  const bySource = compareHistory(HISTORY, otherSource);
+  assert.equal(bySource.matches, false);
+  assert.equal(bySource.earlier.missingFromCurrent, 1);
+  assert.equal(bySource.earlier.newSinceBackup, 1);
+
   /* An extension row and a page row are the same data to a person, so a row that drained from the buffer into the
      log still matches the backup it came from. */
   const extensionOnly = { ...HISTORY, visits: [], extension: { visits: HISTORY.visits, earlier: [] } };
@@ -89,7 +97,7 @@ test('comparing a backup with the live device reports missing, new and changed d
 test('histories combine without duplicating a visit or shrinking a count', () => {
   const merged = mergeHistories(HISTORY, {
     visits: [HISTORY.visits[0], { url: 'https://c.example/', visitedMs: 1_700_000_002_000, profileId: 'p2' }],
-    earlier: [{ url: 'https://old.example/', visits: 120 }],
+    earlier: [{ url: 'https://old.example/', source: 'legacy', visits: 120 }],
     extension: { visits: [{ url: 'https://ext.example/', visitedMs: 1_700_000_003_000 }], earlier: [] }
   });
   assert.equal(merged.extension.visits.length, 1, 'an extension row stays on the extension side');

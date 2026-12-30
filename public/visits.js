@@ -79,6 +79,7 @@ export function legacyRecord(raw) {
   return {
     url,
     host: hostOf(url),
+    source: typeof raw.source === 'string' && raw.source !== '' ? raw.source : 'legacy',
     visits,
     firstSeenAt: typeof raw.firstSeenAt === 'string' ? raw.firstSeenAt : null,
     lastSeenAt: typeof raw.lastSeenAt === 'string' ? raw.lastSeenAt : null,
@@ -345,17 +346,103 @@ export function displayRows(
  */
 export function legacyTotal(items) {
   const rows = (Array.isArray(items) ? items : []).map(legacyRecord).filter(Boolean);
+  const addresses = new Set();
   let visits = 0;
   let firstMs = null;
   let lastMs = null;
   for (const row of rows) {
     visits += row.visits;
+    addresses.add(row.url);
     const first = row.firstSeenAt ? Date.parse(row.firstSeenAt) : NaN;
     const last = row.lastSeenAt ? Date.parse(row.lastSeenAt) : NaN;
     if (Number.isFinite(first) && (firstMs === null || first < firstMs)) firstMs = first;
     if (Number.isFinite(last) && (lastMs === null || last > lastMs)) lastMs = last;
   }
-  return { visits, addresses: rows.length, firstMs, lastMs, legacy: true };
+  return { visits, addresses: addresses.size, firstMs, lastMs, legacy: true };
+}
+
+/**
+ * Fold stored earlier-count slots and the extension's own earlier rows into the rows the page draws and counts.
+ *
+ * Counts kept under one address and source keep the larger total and the wider date range. The old document's
+ * counts (`uses:<device>`, `click`, `open`) and the `legacy` aggregate written before sources existed describe the
+ * same history: the aggregate covers the slots, so the two are combined as the larger of the slot sum and the
+ * aggregate, never added together. An extension row (`ext:<device>`) or any other source is a separate device's
+ * count and adds to the total.
+ */
+export function combineLegacyRows(stored, extension, extensionFallbackSource = 'ext:local') {
+  const slots = new Map();
+
+  const add = (raw, fallbackSource) => {
+    if (!raw || typeof raw !== 'object') return;
+    const url = canonicalUrl(raw.url);
+    if (typeof url !== 'string' || url === '' || linkOf(url) === null) return;
+    const visits = Number.isInteger(raw.visits) && raw.visits > 0 ? raw.visits : 0;
+    if (visits === 0) return;
+    const source = typeof raw.source === 'string' && raw.source !== '' ? raw.source : fallbackSource;
+    const key = `${url}\u0000${source}`;
+    const row = {
+      url,
+      source,
+      visits,
+      firstSeenAt: typeof raw.firstSeenAt === 'string' ? raw.firstSeenAt : null,
+      lastSeenAt: typeof raw.lastSeenAt === 'string' ? raw.lastSeenAt : null
+    };
+    const before = slots.get(key);
+    if (before === undefined) {
+      slots.set(key, row);
+      return;
+    }
+    slots.set(key, {
+      url,
+      source,
+      visits: Math.max(before.visits, row.visits),
+      firstSeenAt: [before.firstSeenAt, row.firstSeenAt].filter(Boolean).sort()[0] ?? null,
+      lastSeenAt: [before.lastSeenAt, row.lastSeenAt].filter(Boolean).sort().pop() ?? null
+    });
+  };
+
+  for (const row of Array.isArray(stored) ? stored : []) add(row, 'legacy');
+  for (const row of Array.isArray(extension) ? extension : []) add(row, extensionFallbackSource);
+
+  const byUrl = new Map();
+  for (const row of slots.values()) {
+    if (!byUrl.has(row.url)) byUrl.set(row.url, []);
+    byUrl.get(row.url).push(row);
+  }
+
+  const out = [];
+  for (const [url, rows] of byUrl) {
+    let aggregate = 0;
+    let documentSlots = 0;
+    let firstSeenAt = null;
+    let lastSeenAt = null;
+    const other = [];
+    const widen = (row) => {
+      if (row.firstSeenAt && (firstSeenAt === null || row.firstSeenAt < firstSeenAt)) firstSeenAt = row.firstSeenAt;
+      if (row.lastSeenAt && (lastSeenAt === null || row.lastSeenAt > lastSeenAt)) lastSeenAt = row.lastSeenAt;
+    };
+    for (const row of rows) {
+      if (row.source === 'legacy') {
+        aggregate = Math.max(aggregate, row.visits);
+        widen(row);
+      } else if (row.source === 'click' || row.source === 'open' || row.source.startsWith('uses:')) {
+        documentSlots += row.visits;
+        widen(row);
+      } else {
+        other.push(row);
+      }
+    }
+    const fromDocument = Math.max(aggregate, documentSlots);
+    if (fromDocument > 0) {
+      out.push({ url, source: 'doc', visits: fromDocument, firstSeenAt, lastSeenAt });
+    }
+    for (const row of other.sort((left, right) => left.source.localeCompare(right.source))) {
+      out.push({ ...row });
+    }
+  }
+
+  return out.sort((left, right) => left.url.localeCompare(right.url) || left.source.localeCompare(right.source));
 }
 
 /** The ranges the insights view offers, and the UTC start of each. `all` has no floor. */

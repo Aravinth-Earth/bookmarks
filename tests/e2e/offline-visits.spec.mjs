@@ -362,3 +362,79 @@ test('the older page visit database is folded into the new log once and then rem
   await unlockVault(page, phrase);
   await expect.poll(async () => (await rows(page))[0].visits).toBe(4);
 });
+
+test('an old document adds a click count and a legacy open count, once each, without stacking slots', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto(`${OFFLINE_URL}/`);
+
+  const phrase = await page.evaluate(async () => {
+    const cryptoModule = await import('/crypto.js');
+    const strong = cryptoModule.generateStrongPhrase();
+    const derived = await cryptoModule.deriveAccount(strong, { kdf: 'argon2id' });
+    const make = (id, name, extra) => ({
+      id,
+      url: `https://offline.example/${id}`,
+      hostname: 'offline.example',
+      origin: 'https://offline.example',
+      name,
+      category: '',
+      search: '',
+      pinned: false,
+      hideLabel: false,
+      icon: null,
+      color: null,
+      createdAt: '2024-01-01T00:00:00.000Z',
+      updatedAt: '2025-02-01T00:00:00.000Z',
+      ...extra
+    });
+    const document = {
+      schema: 1,
+      bookmarks: [
+        /* The old model counted clickCount and the legacy openCount as separate slots: 3 + 4 = 7. */
+        make('sum', 'Sum', { clickCount: 3, openCount: 4 }),
+        /* A device slot and the click count are separate too: 1 + 2 + 3 = 6. */
+        make('slots', 'Slots', { clickCount: 1, uses: { deviceA: 2, deviceB: 3 } }),
+        /* A uses object whose slots are all zero leaves the legacy open count standing: 5. */
+        make('zero-uses', 'Zero uses', { uses: { deviceA: 0 }, openCount: 5 })
+      ],
+      tombstones: [],
+      prefs: { iconOnly: false }
+    };
+    const sealed = await cryptoModule.sealVault(derived.vaultKey, document, derived.accountId, 1);
+    await new Promise((resolve, reject) => {
+      const request = indexedDB.open('bookmarks', 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains('vault')) db.createObjectStore('vault');
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction('vault', 'readwrite');
+        tx.objectStore('vault').put(
+          { accountId: derived.accountId, sealed, version: 1, updatedAt: Date.now(), kdf: 'argon2id' },
+          'document'
+        );
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = () => reject(tx.error);
+      };
+      request.onerror = () => reject(request.error);
+    });
+    return strong;
+  });
+
+  await page.reload();
+  await expect(page.locator('#lock-view')).toBeVisible();
+  await unlockVault(page, phrase);
+  await showList(page);
+  await expect.poll(async () => (await rows(page)).length).toBe(3);
+  const byName = async () => Object.fromEntries((await rows(page)).map((row) => [row.name, row.visits]));
+  await expect.poll(byName).toEqual({ Sum: 7, Slots: 6, 'Zero uses': 5 });
+  await expect(page.locator('#collected-legacy')).toContainText(/18 visits across 3 addresses/i);
+
+  /* Reopening the same document does not write the slots twice or strip them into an aggregate. */
+  await page.reload();
+  await expect(page.locator('#lock-view')).toBeVisible();
+  await unlockVault(page, phrase);
+  await showList(page);
+  await expect.poll(byName).toEqual({ Sum: 7, Slots: 6, 'Zero uses': 5 });
+});

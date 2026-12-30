@@ -8,8 +8,11 @@
  */
 
 import { open, seal } from './crypto.js';
+import { normalizeEarlierRows } from './import-export.js';
 
 export const VISIT_CHUNK_SIZE = 50;
+/* Earlier-count rows travel the same sealed pipe in their own chunks: one source's total for one address each. */
+export const EARLIER_CHUNK_SIZE = 50;
 
 /** The associated data a visit chunk is sealed under: the account, never a chunk's own number. */
 export function visitsAssociated(accountId) {
@@ -31,9 +34,7 @@ export async function sealVisitChunk(key, visits, accountId) {
   return seal(key, body, visitsAssociated(accountId));
 }
 
-/** Open one sealed chunk, or throw when the key, the account or the ciphertext is wrong. */
-export async function openVisitChunk(key, sealed, accountId) {
-  const value = await open(key, sealed, visitsAssociated(accountId));
+function normaliseVisitValues(value) {
   if (!Array.isArray(value)) throw new Error('bookmarks: a visit chunk carries a list');
   return value
     .filter((visit) => visit && typeof visit.url === 'string' && Number.isFinite(visit.visitedMs))
@@ -42,6 +43,49 @@ export async function openVisitChunk(key, sealed, accountId) {
       visitedMs: visit.visitedMs,
       profileId: typeof visit.profileId === 'string' ? visit.profileId : ''
     }));
+}
+
+/** Open one sealed visit chunk, or throw when the key, the account or the ciphertext is wrong. */
+export async function openVisitChunk(key, sealed, accountId) {
+  const value = await open(key, sealed, visitsAssociated(accountId));
+  return normaliseVisitValues(value);
+}
+
+/** Seal one chunk of earlier-count rows under the vault key, marked so a reader knows which list it carries. */
+export async function sealEarlierChunk(key, rows, accountId) {
+  return seal(key, { kind: 'earlier', rows: normalizeEarlierRows(rows) }, visitsAssociated(accountId));
+}
+
+/**
+ * Open one sealed chunk of the shared feed, whichever list it carries: a visit list (the original array shape) or a
+ * marked earlier-count list. A chunk this reader cannot understand is a refusal, never a partial read.
+ */
+export async function openFeedChunk(key, sealed, accountId) {
+  const value = await open(key, sealed, visitsAssociated(accountId));
+  if (Array.isArray(value)) return { kind: 'visits', visits: normaliseVisitValues(value) };
+  if (value && typeof value === 'object' && value.kind === 'earlier' && Array.isArray(value.rows)) {
+    return { kind: 'earlier', rows: normalizeEarlierRows(value.rows) };
+  }
+  if (value && typeof value === 'object' && value.kind === 'visits' && Array.isArray(value.visits)) {
+    return { kind: 'visits', visits: normaliseVisitValues(value.visits) };
+  }
+  throw new Error('bookmarks: a visit chunk carries a list');
+}
+
+/** Split earlier-count rows into chunks of at most `size`, deterministic so a retry sends the same groups. */
+export function chunkEarlierRows(rows, size = EARLIER_CHUNK_SIZE) {
+  const list = normalizeEarlierRows(rows);
+  const chunks = [];
+  const step = Number.isInteger(size) && size > 0 ? size : EARLIER_CHUNK_SIZE;
+  for (let at = 0; at < list.length; at += step) chunks.push(list.slice(at, at + step));
+  return chunks;
+}
+
+/** A digest of the earlier rows, so a device can tell whether it has new or changed counts to send. */
+export async function digestEarlierRows(rows) {
+  const data = new TextEncoder().encode(JSON.stringify(normalizeEarlierRows(rows)));
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /** The visits a set of per-profile cursors has not sent yet, oldest first. */

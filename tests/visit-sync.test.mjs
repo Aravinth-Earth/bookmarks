@@ -12,11 +12,16 @@ import { createHash } from 'node:crypto';
 import { keyFromBytes } from '../public/crypto.js';
 import { createVisitStore } from '../public/visit-store.js';
 import {
+  EARLIER_CHUNK_SIZE,
   VISIT_CHUNK_SIZE,
   advanceCursors,
+  chunkEarlierRows,
   chunkVisits,
+  digestEarlierRows,
+  openFeedChunk,
   openVisitChunk,
   pendingVisits,
+  sealEarlierChunk,
   sealVisitChunk
 } from '../public/visit-sync.js';
 import { Vault } from '../src/vault.js';
@@ -194,4 +199,62 @@ test('a vault sealed with argon2id (no PBKDF2 count) is accepted, and a nonsense
   const bad = await vault.fetch(request('/vault', body(1_000)));
   assert.equal(bad.status, 400);
   assert.equal((await bad.json()).error, 'bad_iterations');
+});
+
+test('earlier counts travel in marked sealed chunks that open only under the same key and account', async () => {
+  const key = await keyFromBytes(KEY_BYTES);
+  const rows = [
+    { url: 'https://a.example/', source: 'uses:one', visits: 500, firstSeenAt: '2024-01-01T00:00:00.000Z' },
+    { url: 'https://a.example/', source: 'uses:two', visits: 300 },
+    { url: 'https://a.example/', visits: 9 },
+    { url: 'javascript:alert(1)', source: 'click', visits: 5 }
+  ];
+  const sealed = await sealEarlierChunk(key, rows, ACCOUNT);
+  assert.equal(sealed.ct.includes('a.example'), false, 'no address in the clear');
+
+  const opened = await openFeedChunk(key, sealed, ACCOUNT);
+  assert.equal(opened.kind, 'earlier');
+  assert.deepEqual(
+    opened.rows.map((row) => [row.source, row.visits]),
+    [
+      ['legacy', 9],
+      ['uses:one', 500],
+      ['uses:two', 300]
+    ],
+    'the unsourced count reads as the legacy source and a bad URL is dropped'
+  );
+
+  await assert.rejects(() => openFeedChunk(key, sealed, 'b'.repeat(64)), 'another account refuses the chunk');
+  const otherKey = await keyFromBytes(Buffer.alloc(32, 9).toString('base64url'));
+  await assert.rejects(() => openFeedChunk(otherKey, sealed, ACCOUNT), 'another key refuses the chunk');
+  await assert.rejects(() => openVisitChunk(key, sealed, ACCOUNT), /carries a list/, 'the old visit reader refuses a marked chunk');
+
+  /* A visit chunk keeps its original array shape and still opens through the shared reader. */
+  const visits = [at(1_700_000_000_000), at(1_700_000_001_000)];
+  const visitSealed = await sealVisitChunk(key, visits, ACCOUNT);
+  const feed = await openFeedChunk(key, visitSealed, ACCOUNT);
+  assert.deepEqual(feed, { kind: 'visits', visits });
+  assert.deepEqual(await openVisitChunk(key, visitSealed, ACCOUNT), visits);
+});
+
+test('earlier rows chunk deterministically and their digest changes only when the counts change', async () => {
+  const rows = Array.from({ length: 120 }, (_, index) => ({
+    url: `https://site${String(index).padStart(3, '0')}.example/`,
+    source: 'uses:one',
+    visits: index + 1
+  }));
+  const chunks = chunkEarlierRows(rows);
+  assert.equal(EARLIER_CHUNK_SIZE, 50);
+  assert.deepEqual(chunks.map((chunk) => chunk.length), [50, 50, 20]);
+  assert.deepEqual(chunkEarlierRows([...rows].reverse()), chunks, 'input order does not change the chunks');
+
+  const a = await digestEarlierRows(rows);
+  const b = await digestEarlierRows([...rows].reverse());
+  assert.equal(a, b, 'the digest is order-independent');
+  const changed = rows.map((row, index) => (index === 0 ? { ...row, visits: row.visits + 1 } : row));
+  assert.notEqual(await digestEarlierRows(changed), a, 'a changed count changes the digest');
+  assert.match(a, /^[0-9a-f]{64}$/);
+
+  const duplicate = await digestEarlierRows([...rows, rows[0]]);
+  assert.equal(duplicate, a, 'a repeated row does not change the digest');
 });

@@ -100,3 +100,36 @@ test('earlier counted rows are kept once per address, the larger total wins, and
   await store.clear();
   assert.deepEqual(await store.legacyAll(), []);
 });
+
+test('earlier counts are keyed by address and source, and removing one source leaves the others', async () => {
+  const store = createVisitStore({ indexedDB: null });
+  await store.mergeLegacy([
+    { url: 'https://a.example/', source: 'uses:one', visits: 5, firstSeenAt: '2024-01-01T00:00:00.000Z' },
+    { url: 'https://a.example/', source: 'uses:two', visits: 3, lastSeenAt: '2025-01-01T00:00:00.000Z' },
+    { url: 'https://a.example/', source: 'uses:one', visits: 7, lastSeenAt: '2025-06-01T00:00:00.000Z' },
+    /* A row with no source is the aggregate an earlier build wrote; a non-string source is not trusted. */
+    { url: 'https://a.example/', visits: 2 },
+    { url: 'https://a.example/', source: 42, visits: 9 },
+    { url: 'https://b.example/', source: 'ext:one', visits: 4 },
+    { url: 'https://zero.example/', source: 'uses:one', visits: 0 },
+    { url: 'not a url', source: 'uses:one', visits: 5 }
+  ]);
+
+  let rows = await store.legacyAll();
+  const summary = rows
+    .map((row) => [row.url, row.source, row.visits])
+    .sort((left, right) => left.join('|').localeCompare(right.join('|')));
+  assert.deepEqual(summary, [
+    ['https://a.example/', 'legacy', 9],
+    ['https://a.example/', 'uses:one', 7],
+    ['https://a.example/', 'uses:two', 3],
+    ['https://b.example/', 'ext:one', 4]
+  ]);
+  assert.equal(rows.find((row) => row.source === 'uses:one').lastSeenAt, '2025-06-01T00:00:00.000Z');
+
+  /* Removing only the aggregate keeps every slot; a missing row removes nothing. */
+  await store.removeLegacy([{ url: 'https://a.example/', source: 'legacy' }, { url: 'https://missing.example/', source: 'legacy' }]);
+  rows = await store.legacyAll();
+  assert.deepEqual(rows.map((row) => row.source).sort(), ['ext:one', 'uses:one', 'uses:two']);
+  assert.equal(rows.filter((row) => row.url === 'https://a.example/').reduce((sum, row) => sum + row.visits, 0), 10);
+});
