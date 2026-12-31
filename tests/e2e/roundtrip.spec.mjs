@@ -36,7 +36,7 @@ test('a vault, a collected page, a backup, a wiped device, and the same vault ba
   await visit(context, '/journey');
   await expectCollectedCount(page, 1);
   await page.locator('#view-toggle').click();
-  await page.locator('#collected-list .row[data-kind="page"] [data-action=collect]').first().click();
+  await page.locator('#collected-list .row[data-kind="site"] [data-action=collect-site]').first().click();
   await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(2);
 
   /* Export: the sealed backup is a download, so it is captured rather than found in a folder. */

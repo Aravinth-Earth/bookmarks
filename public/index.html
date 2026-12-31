@@ -282,30 +282,41 @@
             <p id="vault-status" class="vault-status" role="status" aria-live="polite"></p>
             <button id="icon-suggestion" class="button button-quiet icon-suggestion" type="button" hidden></button>
 
-            <p id="view-hint" class="view-hint" hidden>
-                <span id="view-hint-pills" data-i18n-html>This view opens pages. To edit or delete, switch the view to <strong>List</strong>.</span>
-                <span id="view-hint-manual" hidden data-i18n-html>Drag a row to reorder, or press Alt+↑/↓ on a focused row. This order stays on this device.</span>
-            </p>
+            <div class="section-head">
+                <h2 id="vault-title" class="section-title">Bookmarks</h2>
+                <button id="vault-toggle" class="collapse-toggle" type="button" aria-expanded="true" aria-controls="vault-body" aria-label="Collapse bookmarks"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+            </div>
+            <div id="vault-body">
+                <p id="view-hint" class="view-hint" hidden>
+                    <span id="view-hint-pills" data-i18n-html>This view opens pages. To edit or delete, switch the view to <strong>List</strong>.</span>
+                    <span id="view-hint-manual" hidden data-i18n-html>Drag a row to reorder, or press Alt+↑/↓ on a focused row. This order stays on this device.</span>
+                </p>
 
-            <ul id="list" class="list" aria-label="Bookmarks"></ul>
+                <ul id="list" class="list" aria-label="Bookmarks"></ul>
 
-            <p id="empty" class="empty" hidden></p>
+                <p id="empty" class="empty" hidden></p>
+            </div>
 
             <section id="collected" class="collected" aria-labelledby="collected-title" hidden>
-                <h2 id="collected-title" class="collected-title">
-                    Collected on this device
-                    <span id="collected-count" class="collected-count"></span>
-                </h2>
-                <p class="view-hint" id="collected-hint" data-i18n-html>Kept by the browser extension: one row per visit with its address and time. Visits stay in this browser until you add them. The <strong>⋯</strong> menu on a row can remove it.</p>
-
-                <div id="collected-bar" class="collected-bar" role="group" aria-label="Selected collected links" hidden>
-                    <span id="collected-bar-count" class="collected-bar-count"></span>
-                    <button id="collected-add" class="button button-primary" type="button">Add to vault</button>
-                    <button id="collected-dismiss" class="button button-quiet" type="button">Dismiss</button>
+                <div class="section-head">
+                    <h2 id="collected-title" class="collected-title">
+                        Collected on this device
+                        <span id="collected-count" class="collected-count"></span>
+                    </h2>
+                    <button id="collected-toggle" class="collapse-toggle" type="button" aria-expanded="true" aria-controls="collected-body" aria-label="Collapse collected links"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
                 </div>
+                <div id="collected-body">
+                    <p class="view-hint" id="collected-hint" data-i18n-html>Kept by the browser extension: one row per visit with its address and time. Visits stay in this browser until you add them. The <strong>⋯</strong> menu on a row can remove it.</p>
 
-                <ul id="collected-list" class="list collected-list" data-view="pills" aria-label="Collected links"></ul>
-                <p id="collected-legacy" class="view-hint" hidden></p>
+                    <div id="collected-bar" class="collected-bar" role="group" aria-label="Selected collected links" hidden>
+                        <span id="collected-bar-count" class="collected-bar-count"></span>
+                        <button id="collected-add" class="button button-primary" type="button">Add to vault</button>
+                        <button id="collected-dismiss" class="button button-quiet" type="button">Dismiss</button>
+                    </div>
+
+                    <ul id="collected-list" class="list collected-list" data-view="pills" aria-label="Collected links"></ul>
+                    <p id="collected-legacy" class="view-hint" hidden></p>
+                </div>
             </section>
         </section>
 
