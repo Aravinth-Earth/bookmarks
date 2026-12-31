@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Bookmarks — end-to-end encrypted, local-first bookmark vault at bookmarks.332321.xyz",
+  "description": "Bookmarks \u2014 end-to-end encrypted, local-first bookmark vault at bookmarks.332321.xyz",
   "license": "AGPL-3.0-or-later",
   "scripts": {
     "dev": "wrangler dev",
@@ -15,7 +15,9 @@
     "test:e2e:install": "playwright install chromium",
     "extension:dev": "node scripts/dev-extension.mjs",
     "package:extension": "node scripts/package-extension.mjs",
-    "package:extension:firefox": "node scripts/package-extension.mjs --browser firefox"
+    "package:extension:firefox": "node scripts/package-extension.mjs --browser firefox",
+    "test:e2e:offline": "playwright test --config playwright.offline.config.mjs",
+    "test:e2e:local": "playwright test --config playwright.local.config.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0",

@@ -117,7 +117,7 @@ function centralHeader(nameBuffer, data, crc, offset) {
 const FIREFOX_ID = 'bookmarks-collected-links@332321.xyz';
 const FIREFOX_MIN_VERSION = '115.0';
 
-function firefoxManifest(manifest) {
+export function firefoxManifest(manifest) {
   const next = structuredClone(manifest);
   next.background = { scripts: ['background.js'], type: 'module' };
   delete next.minimum_chrome_version;

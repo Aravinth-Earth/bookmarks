@@ -7,38 +7,29 @@
  * `textContent`, because the vault is user data and a bookmark name must never be markup.
  */
 
+import { t, localizePage } from './i18n.js';
 import {
   SEARCH_CLEAR_DELAY_MS,
-  activityEvent,
   addBookmark,
-  appendActivity,
   categoryKey,
-  changedSlot,
   collectedIconFor,
   createDocument,
   deleteBookmark,
   filterBookmarks,
-  fitActivity,
+  fitDocument,
   fitIconTries,
   listCategories,
-  MAX_BOOKMARKS,
   MAX_CATEGORY_LENGTH,
   MAX_URL_LENGTH,
   mergeDocuments,
-  normaliseActivity,
   normaliseCategory,
   normalizeManualOrder,
   normalizeUrl,
-  recordClick,
-  recordOpenHere,
   searchNarrowsList,
   setBookmarkIcon,
   sortBookmarks,
-  recordUses,
   togglePin,
   updateBookmark,
-  useCount,
-  useSplit,
   withCollectedIcon
 } from './bookmarks.js';
 import {
@@ -84,27 +75,33 @@ import {
 import { createVault, indexedDbAdapter } from './vault.js';
 import {
   MAX_IMPORT_BYTES,
+  PROFILE_PLAIN_FORMAT,
+  PROFILE_SEALED_FORMAT,
   exportBrowserBookmarks,
-  exportPlain,
-  exportSealed,
+  exportPlainProfile,
+  exportSealedProfile,
   importBrowserBookmarks,
   importPlain,
   linkHref,
   mergeInto,
-  parseSealed,
+  normalizeEarlierRows,
+  normalizeHistory,
+  parseSealedBackup,
   sanitizeDocument
 } from './import-export.js';
+import { compareHistory, openHistory, sealHistory } from './backup.js';
 import { tileFor } from './tiles.js';
 import { applyIcons, isDataIcon, localIconsOf } from './icon-local.js';
 import { createIconStore } from './icon-store.js';
-import { activityFor, mergeActivity, stripActivity } from './activity-local.js';
-import { createLocalLog } from './local-log.js';
 import { OUTCOME_VALUE, fetchIconOutcome, fetchPageTitle, isAnswer, retryDelayMs, stampAnswers, sweepHosts, ICON_RETRY_ATTEMPTS } from './icons.js';
 import { SyncClient, SyncError, describeSyncFailure } from './sync.js';
+import { advanceCursors, chunkEarlierRows, chunkVisits, digestEarlierRows, openFeedChunk, sealEarlierChunk, sealVisitChunk } from './visit-sync.js';
 import { DEFAULT_VIEW, VIEW_NAMES, isView, nextView, viewToggleState } from './views.js';
 import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp } from './stamps.js';
-import { createBridge, isSnapshot } from './collector.js';
-import { DEFAULT_ORDER, ORDERS, addressLabel, barState, exclusionValue, fold, openCounts, siteOf, summarise } from './collected.js';
+import { createBridge, isLegacySnapshot, isSnapshot } from './collector.js';
+import { DEFAULT_ORDER, ORDERS, addressLabel, barState, canonicalUrl, siteOf } from './collected.js';
+import { createVisitStore, deleteLegacyVisitDatabase, readLegacyVisitRows } from './visit-store.js';
+import { DAY_PARTS, combineLegacyRows, deltaSummary, displayRows, findSurprise, foldVisits, inRange, legacyTotal, movers, profileSplit, rediscover, rhythmHeatmap, routines, saveWorthy, siteTimeMatrix, summariseVisits } from './visits.js';
 
 /* Domain events: what a click cannot describe. One funnel per page module; the guard stays here so
    no call site has to repeat it and no call site can name a bookmark, a phrase or a file. */
@@ -115,6 +112,8 @@ function track(n, v) {
     /* A blocked counter must never break the vault. */
   }
 }
+
+localizePage(document);
 
 const store = createVault(indexedDbAdapter());
 
@@ -147,27 +146,17 @@ let pausedNow = pausedUntil();
    memory for rendering, written back when the document changes. A device that cannot store them draws lettered tiles. */
 const iconStore = createIconStore();
 let localIcons = { icons: {}, collected: {}, tries: {} };
+/* Bumped whenever this device is cleared. The icon maps are read asynchronously at boot; a read that finishes after a
+   clear must not write its old stamps (or the icon-cache version) back onto a device that was just emptied. */
+let deviceEpoch = 0;
 
-/* The activity log is this device's too: the counts are sealed and sync, the lines that explain them stay here. */
-const localLog = createLocalLog();
-let localActivity = [];
-
-async function loadLocalActivity() {
-  localActivity = await localLog.read().catch(() => []);
-}
-
-/** Keep the device's copy in step with the document it is drawing, and write it. */
-function rememberActivity() {
-  if (!state.document) return Promise.resolve();
-  localActivity = mergeActivity(localActivity, state.document.activity);
-  return localLog.write(localActivity).catch(() => null);
-}
-
-const iconsReady = Promise.all([loadLocalIcons(), loadLocalActivity()]);
+const iconsReady = loadLocalIcons();
 
 async function loadLocalIcons() {
+  const epoch = deviceEpoch;
   try {
     const [icons, collected, tries] = await Promise.all([iconStore.icons(), iconStore.collected(), iconStore.tries()]);
+    if (epoch !== deviceEpoch) return;
     /* The retry map is pruned where it is read, not when a sweep next writes it: a map from a build that kept plaintext
        hostnames here survived every save (it was applied into the in-memory document and written back), so the names it
        was meant to remove stayed on the device until an icon was fetched. */
@@ -192,9 +181,11 @@ async function loadLocalIcons() {
       }
     }
     if (pruned.dropped > 0) {
-      void iconStore
-        .remember({ icons: localIcons.icons, collected: localIcons.collected, tries: localIcons.tries })
-        .catch(() => null);
+      if (epoch === deviceEpoch) {
+        void iconStore
+          .remember({ icons: localIcons.icons, collected: localIcons.collected, tries: localIcons.tries })
+          .catch(() => null);
+      }
     }
   } catch {
     /* No store: the list still works, with letters instead of pictures. */
@@ -369,7 +360,6 @@ const addCancel = $('add-cancel');
 const addUrl = $('add-url');
 const addName = $('add-name');
 const addCategory = $('add-category');
-const addStart = $('add-start');
 const list = $('list');
 const empty = $('empty');
 const viewHint = $('view-hint');
@@ -380,14 +370,21 @@ const collectedList = $('collected-list');
 const collectedCount = $('collected-count');
 const collectedBar = $('collected-bar');
 const collectedBarCount = $('collected-bar-count');
-const collectedScope = $('collected-scope');
 const collectedAddButton = $('collected-add');
 const collectedDismissButton = $('collected-dismiss');
-const collectedExcludeButton = $('collected-exclude');
+const collectedLevel = $('collected-level');
+const collectedLegacy = $('collected-legacy');
+const collectedLegacyList = $('collected-legacy-rows');
+const collectedHint = $('collected-hint');
+const insightsButton = $('insights-button');
+const insightsView = $('insights-view');
+const insightsBody = $('insights-body');
+const insightsBack = $('insights-back');
 const vaultStatus = $('vault-status');
 const status = $('status');
 const syncRefusal = $('sync-refusal');
 const syncRefusalDismiss = $('sync-refusal-dismiss');
+const collectorOutdatedNotice = $('collector-outdated');
 
 /* ------------------------------------------------------------------ appearance */
 
@@ -440,10 +437,12 @@ function writeManualOrder(ids) {
   writePref(MANUAL_ORDER_KEY, JSON.stringify(ids));
 }
 
-const MANUAL_HINT_TEXT =
-  'Drag a row to reorder, or press Alt+↑/↓ on a focused row. This order stays on this device.';
-const GROUPED_MANUAL_HINT_TEXT =
-  'Drag a row to reorder inside its category, or press Alt+↑/↓ on a focused row. This order stays on this device.';
+const MANUAL_HINT_TEXT = t(
+  'Drag a row to reorder, or press Alt+↑/↓ on a focused row. This order stays on this device.'
+);
+const GROUPED_MANUAL_HINT_TEXT = t(
+  'Drag a row to reorder inside its category, or press Alt+↑/↓ on a focused row. This order stays on this device.'
+);
 
 /** Show the hint that matches the view and the sort: drag advice in Manual, edit advice in pills. */
 function updateViewHint(count) {
@@ -468,10 +467,14 @@ function categoryFilterKey() {
 function createCategoryCombo(input, menu) {
   let options = [];
   let active = -1;
-  const scope = input.parentElement;
 
   function onOutsidePointerDown(event) {
-    if (!scope.contains(event.target)) close();
+    /* Read the wrapper as it stands, not as it was when the combo was made: the edit sheet builds the input before
+       it sits inside its wrapper, so a captured parent is null there and every press — including one on the combo's
+       own option — looked outside. A detached input or menu still closes rather than throwing. */
+    const wrapper = input.parentElement;
+    const inside = (wrapper !== null && wrapper.contains(event.target)) || (menu.contains?.(event.target) ?? false);
+    if (!inside) close();
   }
 
   function categoryLabels() {
@@ -486,7 +489,7 @@ function createCategoryCombo(input, menu) {
       .filter((label) => !needle || label.toLowerCase().includes(needle))
       .map((label) => ({ value: label, label, fresh: false }));
     if (needle && !existing.some((label) => label.toLowerCase() === needle)) {
-      options.push({ value: query, label: `Create “${query}”`, fresh: true });
+      options.push({ value: query, label: t("Create “${query}”", ["Create “", "”"], [query]), fresh: true });
     }
     if (active >= options.length) active = options.length - 1;
     menu.replaceChildren(
@@ -602,7 +605,7 @@ function buildCategoryOptions() {
   const bookmarks = state.document?.bookmarks ?? [];
   const options = [
     { value: 'all', label: 'All' },
-    { value: 'group', label: 'Group by category' },
+    { value: 'group', label: t('Group by category') },
     ...listCategories(bookmarks).map(({ key, label }) => ({ value: `category:${key}`, label }))
   ];
   if (bookmarks.some((bookmark) => categoryKey(bookmark.category) === '')) {
@@ -628,8 +631,6 @@ function applyAppearance() {
   /* The collected section is the same rows in the same two views, and the bar belongs to the list: toggling has to
      repaint it now rather than waiting for the next render. */
   if (state.document) renderCollected();
-  /* Rules are reference material for the table view only; the pill view stays a clean wall of pages. */
-  renderRules();
 }
 
 /**
@@ -679,7 +680,7 @@ function clean(message) {
 }
 
 function messageFor(error) {
-  const message = clean(error?.message ?? 'Something went wrong.');
+  const message = clean(error?.message ?? t('Something went wrong.'));
 
   /* One sentence for every refused phrase, so the wording names the attempt and not the
      account. */
@@ -688,14 +689,17 @@ function messageFor(error) {
       message
     )
   ) {
-    return 'That phrase does not open a vault. Check the words, or create a new vault.';
+    return t('That phrase does not open a vault. Check the words, or create a new vault.');
   }
 
   if (/holds a vault for a different phrase/.test(message)) {
-    return 'This device already holds a different vault. Clear it in Settings first, or enter the phrase that matches it.';
+    return t('This device already holds a different vault. Clear it in Settings first, or enter the phrase that matches it.');
   }
   if (/was not sealed under this key/.test(message)) {
-    return 'That phrase does not open this vault.';
+    return t('That phrase does not open this vault.');
+  }
+  if (error?.code === 'INVALID_HISTORY') {
+    return t('That backup’s collected history could not be opened. Nothing was changed on this device.');
   }
   return message;
 }
@@ -708,7 +712,7 @@ function messageFor(error) {
  */
 function restoreProblem(error) {
   if (error?.code === 'INVALID_VAULT') {
-    return 'That file is not a sealed backup. Choose the .json file from Settings → Advanced → Sealed backup; a plain export is imported from Settings → Import.';
+    return t('That file is not a sealed backup. Choose the .json file from Settings → Advanced → Sealed backup; a plain export is imported from Settings → Import.');
   }
   return messageFor(error);
 }
@@ -722,7 +726,7 @@ function labelOf(bookmark) {
  * entry arrived with a document instead of a file: one refused URL is left out, never fatal.
  */
 function droppedSentence(dropped) {
-  return `${dropped} could not be read and ${dropped === 1 ? 'was' : 'were'} left out.`;
+  return t("${dropped} could not be read and ${dropped === 1 ? 'was' : 'were'} left out.", ['', ' could not be read and ', ' left out.'], [dropped, dropped === 1 ? 'was' : 'were']);
 }
 
 const ICON_PATHS = {
@@ -780,7 +784,7 @@ function closeModal() {
   activeModal?.close();
 }
 
-function openModal({ title, body = [], actions = [], onClose = null }) {
+function openModal({ title, body = [], actions = [], onClose = null, dismissible = true }) {
   closeModal();
 
   const root = $('modal-root');
@@ -794,14 +798,14 @@ function openModal({ title, body = [], actions = [], onClose = null }) {
   const closeButton = el('button', {
     class: 'modal-close',
     type: 'button',
-    'aria-label': 'Close',
+    'aria-label': t('Close'),
     text: '✕'
   });
 
   dialog.append(
     el('div', { class: 'modal-header' }, [
       el('h2', { class: 'modal-title', text: title }),
-      closeButton
+      ...(dismissible ? [closeButton] : [])
     ]),
     el('div', { class: 'modal-body' }, body)
   );
@@ -818,7 +822,7 @@ function openModal({ title, body = [], actions = [], onClose = null }) {
       /* The page has its own Escape handlers; one keypress must not close the dialog and the form behind it. */
       event.stopPropagation();
       event.preventDefault();
-      close();
+      if (dismissible) close();
       return;
     }
     if (event.key !== 'Tab') return;
@@ -858,10 +862,12 @@ function openModal({ title, body = [], actions = [], onClose = null }) {
     onClose?.();
   }
 
-  closeButton.addEventListener('click', close);
-  backdrop.addEventListener('click', (event) => {
-    if (event.target === backdrop) close();
-  });
+  if (dismissible) {
+    closeButton.addEventListener('click', close);
+    backdrop.addEventListener('click', (event) => {
+      if (event.target === backdrop) close();
+    });
+  }
   document.addEventListener('keydown', onKeydown, true);
 
   activeModal = { close, dialog };
@@ -880,7 +886,7 @@ function openModal({ title, body = [], actions = [], onClose = null }) {
 }
 
 /** A yes/no question, resolved with the button the person chose (or false on close). */
-function askModal({ title, body, confirmLabel = 'Continue', cancelLabel = 'Cancel', danger = false }) {
+function askModal({ title, body, confirmLabel = t('Continue'), cancelLabel = t('Cancel'), danger = false }) {
   return new Promise((resolve) => {
     let settled = false;
 
@@ -926,7 +932,7 @@ let statusTimer = 0;
 function staleOfferButton() {
   return el('button', {
     type: 'button',
-    text: 'Use the newer copy',
+    text: t('Use the newer copy'),
     onclick: () => {
       clearTimeout(statusTimer);
       status.classList.remove('visible');
@@ -956,7 +962,7 @@ function announce(text, { action, onAction, duration = 3200 } = {}) {
 
   /* A tab that has not read the newer copy cannot get out of that state by waiting, so the offer stays with whatever
      else the line is saying (an "Added …" from the next edit used to replace it) and the line does not fade. */
-  if (staleWrite && action !== 'Use the newer copy') status.append(staleOfferButton());
+  if (staleWrite && action !== t('Use the newer copy')) status.append(staleOfferButton());
   status.classList.add('visible');
   statusTimer = staleWrite ? 0 : setTimeout(() => clearStatus(), duration);
 }
@@ -992,10 +998,10 @@ function updateSyncIndicator() {
   const on = syncEnabled();
   const problem = on && lastSyncNotice !== '';
   const state = !on ? 'off' : problem ? 'error' : 'on';
-  const words = !on ? 'Sync is off' : problem ? `Sync: ${lastSyncNotice}` : 'Sync is on';
+  const words = !on ? t('Sync is off') : problem ? t("Sync: ${lastSyncNotice}", ['Sync: ', ''], [lastSyncNotice]) : t('Sync is on');
   /* The state and the action, because the button now does something: a screen reader hears both, and the tooltip says
      what a press will do rather than only what is true. */
-  const action = on ? 'Turn sync off' : 'Turn sync on';
+  const action = on ? t('Turn sync off') : t('Turn sync on');
 
   syncIndicator.dataset.state = state;
   /* Only a change of state is an event; this function re-renders often. */
@@ -1053,15 +1059,15 @@ function drawIconSuggestion(count) {
     el('span', {
       class: 'icon-suggestion-text',
       text: iconProgress
-        ? `Fetching icons… ${iconProgress.done}/${iconProgress.total}`
-        : `Fetch ${count} missing icon${count === 1 ? '' : 's'}`
+        ? t("Fetching icons… ${iconProgress.done}/${iconProgress.total}", ["Fetching icons… ","/",""], [iconProgress.done, iconProgress.total])
+        : t("Fetch ${missing} missing icon${missing === 1 ? '' : 's'}", ["Fetch "," missing icon",""], [count, count === 1 ? '' : 's'])
     })
   );
   iconSuggestion.hidden = false;
   iconSuggestion.disabled = Boolean(iconProgress);
   iconSuggestion.dataset.state = iconProgress ? 'busy' : 'idle';
   iconSuggestion.setAttribute('aria-busy', iconProgress ? 'true' : 'false');
-  iconSuggestion.title = 'Asks this server for each site’s icon; the site names are sent in the request.';
+  iconSuggestion.title = t('Asks this server for each site’s icon; the site names are sent in the request.');
 }
 
 function updateStatusLine() {
@@ -1081,17 +1087,17 @@ function updateStatusLine() {
     setVaultStatus('');
     return;
   }
-  const noun = count === 1 ? 'bookmark' : 'bookmarks';
+  const noun = count === 1 ? t('bookmark') : t('bookmarks');
   /* A refused write is the one state where the line must not say saved: the count on screen is this tab's, and the
      device holds a version that does not include it. */
   const suffix = staleWrite
-    ? ' · not saved — this tab is behind'
+    ? t(' · not saved — this tab is behind')
     : saveFailed
-      ? ' · not saved — the change is in this tab only'
+      ? t(' · not saved — the change is in this tab only')
       : saveStamp
-        ? ` · saved ${saveStamp}`
-        : ' · stored on this device';
-  const syncSuffix = syncEnabled() ? ` · ${syncLabel || 'Not synced'}` : '';
+        ? t("· saved ${saveStamp}", [" · saved ",""], [saveStamp])
+        : t(' · stored on this device');
+  const syncSuffix = syncEnabled() ? ` · ${syncLabel || t('Not synced')}` : '';
   setVaultStatus(`${count} ${noun}${suffix}${syncSuffix}`);
 }
 
@@ -1138,11 +1144,11 @@ async function loadVersion() {
     if (version === '') return;
 
     runningVersion = version;
-    vaultStatus.title = `Version ${version}`;
+    vaultStatus.title = t("Version ${version}", ['Version ', ''], [version]);
     /* The row that shows it is drawn before this answer arrives, so it is repainted where it stands rather than
        waiting for the next time Settings is opened. */
     const row = document.querySelector('[data-setting="version"] span');
-    if (row) row.textContent = `Version ${version}`;
+    if (row) row.textContent = t("Version ${version}", ['Version ', ''], [version]);
   } catch {
     /* Offline, or the first run before the Worker answers: nothing is shown. */
   }
@@ -1197,7 +1203,7 @@ async function saveNow({ push = true } = {}) {
       if (!state.key) return;
       /* A library near the free copy's size leaves the log less room; the oldest lines go before
          the seal, so the log can never be why a push is refused. */
-      state.document = fitActivity(state.document);
+      state.document = fitDocument(state.document);
       state.version += 1;
       /* Sealed at the number the server will give it, so a later read under any other number
          refuses instead of handing back older bytes. */
@@ -1209,7 +1215,6 @@ async function saveNow({ push = true } = {}) {
         state.remoteVersion + 1
       );
       void rememberLocalIcons();
-      void rememberActivity();
       /* The count rides on the box and in the record: a backup exported from this page, and the device's own record,
          both have to say how the material was derived before anything can be opened again. The derivation is the other
          half of that sentence — a box sealed under Argon2id does not open under PBKDF2. */
@@ -1241,7 +1246,7 @@ async function saveNow({ push = true } = {}) {
     } else {
       saveFailed = true;
       updateStatusLine();
-      announce(`Could not save: ${clean(error.message)}`, { duration: 6000 });
+      announce(t("Could not save: ${clean(error.message)}", ['Could not save: ', ''], [clean(error.message)]), { duration: 6000 });
       scheduleSaveRetry();
     }
   } finally {
@@ -1251,14 +1256,53 @@ async function saveNow({ push = true } = {}) {
   if (savedOk && push) scheduleSync();
 }
 
+/* How many automatic reconciliations one stale spell gets: two tabs saving in a loop must not ping-pong for ever. */
+let staleRecoveries = 0;
+
 function handleStaleWrite() {
   staleWrite = true;
   updateStatusLine();
-  announce('Another tab has a newer copy, so this change was not saved.', {
-    action: 'Use the newer copy',
+  announce(t('Another tab has a newer copy, so this change was not saved.'), {
+    action: t('Use the newer copy'),
     duration: 15000,
     onAction: () => void adoptNewestCopy()
   });
+  if (staleRecoveries < 3) {
+    staleRecoveries += 1;
+    void recoverFromStaleWrite();
+  }
+}
+
+/**
+ * Another tab saved while this one was writing. Rather than leaving this tab behind until the offer is pressed, read
+ * the copy that won, merge this tab's changes into it the way sync merges and write the result. Bounded: after three
+ * tries the offer stays for a person to decide.
+ */
+async function recoverFromStaleWrite() {
+  if (!state.key || !state.accountId) return;
+  try {
+    const stored = await store.load(state.accountId);
+    if (!stored.sealed) return;
+    const remoteDocument = await openVault(state.key, stored.sealed, state.accountId, localSealVersion(stored), {
+      allowLegacy: true
+    });
+    const { document: safeRemote } = await readDocument(remoteDocument);
+    const merged = mergeDocuments(state.document, safeRemote, Date.now, { device: deviceId() }).document;
+    state.document = applyIcons(merged, deviceIcons());
+    /* The version the device holds is the one this write follows; the server's number is untouched by a local race. */
+    state.version = stored.version;
+    state.sealed = stored.sealed;
+    staleWrite = false;
+    applyPrefs();
+    render();
+    await saveNow();
+    if (!staleWrite) {
+      staleRecoveries = 0;
+      announce(t('Merged with the newer copy another tab saved.'));
+    }
+  } catch {
+    /* The offer to load the copy by hand is still on the status line. */
+  }
 }
 
 /**
@@ -1271,15 +1315,12 @@ async function adoptNewestCopy() {
   if (!state.key) return;
   try {
     const stored = await store.load(state.accountId);
-    if (!stored.sealed) throw new Error('this device holds no copy of the vault');
+    if (!stored.sealed) throw new Error(t('this device holds no copy of the vault'));
     const next = await openVault(state.key, stored.sealed, state.accountId, localSealVersion(stored), {
       allowLegacy: true
     });
-    const { document: safeDocument, dropped } = sanitizeDocument(next);
-    state.document = fitActivity({
-      ...safeDocument,
-      activity: normaliseActivity(safeDocument.activity, Date.now)
-    });
+    const { document: safeDocument, dropped } = await readDocument(next);
+    state.document = fitDocument(safeDocument);
     /* The version the device holds is the one the next write has to follow; the server's number is unchanged by a
        local conflict and is left alone. */
     state.version = stored.version;
@@ -1298,10 +1339,10 @@ async function adoptNewestCopy() {
     announce(
       dropped > 0
         ? droppedSentence(dropped)
-        : 'Loaded the newer copy from this device. The change that could not be saved is not in it.'
+        : t('Loaded the newer copy from this device. The change that could not be saved is not in it.')
     );
   } catch (error) {
-    announce(`Could not read the newer copy: ${clean(error.message)}`, { duration: 8000 });
+    announce(t("Could not read the newer copy: ${clean(error.message)}", ['Could not read the newer copy: ', ''], [clean(error.message)]), { duration: 8000 });
   }
 }
 
@@ -1393,7 +1434,7 @@ async function toggleSyncEnabled() {
     /* Off is not the same vault: the code was for a server this vault no longer talks to. */
     forgetInvite();
     if (settingsOpen()) repaintSettings();
-    announce('Sync is off. This vault stays on this device; the cloud copy is kept.');
+    announce(t('Sync is off. This vault stays on this device; the cloud copy is kept.'));
     return;
   }
 
@@ -1408,9 +1449,9 @@ async function toggleSyncEnabled() {
     render();
     await saveNow({ push: false });
     /* The refusal keeps its own sentence; this only says the switch went back. */
-    announce('Sync could not be turned on. It is off again.');
+    announce(t('Sync could not be turned on. It is off again.'));
   } else {
-    announce(syncLabel || 'Sync is on for this vault.');
+    announce(syncLabel || t('Sync is on for this vault.'));
   }
   if (settingsOpen()) repaintSettings();
 }
@@ -1557,25 +1598,25 @@ function applyPlan(payload) {
  * session per sign-in; this reads their count and stamps, and nothing else about them.
  */
 function placesDetail() {
-  if (!syncEnabled()) return 'Off while Sync is off.';
-  if (placesCount === null) return 'See where this account is signed in.';
-  const noun = placesCount === 1 ? 'place is' : 'places are';
-  return `${placesCount} ${noun} signed in to this account. Tap to see them.`;
+  if (!syncEnabled()) return t('Off while Sync is off.');
+  if (placesCount === null) return t('See where this account is signed in.');
+  const noun = placesCount === 1 ? t('place is') : t('places are');
+  return t("${placesCount} ${noun} signed in to this account. Tap to see them.", ['', ' ', ' signed in to this account. Tap to see them.'], [placesCount, noun]);
 }
 
 function placeName(client) {
-  if (client === 'mobile') return 'Phone';
-  if (client === 'desktop') return 'Computer';
-  return 'Unknown device';
+  if (client === 'mobile') return t('Phone');
+  if (client === 'desktop') return t('Computer');
+  return t('Unknown device');
 }
 
 function whenTime(stamp) {
-  if (!stamp) return 'unknown time';
+  if (!stamp) return t('unknown time');
   return formatDayTime(stamp);
 }
 
 function placesSummary(count) {
-  return `${count} ${count === 1 ? 'place is' : 'places are'} signed in to this account. Each signed in with the phrase; this list is account metadata — a session carries the sealed blob and nothing that opens it.`;
+  return t("${count} ${count === 1 ? 'place is' : 'places are'} signed in to this account. Each signed in with the phrase; this list is account metadata — a session carries the sealed blob and nothing that opens it.", ['', ' ', ' signed in to this account. Each signed in with the phrase; this list is account metadata — a session carries the sealed blob and nothing that opens it.'], [count, count === 1 ? 'place is' : 'places are']);
 }
 
 /** One row of the place list, with the action that ends that sign-in and nothing else. */
@@ -1584,12 +1625,12 @@ function placeRow(session, { modal, refresh }) {
   /* What the server could tell about the device, when it knew anything: the browser, the system and the country,
      never an address. A row written before this existed simply says less. */
   const hardware = [session.browser, session.os, session.country].filter(Boolean).join(' · ');
-  const label = `${name}${session.current ? ' · this device' : ''}`;
+  const label = `${name}${session.current ? t(' · this device') : ''}`;
   const row = el('li', { class: 'places-row' }, [
     el('strong', { text: label }),
     el('span', {
       text:
-        `signed in ${whenTime(session.createdAt)} · last active ${whenTime(session.lastSeenAt)}` +
+        t("signed in ${whenTime(session.createdAt)} · last active ${whenTime(session.lastSeenAt)}", ["signed in "," · last active ",""], [whenTime(session.createdAt), whenTime(session.lastSeenAt)]) +
         (hardware === '' ? '' : ` · ${hardware}`)
     })
   ]);
@@ -1601,10 +1642,10 @@ function placeRow(session, { modal, refresh }) {
   const button = el('button', {
     class: 'button button-quiet places-signout',
     type: 'button',
-    text: 'Sign out',
+    text: t('Sign out'),
     /* The row's own sentence names the place, so the button does too: "Sign out" alone would be
        heard without saying which of several. */
-    'aria-label': `Sign out ${label}`
+    'aria-label': t("Sign out ${label}", ['Sign out ', ''], [label])
   });
   button.addEventListener('click', () => {
     void revokePlace(session, { name, button, modal, refresh });
@@ -1615,7 +1656,7 @@ function placeRow(session, { modal, refresh }) {
 
 async function openPlaces() {
   if (!syncEnabled()) {
-    announce('Sync is off, so this vault is not signed in anywhere.');
+    announce(t('Sync is off, so this vault is not signed in anywhere.'));
     return;
   }
 
@@ -1629,20 +1670,20 @@ async function openPlaces() {
   } catch (error) {
     if (error?.code === 'UNAUTHORIZED') {
       sync.token = null;
-      announce('The session expired. Try again.');
+      announce(t('The session expired. Try again.'));
       return;
     }
     if (error?.code === 'ACCOUNT_DELETED') {
       announce(deletedNotice().message, { duration: 8000 });
       return;
     }
-    announce('Could not read the connected places.');
+    announce(t('Could not read the connected places.'));
     return;
   }
 
   const note = el('p', { class: 'modal-note' });
   const rows = el('ul', { class: 'places-list' });
-  const modal = openModal({ title: 'Connected places', body: [note, rows] });
+  const modal = openModal({ title: t('Connected places'), body: [note, rows] });
 
   /* The list is painted from an answer, so the count, the rows and the "this device" mark always
      come from one reading of the server rather than from an edit made here. */
@@ -1659,7 +1700,7 @@ async function openPlaces() {
       paint(await sync.sessions());
     } catch {
       modal.close();
-      announce('Could not read the connected places.');
+      announce(t('Could not read the connected places.'));
     }
   }
 
@@ -1683,11 +1724,11 @@ async function revokePlace(session, { name, button, modal, refresh }) {
        pretending it can still sync: the account and its vault are untouched. */
     modal.close();
     await lockVault();
-    announce('This place is signed out. Enter the phrase to sign in again.', { duration: 8000 });
+    announce(t('This place is signed out. Enter the phrase to sign in again.'), { duration: 8000 });
     return;
   }
 
-  announce(`Signed out ${name}.`);
+  announce(t("Signed out ${name}.", ['Signed out ', '.'], [name]));
   await refresh();
 }
 
@@ -1701,7 +1742,7 @@ async function revokePlace(session, { name, button, modal, refresh }) {
  */
 function deleteAccountSheet({ keepLocal = false } = {}) {
   if (!state.accountId) {
-    announce('There is no account open.');
+    announce(t('There is no account open.'));
     return;
   }
 
@@ -1732,7 +1773,7 @@ function deleteAccountSheet({ keepLocal = false } = {}) {
   const deleteButton = el('button', {
     class: 'button button-danger',
     type: 'button',
-    text: keepLocal ? 'Delete cloud copy' : 'Delete account',
+    text: keepLocal ? t('Delete cloud copy') : t('Delete account'),
     disabled: true
   });
 
@@ -1749,45 +1790,45 @@ function deleteAccountSheet({ keepLocal = false } = {}) {
   };
 
   const modal = openModal({
-    title: keepLocal ? 'Delete the cloud copy?' : 'Delete this account?',
+    title: keepLocal ? t('Delete the cloud copy?') : t('Delete this account?'),
     body: [
       el('p', {
-        text: 'This deletes the account and the sealed copy on the server: its bookmarks, its history, every place signed in to it, and its slot on the server. The slot goes back to the server’s count.'
+        text: t('This deletes the account and the sealed copy on the server: its bookmarks, its history, every place signed in to it, and its slot on the server. The slot goes back to the server’s count.')
       }),
       keepLocal
         ? el('p', {
-            text: 'This device keeps its local vault, history, phrase and settings. Sync turns off.'
+            text: t('This device keeps its local vault, history, phrase and settings. Sync turns off.')
           })
         : el('p', {
-            text: 'This device deletes its sealed vault, its local history, the remembered key and this page’s settings, turns sync off, and locks.'
+            text: t('This device deletes its sealed vault, its local history, the remembered key and this page’s settings, turns sync off, and locks.')
           }),
       el('p', {
-        text: 'Other devices keep their own local copies. They cannot sync again: each will say the account was deleted. Do not turn sync on there.'
+        text: t('Other devices keep their own local copies. They cannot sync again: each will say the account was deleted. Do not turn sync on there.')
       }),
       keepLocal
         ? el('p', {
-            text: 'To sync this local vault again you need a fresh invite code. The same phrase can re-create the same account id only with that code.'
+            text: t('To sync this local vault again you need a fresh invite code. The same phrase can re-create the same account id only with that code.')
           })
         : el('p', {
-            text: 'There is no recovery. A new account needs a new invite code.'
+            text: t('There is no recovery. A new account needs a new invite code.')
           }),
       el('label', { class: 'field' }, [
-        el('span', { class: 'field-label', text: 'Your phrase' }),
+        el('span', { class: 'field-label', text: t('Your phrase') }),
         phraseField
       ]),
       el('p', {
         class: 'field-hint',
         id: 'delete-phrase-hint',
-        text: 'Asked again for this action, even when this device remembers the key. It is not kept.'
+        text: t('Asked again for this action, even when this device remembers the key. It is not kept.')
       }),
       el('label', { class: 'field' }, [
-        el('span', { class: 'field-label', text: 'Type DELETE to confirm' }),
+        el('span', { class: 'field-label', text: t('Type DELETE to confirm') }),
         confirmField
       ]),
       el('p', {
         class: 'field-hint',
         id: 'delete-confirm-hint',
-        text: 'The word DELETE, so this is not one tap away from an ordinary setting.'
+        text: t('The word DELETE, so this is not one tap away from an ordinary setting.')
       }),
       errorLine
     ],
@@ -1795,7 +1836,7 @@ function deleteAccountSheet({ keepLocal = false } = {}) {
       el('button', {
         class: 'button button-quiet',
         type: 'button',
-        text: 'Cancel',
+        text: t('Cancel'),
         onclick: () => modal.close()
       }),
       deleteButton
@@ -1822,14 +1863,14 @@ function deleteAccountSheet({ keepLocal = false } = {}) {
     }
 
     deleteButton.disabled = true;
-    deleteButton.textContent = keepLocal ? 'Deleting cloud copy…' : 'Deleting…';
+    deleteButton.textContent = keepLocal ? t('Deleting cloud copy…') : t('Deleting…');
 
     try {
       /* The vault in hand was sealed at `state.iterations`; deriving at the build's default would report a correct
          phrase as wrong for every vault created at the floor. */
       const derived = await deriveAccount(phrase, { iterations: state.iterations, kdf: state.kdf });
       if (derived.accountId !== state.accountId) {
-        showError('That phrase does not open this account.');
+        showError(t('That phrase does not open this account.'));
         phraseField.focus();
         return;
       }
@@ -1842,18 +1883,18 @@ function deleteAccountSheet({ keepLocal = false } = {}) {
       await sync.deleteAccount(name, credential);
       modal.close();
       if (keepLocal) {
-        await detachVaultFromServer('The cloud copy is gone. This vault stays on this device; sync is off.');
+        await detachVaultFromServer(t('The cloud copy is gone. This vault stays on this device; sync is off.'));
       } else {
-        await forgetDeletedVault('This account was deleted. Nothing is left on this device, and sync is off.');
+        await forgetDeletedVault(t('This account was deleted. Nothing is left on this device, and sync is off.'));
       }
     } catch (error) {
       if (error?.code === 'ACCOUNT_DELETED') {
         modal.close();
         if (keepLocal) {
-          await detachVaultFromServer('There was no server copy. This vault stays on this device; sync is off.');
+          await detachVaultFromServer(t('There was no server copy. This vault stays on this device; sync is off.'));
         } else {
           await forgetDeletedVault(
-            'This account was already deleted. Nothing is left on this device, and sync is off.'
+            t('This account was already deleted. Nothing is left on this device, and sync is off.')
           );
         }
         return;
@@ -1861,9 +1902,9 @@ function deleteAccountSheet({ keepLocal = false } = {}) {
       if (error?.code === 'NO_ACCOUNT') {
         modal.close();
         if (keepLocal) {
-          await detachVaultFromServer('There was no server copy. This vault stays on this device; sync is off.');
+          await detachVaultFromServer(t('There was no server copy. This vault stays on this device; sync is off.'));
         } else {
-          await forgetDeletedVault('There was no server copy. This device has been cleared.');
+          await forgetDeletedVault(t('There was no server copy. This device has been cleared.'));
         }
         return;
       }
@@ -1874,7 +1915,7 @@ function deleteAccountSheet({ keepLocal = false } = {}) {
     } finally {
       if (document.body.contains(deleteButton)) {
         deleteButton.disabled = false;
-        deleteButton.textContent = keepLocal ? 'Delete cloud copy' : 'Delete account';
+        deleteButton.textContent = keepLocal ? t('Delete cloud copy') : t('Delete account');
         check();
       }
     }
@@ -1960,10 +2001,10 @@ async function forgetDeletedVault(message) {
     /* The server copy is gone; a storage refusal leaves the seal behind, not the account. */
   }
   clearDeviceStorage();
-  /* The log and the pictures are this device's, kept in memory beside the sealed list. Clearing the store removes
-     them from disk; the two module-level copies would otherwise ride into the next vault, which put the deleted
-     vault's addresses back on screen under a different phrase. */
-  localActivity = [];
+  deviceEpoch += 1;
+  /* The pictures are this device's, kept in memory beside the sealed list. Clearing the store removes them from disk;
+     the module-level copy would otherwise ride into the next vault, which put the deleted vault's addresses back on
+     screen under a different phrase. */
   localIcons = { icons: {}, collected: {}, tries: {} };
 
   /* Another tab still holds the key and would write the vault back to this device. */
@@ -1972,13 +2013,13 @@ async function forgetDeletedVault(message) {
   showLock(message, { hasVault: false });
   /* The generic empty-device note offers to load a synced copy; there is none to load. */
   deviceNote.textContent =
-    'No vault on this device. The deleted account cannot be reopened here; a new vault starts a new account.';
+    t('No vault on this device. The deleted account cannot be reopened here; a new vault starts a new account.');
   deviceNote.hidden = false;
   announce(message, { duration: 8000 });
 }
 
 function planLabel() {
-  return syncEnabled() ? 'sync on' : 'sync off';
+  return syncEnabled() ? t('sync on') : t('sync off');
 }
 
 function markSyncing({ background = false } = {}) {
@@ -1989,7 +2030,7 @@ function markSyncing({ background = false } = {}) {
   }
   /* A background poll keeps the last settled sentence; the pulsing cloud is the cue, not a line
      that rewrites itself every ten seconds. A change made here still says Syncing… at once. */
-  if (!background) setSyncStatus('Syncing…');
+  if (!background) setSyncStatus(t('Syncing…'));
 }
 
 function clearSyncing() {
@@ -2003,7 +2044,7 @@ function markSynced() {
   lastSyncNotice = '';
   clearSyncing();
   const at = formatClock(lastSyncedAt);
-  setSyncStatus(`Synced ${at}`);
+  setSyncStatus(t("Synced ${at}", ["Synced ",""], [at]));
   /* Background polls settle every ten seconds; only the first success after an attempt or a
      failure is worth counting. */
   if (syncOutcomePending || lastSyncFailKind) {
@@ -2050,7 +2091,7 @@ function handleSyncError(error) {
   }
   /* This branch can hold the vault key without the phrase, so creating the account needs it. */
   if (error?.code === 'NEED_PHRASE') {
-    setSyncStatus('Phrase needed to create the account');
+    setSyncStatus(t('Phrase needed to create the account'));
     return;
   }
   /* A server that will not create an account without a code is asking a question, and the sheet
@@ -2241,7 +2282,7 @@ async function sealedForPush(baseVersion) {
   /* The same whole-document trim as a save: a vault that grew enough to need the log's room
      must not be pushed with a log that no longer fits. A stale sealed copy is dropped here so
      the re-seal below sees the trimmed document. */
-  const fitted = fitActivity(state.document);
+  const fitted = fitDocument(state.document);
   if (fitted !== state.document) {
     state.document = fitted;
     state.sealed = null;
@@ -2309,7 +2350,8 @@ async function syncNow({ background = false } = {}) {
     markSynced();
     /* The wait is over: the next tick is allowed. */
     syncHoldUntil = 0;
-    if (absorbed) announce('Updated from another device.');
+    await syncVisits();
+    if (absorbed) announce(t('Updated from another device.'));
   } catch (error) {
     handleSyncError(error);
   } finally {
@@ -2338,7 +2380,7 @@ async function reconcile() {
   let absorbed = false;
 
   if (!sync.signedIn) {
-    setSyncStatus('Signing in…');
+    setSyncStatus(t('Signing in…'));
     let session;
 
     try {
@@ -2354,13 +2396,13 @@ async function reconcile() {
          signing key but not its public half, so it cannot describe the creation without the phrase
          once. The code, when the server wants one, is the third argument and is empty until a
          refusal asks for it. */
-      setSyncStatus('Creating the account…');
+      setSyncStatus(t('Creating the account…'));
       /* The creation is described by the committed name and the public half of the signing key,
          which are the two things a request sends. A session without them — one reopened from a
          remembered record — is exactly the case the phrase answers, and nothing about the account's
          base64url secret is consulted to decide it. */
       if (!committedName(state.serverId) || !state.proofKey || typeof state.proofKeyText !== 'string') {
-        throw new SyncError('NEED_PHRASE', 'This device needs the phrase once to create the account.');
+        throw new SyncError('NEED_PHRASE', t('This device needs the phrase once to create the account.'));
       }
       await sync.register(
         state.serverId,
@@ -2395,14 +2437,16 @@ async function reconcile() {
          the difference is the whole of why this error exists. */
       throw new SyncError(
         'REMOTE_UNREADABLE',
-        'The copy on the server could not be opened with this phrase.'
+        t('The copy on the server could not be opened with this phrase.')
       );
     }
     /* A copy from another device is a document like any other: it is read through the URL rule
        before it is merged, so a refused record cannot ride a merge into the list. */
-    const { document: safeRemote, dropped } = sanitizeDocument(remoteDocument);
+    const remoteOlder = legacyMigrationReport(remoteDocument, []);
+    const { document: safeRemote, dropped } = await readDocument(remoteDocument);
     remoteDocument = safeRemote;
     if (dropped > 0) announce(droppedSentence(dropped));
+    if (remoteOlder.bookmarks > 0) noticeOlderCopy(remoteOlder);
 
     const merged = mergeDocuments(state.document, remoteDocument, Date.now, {
       device: deviceId()
@@ -2421,9 +2465,14 @@ async function reconcile() {
          have to show it before the list is built, or they show the state they replaced. */
       applyPrefs();
       render();
+      /* The collector preferences travel in the vault, so a device loading another device's copy has to hand
+         them to its own extension: without this the page read "Collection: on" while the extension stayed off. */
+      pushCollectorPolicy();
       await saveNow({ push: false });
     }
-    if (content === fingerprint(documentForSeal(remoteDocument))) return absorbed;
+    /* When the server copy carried old-format counts it was cleaned in memory only: the server still holds the old
+       bytes, so the cleaned document has to be pushed even if it matches what this device already has. */
+    if (remoteOlder.bookmarks === 0 && content === fingerprint(documentForSeal(remoteDocument))) return absorbed;
   } else {
     state.remoteVersion = 0;
   }
@@ -2445,14 +2494,16 @@ async function reconcile() {
       } catch {
         throw new SyncError(
           'REMOTE_UNREADABLE',
-          'The copy on the server could not be opened with this phrase.'
+          t('The copy on the server could not be opened with this phrase.')
         );
       }
       /* The copy that won the conflict is read through the same rule; a conflict is not a reason
          to trust one document more than the other. */
-      const { document: safeConflict, dropped } = sanitizeDocument(conflictDocument);
+      const conflictOlder = legacyMigrationReport(conflictDocument, []);
+      const { document: safeConflict, dropped } = await readDocument(conflictDocument);
       conflictDocument = safeConflict;
       if (dropped > 0) announce(droppedSentence(dropped));
+      if (conflictOlder.bookmarks > 0) noticeOlderCopy(conflictOlder);
 
       const merged = mergeDocuments(state.document, conflictDocument, Date.now, {
         device: deviceId()
@@ -2462,18 +2513,20 @@ async function reconcile() {
          already holds everything this device has. Pushing anyway turned one 409 into a write every
          ten seconds across the open profiles, each write conflicting the next. */
       const localOnly =
+        conflictOlder.bookmarks > 0 ||
         fingerprint(documentForSeal(mergedWithIcons)) !==
-        fingerprint(documentForSeal(conflictDocument));
+          fingerprint(documentForSeal(conflictDocument));
       state.document = mergedWithIcons;
       absorbed = true;
       applyPrefs();
       render();
+      pushCollectorPolicy();
       await saveNow({ push: false });
       if (!localOnly) return absorbed;
     }
     result = await sync.push(state.remoteVersion, await sealedForPush(state.remoteVersion));
     if (result.conflict) {
-      throw new SyncError('CONFLICT', 'Another device is changing the vault.');
+      throw new SyncError('CONFLICT', t('Another device is changing the vault.'));
     }
   }
 
@@ -2491,7 +2544,6 @@ async function reconcile() {
 function clearAddForm() {
   addUrl.value = '';
   addName.value = '';
-  addStart.value = '';
   addCategoryCombo.set('');
   addUrl.removeAttribute('aria-invalid');
   addUrl.classList.remove('invalid');
@@ -2502,8 +2554,8 @@ function setAddForm(open, { focus = true } = {}) {
   addForm.hidden = !open;
   addToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
   /* While the form is open the toolbar button is the way out, not a second Add. */
-  addToggle.querySelector('.button-label').textContent = open ? 'Close' : 'Add';
-  addToggle.setAttribute('aria-label', open ? 'Close the add form' : 'Add a bookmark');
+  addToggle.querySelector('.button-label').textContent = open ? t('Close') : t('Add');
+  addToggle.setAttribute('aria-label', open ? t('Close the add form') : t('Add a bookmark'));
   document.body.classList.toggle('adding', open);
   if (open) addCategoryCombo.set(addCategoryPreset());
   else {
@@ -2540,6 +2592,7 @@ function openPhraseForm() {
  * screen is the same; the sentence under the field is not.
  */
 function showLock(message = '', { hasVault = null } = {}) {
+  if (typeof closeInsights === 'function') closeInsights();
   appView.hidden = true;
   settingsPageOpen = false;
   settingsView.hidden = true;
@@ -2564,7 +2617,7 @@ function showLock(message = '', { hasVault = null } = {}) {
   if (hasVault === true) {
     newVaultButton.hidden = true;
     forgetRow.hidden = false;
-    deviceNote.textContent = 'This device holds a vault. Enter its phrase to open it.';
+    deviceNote.textContent = t('This device holds a vault. Enter its phrase to open it.');
     deviceNote.hidden = false;
   } else {
     newVaultButton.hidden = false;
@@ -2587,7 +2640,8 @@ function enter({
   kdf = 'pbkdf2',
   version,
   sealed,
-  document: vaultDocument
+  document: vaultDocument,
+  deferSync = false
 }) {
   state.accountId = accountId;
   /* The name the server knows the account by, and the key that signs for it. A device restored
@@ -2609,21 +2663,13 @@ function enter({
      map carried into the seal would keep the leak alive on every profile copied before this ran.
      Nothing waits on the sweep, and a storage refusal is simply tried again next unlock. */
   forgetLegacyIconMaps();
-  /* A vault written before the log existed has no `activity`, and one written by a newer build
-     may carry a line this build cannot read: both are read into the shape the page draws. */
   const { document: safeDocument, dropped } = sanitizeDocument(vaultDocument);
   /* The sealed list carries no pictures; the device's own store does. `applyIcons` merges them, so a vault written by an
      older build (which still carried them) shows exactly the same thing. */
   const withIcons = applyIcons(safeDocument, localIcons);
-  state.document = fitActivity({
-    ...withIcons,
-    /* A log inside the sealed copy is one an older build wrote: it is folded into this device's and the next save
-       leaves it out. */
-    activity: normaliseActivity(activityFor(withIcons, localActivity), Date.now)
-  });
-  /* First unlock of a vault that still carried pictures or a log: they move to this device on the next save. */
+  state.document = fitDocument(withIcons);
+  /* First unlock of a vault that still carried pictures: they move to this device on the next save. */
   void rememberLocalIcons();
-  void rememberActivity();
 
   staleWrite = false;
   lockView.hidden = true;
@@ -2638,6 +2684,8 @@ function enter({
   searchInput.value = '';
 
   render();
+  /* The browser's own allowance decides whether private windows count, so it is asked before the policy goes out. */
+  void loadIncognitoState();
   /* The policy reaches the extension on the first paint, not on the first change: the default rules are part of it, and
      a vault opened today should count github and youtube the way the list is already drawing them. */
   pushCollectorPolicy();
@@ -2656,7 +2704,7 @@ function enter({
   void loadCollected();
   maybeCollectorSetup();
 
-  if (syncEnabled()) syncNow();
+  if (!deferSync && syncEnabled()) syncNow();
   if (runningVersion === '') loadVersion();
 
   /* The caller says what it was doing; the count of entries the URL rule refused travels back
@@ -2692,98 +2740,142 @@ function takeCollectorSetupLink() {
 function maybeCollectorSetup() {
   if (!collectorSetupPending || !state.document) return;
   collectorSetupPending = false;
-  askAboutCollection();
+  void startCollectionOnboarding();
 }
 
-function askAboutCollection() {
-  const modal = openModal({
-    title: 'Set up collected links',
+/**
+ * The one collection question, asked once the vault exists: bring in this browser's history, then say what a
+ * future page should do. Private windows are the browser's own setting — the page offers no toggle for them.
+ */
+async function startCollectionOnboarding() {
+  if (!state.document) return;
+
+  await loadCollected();
+
+  if (!collectorPresent) {
+    const modal = openModal({
+      title: t('Set up collection'),
+      body: [
+        el('p', {
+          text: t('The companion extension “Bookmarks — collected links” keeps one row per visit: the address of the page and the moment it opened. It stays on this device.')
+        }),
+        el('p', {
+          text: t('Private windows are counted only if you allow the extension in private windows in the browser’s own extensions page.')
+        }),
+        collectorOutdated
+          ? el('p', {}, [
+              `${t('The extension in this browser is older than this page — update it from the releases page, then reload.')} `,
+              el('a', {
+                href: '/docs/releases',
+                target: '_blank',
+                rel: 'noopener',
+                text: t('Open the releases page')
+              })
+            ])
+          : el('p', {}, [
+              el('a', {
+                href: '/docs/releases',
+                target: '_blank',
+                rel: 'noopener',
+                text: t('Install steps for Chrome, Brave and Firefox')
+              })
+            ])
+      ],
+      actions: [
+        el('button', {
+          class: 'button button-quiet',
+          type: 'button',
+          text: t('Skip for now'),
+          onclick: () => {
+            track('bm:handoff', 'declined');
+            modal.close();
+          }
+        }),
+        el('button', {
+          class: 'button button-primary',
+          type: 'button',
+          text: t('Check again'),
+          onclick: () => {
+            modal.close();
+            void startCollectionOnboarding();
+          }
+        })
+      ]
+    });
+    return;
+  }
+
+  const historyModal = openModal({
+    title: t('Bring in this browser’s history?'),
     body: [
       el('p', {
-        text: '“Bookmarks — collected links” is installed. It can keep the address of every page this browser opens, ' +
-          'and how often you opened it, so the pages you really use are here to keep.'
+        text: t('Every page in this browser’s history has an address and a time. Bringing them in keeps one row per visit with its moment, with no limit — the same rows a page you open from now on will make.')
       }),
-      el('ul', {}, [
-        el('li', { text: 'Only the address and a count: no titles, no page contents, no referrer.' }),
-        el('li', {
-          text: 'It stays on this device. Nothing reaches this vault until you add it, and nothing leaves the device ' +
-            'at all.'
-        }),
-        el('li', { text: 'All of it can be changed or cleared later, in Settings.' })
-      ])
+      el('p', { text: t('The extension asks for the history permission on its own page, once.') })
     ],
     actions: [
       el('button', {
         class: 'button button-quiet',
         type: 'button',
-        text: 'Keep it off',
+        text: t('Not now'),
         onclick: () => {
-          track('bm:handoff', 'declined');
-          modal.close();
+          historyModal.close();
+          askAboutAutoAdd();
         }
       }),
       el('button', {
         class: 'button button-primary',
         type: 'button',
-        text: 'Collect on this device',
+        text: t('Bring in history'),
         onclick: () => {
-          track('bm:handoff', 'enabled');
-          modal.close();
-          askAboutDefaults();
+          historyModal.close();
+          void (async () => {
+            await importProfileHistory();
+            askAboutAutoAdd();
+          })();
         }
       })
     ]
   });
 }
 
-/** The three answers that make the difference between "it records everything forever" and "it does what I want". */
-function askAboutDefaults() {
-  setCollectorPrefs({ enabled: true });
-
-  const retention = el(
-    'select',
-    {},
-    [
-      [7, 'A week'],
-      [30, 'A month'],
-      [60, 'Two months'],
-      [365, 'A year'],
-      [0, 'Until I clear them']
-    ].map(([value, text]) => el('option', { value: String(value), text }))
-  );
-  retention.value = String(collectorPrefs().retentionDays);
-  retention.addEventListener('change', () => setCollectorPrefs({ retentionDays: Number(retention.value) }));
-
-  const privateBox = el('input', { type: 'checkbox' });
-  privateBox.checked = collectorPrefs().includeIncognito;
-  privateBox.addEventListener('change', () => setCollectorPrefs({ includeIncognito: privateBox.checked }));
-
+/** Whether a new visit is saved straight into the vault while it is open, or waits in this browser. */
+function askAboutAutoAdd() {
   const modal = openModal({
-    title: 'How much should it keep?',
+    title: t('Save future visits in this vault?'),
     body: [
       el('p', {
-        text: 'A visit counts against the hostname: a domain and each of its subdomains are their own row, and the ' +
-          'page is not kept. In Settings a site can ask for a different slice, and a site, a hostname or a single ' +
-          'path can be left out entirely.'
-      }),
-      el('label', { class: 'settings-item settings-control' }, [
-        el('strong', { text: 'Keep collected links for' }),
-        retention
-      ]),
-      el('label', { class: 'settings-item settings-control' }, [
-        el('strong', { text: 'Include private windows' }),
-        el('span', { text: 'The browser also has to allow this extension in private windows.' }),
-        privateBox
-      ])
+        text: t('While this vault is open and unlocked, each new page you open can be saved here straight away with its time. With automatic add off, new visits stay in this browser until you add them.')
+      })
     ],
     actions: [
       el('button', {
+        class: 'button button-quiet',
+        type: 'button',
+        text: t('Not now'),
+        onclick: () => {
+          track('bm:handoff', 'declined');
+          modal.close();
+        }
+      }),
+      el('button', {
+        class: 'button button-quiet',
+        type: 'button',
+        text: t('Collect, keep in the browser only'),
+        onclick: () => {
+          setCollectorPrefs({ enabled: true, autoAdd: false });
+          modal.close();
+          announce(t('Collection is on. Visits stay in this browser until you add them.'));
+        }
+      }),
+      el('button', {
         class: 'button button-primary',
         type: 'button',
-        text: 'Done',
+        text: t('Collect and add to the vault'),
         onclick: () => {
+          setCollectorPrefs({ enabled: true, autoAdd: true });
           modal.close();
-          announce('Collection is on. Open a page and it appears below.');
+          announce(t('Collection is on. Each new visit is saved in this vault.'));
         }
       })
     ]
@@ -2811,16 +2903,27 @@ async function tryRemembered() {
   try {
     const key = remembered.key;
     const stored = await store.load(remembered.accountId);
-    if (!stored.sealed) throw new Error('the remembered key has no vault');
+    if (!stored.sealed) throw new Error(t('the remembered key has no vault'));
 
-    const vaultDocument = await openVault(
+    const opened = await openVault(
       key,
       stored.sealed,
       remembered.accountId,
       localSealVersion(stored),
       { allowLegacy: true }
     );
-    const dropped = enter({
+    const sanitized = sanitizeDocument(opened);
+    const migration = await runMigrationWizard({
+      document: sanitized.document,
+      key,
+      accountId: remembered.accountId,
+      sealed: stored.sealed
+    });
+    if (!migration) {
+      track('bm:unlock', 'migration_cancelled');
+      return;
+    }
+    const dropped = sanitized.dropped + enter({
       accountId: remembered.accountId,
       /* A record written under the committed scheme names the server's id and holds the key that
          signs for it; one from before has neither, and the phrase's own id is then the account's
@@ -2836,15 +2939,20 @@ async function tryRemembered() {
       kdf: stored.kdf,
       version: stored.version,
       sealed: stored.sealed,
-      document: vaultDocument
+      document: migration.document,
+      deferSync: migration.migrated
     });
+    if (migration.migrated) {
+      await saveNow();
+      if (syncEnabled()) syncNow();
+    }
     if (dropped > 0) announce(droppedSentence(dropped));
     track('bm:unlock', 'remembered');
     maybeAskUsage();
   } catch {
     track('bm:unlock', 'stale');
     await store.forget().catch(() => {});
-    showLock('This device could not reopen its vault. Enter your phrase.', { hasVault: true });
+    showLock(t('This device could not reopen its vault. Enter your phrase.'), { hasVault: true });
   }
 }
 
@@ -2875,7 +2983,7 @@ async function handleUnlock(event) {
   }
 
   unlockButton.disabled = true;
-  unlockButton.textContent = 'Unlocking…';
+  unlockButton.textContent = t('Unlocking…');
 
   try {
     /* The phrase's own id is a fast hash, so the record can be read — and the count it was sealed at learned — before
@@ -2952,6 +3060,19 @@ async function handleUnlock(event) {
       }
     }
 
+    const sanitized = sanitizeDocument(vaultDocument);
+    const migration = await runMigrationWizard({
+      document: sanitized.document,
+      key: vaultKey,
+      accountId,
+      sealed: adopted ? adopted.sealed : stored.sealed
+    });
+    if (!migration) {
+      track('bm:unlock', 'migration_cancelled');
+      return;
+    }
+    vaultDocument = migration.document;
+
     /* A remembered device is remembered under both names, so it can sign in without the phrase:
        the vault key opens, the signing key proves, and the server's name is where it proves it. */
     if (rememberInput.checked) {
@@ -2960,7 +3081,7 @@ async function handleUnlock(event) {
       await store.forget();
     }
 
-    const dropped = enter({
+    const dropped = sanitized.dropped + enter({
       accountId,
       serverId,
       proofKey,
@@ -2974,14 +3095,19 @@ async function handleUnlock(event) {
          instead of being refused by it. */
       version: stored.version,
       sealed: adopted ? adopted.sealed : stored.sealed,
-      document: vaultDocument
+      document: vaultDocument,
+      deferSync: migration.migrated
     });
+    if (migration.migrated) {
+      await saveNow();
+      if (syncEnabled()) syncNow();
+    }
 
     if (repaired) {
       /* The record said the wrong count; the next save writes the one that opened the box and pushes it, so another
          device derives where this one did. */
       await saveNow();
-      announce('This vault’s recorded key count was wrong; it has been corrected and saved.', { duration: 8000 });
+      announce(t('This vault’s recorded key count was wrong; it has been corrected and saved.'), { duration: 8000 });
     }
 
     if (adopted) {
@@ -2989,7 +3115,7 @@ async function handleUnlock(event) {
          this same question again. */
       await saveNow();
       announce(
-        `Opened the copy from ${copyDate(adopted.updatedAt)}. The damaged copy was replaced; changes made after that copy are not in it.`,
+        t("Opened the copy from ${copyDate(adopted.updatedAt)}. The damaged copy was replaced; changes made after that copy are not in it.", ['Opened the copy from ', '. The damaged copy was replaced; changes made after that copy are not in it.'], [copyDate(adopted.updatedAt)]),
         { duration: 10000 }
       );
     }
@@ -3011,7 +3137,7 @@ async function handleUnlock(event) {
     phraseInput.focus();
   } finally {
     unlockButton.disabled = false;
-    unlockButton.textContent = 'Unlock';
+    unlockButton.textContent = t('Unlock');
   }
 }
 
@@ -3070,7 +3196,7 @@ async function openEarlierCopies() {
 
   const copies = await openableCopies(state.accountId, state.key).catch(() => []);
   if (copies.length === 0) {
-    announce('There is no earlier copy on this device yet.');
+    announce(t('There is no earlier copy on this device yet.'));
     return;
   }
 
@@ -3078,23 +3204,23 @@ async function openEarlierCopies() {
     const count = copy.document.bookmarks.length;
     const row = el('button', { class: 'settings-item', type: 'button' }, [
       el('strong', { text: copyDate(copy.updatedAt) }),
-      el('span', { text: `${count} bookmark${count === 1 ? '' : 's'} · Open this copy` })
+      el('span', { text: t("${count} bookmark${count === 1 ? '' : 's'} · Open this copy", ['', ' bookmark', ' · Open this copy'], [count, count === 1 ? '' : 's']) })
     ]);
     row.addEventListener('click', async () => {
       modal.close();
       const sure = await askModal({
-        title: 'Open an earlier copy?',
+        title: t('Open an earlier copy?'),
         body: [
           el('p', {
             class: 'modal-note',
-            text: `This device goes back to the copy from ${copyDate(copy.updatedAt)}, which holds ${count} bookmark${count === 1 ? '' : 's'}.`
+            text: t("This device goes back to the copy from ${copyDate(copy.updatedAt)}, which holds ${count} bookmark${count === 1 ? '' : 's'}.", ['This device goes back to the copy from ', ', which holds ', ' bookmark', '.'], [copyDate(copy.updatedAt), count, count === 1 ? '' : 's'])
           }),
           el('p', {
             class: 'modal-note',
-            text: 'Anything saved after that copy is not in it. The copy it replaces is kept in this list, so this can be undone by choosing it again.'
+            text: t('Anything saved after that copy is not in it. The copy it replaces is kept in this list, so this can be undone by choosing it again.')
           })
         ],
-        confirmLabel: 'Open that copy'
+        confirmLabel: t('Open that copy')
       });
       if (!sure) return;
       await adoptEarlierCopy(copy);
@@ -3103,11 +3229,11 @@ async function openEarlierCopies() {
   });
 
   const modal = openModal({
-    title: 'Earlier copies on this device',
+    title: t('Earlier copies on this device'),
     body: [
       el('p', {
         class: 'modal-note',
-        text: 'The last few saves this device kept, newest first. Opening one moves the device back to it.'
+        text: t('The last few saves this device kept, newest first. Opening one moves the device back to it.')
       }),
       ...rows
     ]
@@ -3116,12 +3242,9 @@ async function openEarlierCopies() {
 
 async function adoptEarlierCopy(copy) {
   try {
-    const { document: safeDocument, dropped } = sanitizeDocument(copy.document);
+    const { document: safeDocument, dropped } = await readDocument(copy.document);
     const stored = await store.load(state.accountId);
-    state.document = fitActivity({
-      ...safeDocument,
-      activity: normaliseActivity(safeDocument.activity, Date.now)
-    });
+    state.document = fitDocument(safeDocument);
     /* Written under the version the device holds, so the next save follows the record it replaces instead of being
        refused by it. */
     state.version = stored.version;
@@ -3132,11 +3255,11 @@ async function adoptEarlierCopy(copy) {
     render();
     await saveNow();
     announce(
-      `Opened the copy from ${copyDate(copy.updatedAt)}.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}`,
+      t("Opened the copy from ${copyDate(copy.updatedAt)}.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}", ['Opened the copy from ', '.', ''], [copyDate(copy.updatedAt), dropped > 0 ? ` ${droppedSentence(dropped)}` : '']),
       { duration: 8000 }
     );
   } catch (error) {
-    announce(`Could not open that copy: ${clean(error.message)}`, { duration: 8000 });
+    announce(t("Could not open that copy: ${clean(error.message)}", ['Could not open that copy: ', ''], [clean(error.message)]), { duration: 8000 });
   }
 }
 
@@ -3144,7 +3267,7 @@ function copyDate(stamp) {
   /* Three saves can share a minute, which made three identical rows. A copy is named to the
      second here, where the difference is the whole point of the choice. */
   const label = formatDayTime(stamp, { year: true, seconds: true });
-  return label === MISSING_STAMP ? 'an earlier moment' : label;
+  return label === MISSING_STAMP ? t('an earlier moment') : label;
 }
 
 /**
@@ -3154,19 +3277,19 @@ function copyDate(stamp) {
  */
 function offerDamagedCopy(copy) {
   return askModal({
-    title: 'The copy on this device is damaged',
+    title: t('The copy on this device is damaged'),
     body: [
       el('p', {
         class: 'modal-note',
-        text: 'The vault saved on this device does not open, and the phrase you typed is not the problem: an earlier copy this device kept opens with it.'
+        text: t('The vault saved on this device does not open, and the phrase you typed is not the problem: an earlier copy this device kept opens with it.')
       }),
       el('p', {
         class: 'modal-note',
-        text: `The copy from ${copyDate(copy.updatedAt)} opens and holds ${copy.document.bookmarks.length} bookmark${copy.document.bookmarks.length === 1 ? '' : 's'}. Changes made after it are not in it, and the damaged copy is replaced when you continue.`
+        text: t("The copy from ${copyDate(copy.updatedAt)} opens and holds ${copy.document.bookmarks.length} bookmark${copy.document.bookmarks.length === 1 ? '' : 's'}. Changes made after it are not in it, and the damaged copy is replaced when you continue.", ['The copy from ', ' opens and holds ', ' bookmark', '. Changes made after it are not in it, and the damaged copy is replaced when you continue.'], [copyDate(copy.updatedAt), copy.document.bookmarks.length, copy.document.bookmarks.length === 1 ? '' : 's'])
       })
     ],
-    confirmLabel: 'Open that copy',
-    cancelLabel: 'Not now'
+    confirmLabel: t('Open that copy'),
+    cancelLabel: t('Not now')
   });
 }
 
@@ -3205,17 +3328,17 @@ async function offerServerVault() {
     /* Offline, throttled, or the question could not be asked. Stay local — but say so: an empty
        list with no explanation is the state this prompt exists to prevent, and a silent version of
        it is worse than the question never being asked. */
-    announce('Could not ask the server about this vault. This device starts empty.');
+    announce(t('Could not ask the server about this vault. This device starts empty.'));
     return;
   }
   if (!exists) return;
 
   const load = await askModal({
-    title: 'This vault is on the server',
+    title: t('This vault is on the server'),
     body: [
       el('p', {
         class: 'modal-note sync-intro',
-        text: 'A synced copy of this account exists. Choose how this device starts.'
+        text: t('A synced copy of this account exists. Choose how this device starts.')
       }),
       /* The two paths are described side by side, but the buttons below still make the
          choice: the cards are reading, not controls, and take no focus. */
@@ -3224,28 +3347,28 @@ async function offerServerVault() {
           el('span', { class: 'sync-option-icon' }, [icon('cloud')]),
           el('span', {
             class: 'sync-option-title',
-            text: 'Load from server'
+            text: t('Load from server')
           }),
           el('span', {
             class: 'sync-option-sentence',
-            text: 'Use the sealed copy from the server. Sync stays on and this device follows the vault.'
+            text: t('Use the sealed copy from the server. Sync stays on and this device follows the vault.')
           })
         ]),
         el('div', { class: 'sync-option sync-option-quiet' }, [
           el('span', { class: 'sync-option-icon' }, [icon('bookmark')]),
           el('span', {
             class: 'sync-option-title',
-            text: 'Start empty'
+            text: t('Start empty')
           }),
           el('span', {
             class: 'sync-option-sentence',
-            text: 'Keep this device on its own for now. Sync can be turned on later in Settings.'
+            text: t('Keep this device on its own for now. Sync can be turned on later in Settings.')
           })
         ])
       ])
     ],
-    confirmLabel: 'Load from server',
-    cancelLabel: 'Start empty'
+    confirmLabel: t('Load from server'),
+    cancelLabel: t('Start empty')
   });
   if (!load) return;
 
@@ -3345,24 +3468,24 @@ async function openUsageConsent({ first = false } = {}) {
   };
 
   const modal = openModal({
-    title: first ? 'Help improve Bookmarks?' : 'Usage data',
+    title: first ? t('Help improve Bookmarks?') : t('Usage data'),
     body: [
       el('p', {
         class: 'modal-note',
-        text: 'This vault can send anonymous usage: app version, vault format, word count, bookmark count range, sync state, platform class, country, last active day and a random install id.'
+        text: t('This vault can send anonymous usage: app version, vault format, word count, bookmark count range, sync state, platform class, country, last active day and a random install id.')
       }),
       el('p', {
         class: 'modal-note',
-        text: 'It never sends a URL, a bookmark name, a phrase, an account id or a device fingerprint. You can change this in Settings → Usage data.'
+        text: t('It never sends a URL, a bookmark name, a phrase, an account id or a device fingerprint. You can change this in Settings → Usage data.')
       }),
       el('p', { class: 'modal-note' }, [
-        el('a', { href: '/legal/privacy', target: '_blank', rel: 'noopener', text: 'What is collected and why' })
+        el('a', { href: '/legal/privacy', target: '_blank', rel: 'noopener', text: t('What is collected and why') })
       ])
     ],
     actions: [
-      el('button', { class: 'button button-quiet', type: 'button', text: 'Keep private', onclick: () => void choose('off') }),
-      el('button', { class: 'button button-quiet', type: 'button', text: 'Share basics', onclick: () => void choose('basic') }),
-      el('button', { class: 'button button-primary', type: 'button', text: 'Share basics + exact count', onclick: () => void choose('detail') })
+      el('button', { class: 'button button-quiet', type: 'button', text: t('Keep private'), onclick: () => void choose('off') }),
+      el('button', { class: 'button button-quiet', type: 'button', text: t('Share basics'), onclick: () => void choose('basic') }),
+      el('button', { class: 'button button-primary', type: 'button', text: t('Share basics + exact count'), onclick: () => void choose('detail') })
     ],
     onClose: () => {
       if (settled) return;
@@ -3407,7 +3530,7 @@ function forgetDeviceVault() {
   const remove = el('button', {
     class: 'button button-danger',
     type: 'button',
-    text: 'Delete and start fresh',
+    text: t('Delete and start fresh'),
     disabled: true
   });
   sure.addEventListener('change', () => {
@@ -3415,20 +3538,20 @@ function forgetDeviceVault() {
   });
 
   const modal = openModal({
-    title: 'Delete this vault from this browser?',
+    title: t('Delete this vault from this browser?'),
     body: [
       el('p', {
         class: 'modal-note',
-        text: 'The sealed vault, its history, the remembered key and this browser\u2019s settings for the app are deleted. The phrase is not stored anywhere, so this cannot be undone here.'
+        text: t('The sealed vault, its history, the remembered key and this browser\u2019s settings for the app are deleted. The phrase is not stored anywhere, so this cannot be undone here.')
       }),
       el('p', {
         class: 'modal-note',
-        text: 'A copy on the server is not deleted by this. It stays until it is deleted with the phrase. Without the phrase, this browser cannot open the vault again.'
+        text: t('A copy on the server is not deleted by this. It stays until it is deleted with the phrase. Without the phrase, this browser cannot open the vault again.')
       }),
       el('label', { class: 'confirm-saved confirm-card' }, [
         sure,
         el('span', {
-          text: 'I understand this vault is deleted from this browser, and I cannot open it here again.'
+          text: t('I understand this vault is deleted from this browser, and I cannot open it here again.')
         })
       ])
     ],
@@ -3436,7 +3559,7 @@ function forgetDeviceVault() {
       el('button', {
         class: 'button button-quiet',
         type: 'button',
-        text: 'Cancel',
+        text: t('Cancel'),
         onclick: () => modal.close()
       }),
       remove
@@ -3445,16 +3568,17 @@ function forgetDeviceVault() {
 
   remove.addEventListener('click', async () => {
     remove.disabled = true;
-    remove.textContent = 'Deleting…';
+    remove.textContent = t('Deleting…');
     try {
       await clearDevice({ vault: store });
+          deviceEpoch += 1;
       /* Another tab still holds the key and would write the vault back to this device. */
       lockSignal.broadcast();
       location.reload();
     } catch (error) {
       remove.disabled = false;
-      remove.textContent = 'Delete and start fresh';
-      announce(`Could not delete the vault: ${messageFor(error)}`, { duration: 6000 });
+      remove.textContent = t('Delete and start fresh');
+      announce(t("Could not delete the vault: ${messageFor(error)}", ['Could not delete the vault: ', ''], [messageFor(error)]), { duration: 6000 });
     }
   });
 }
@@ -3470,17 +3594,17 @@ function openCreateModal() {
   const copyButton = el('button', {
     class: 'button button-quiet copy-button',
     type: 'button',
-    text: 'Copy phrase'
+    text: t('Copy phrase')
   });
   const regenerateButton = el('button', {
     class: 'button button-quiet',
     type: 'button',
-    text: 'Generate another'
+    text: t('Generate another')
   });
   const nextButton = el('button', {
     class: 'button button-primary',
     type: 'button',
-    text: 'Next'
+    text: t('Next')
   });
 
   text.textContent = phrase;
@@ -3519,11 +3643,11 @@ function openCreateModal() {
     copyButton.textContent = label;
     copyButton.classList.toggle('copied', copied);
     copyStatus.textContent = copied
-      ? 'Phrase copied to the clipboard.'
-      : 'The phrase is selected. Press Control C to copy it.';
+      ? t('Phrase copied to the clipboard.')
+      : t('The phrase is selected. Press Control C to copy it.');
 
     feedbackTimer = setTimeout(() => {
-      copyButton.textContent = 'Copy phrase';
+      copyButton.textContent = t('Copy phrase');
       copyButton.classList.remove('copied');
     }, 2400);
   }
@@ -3536,42 +3660,42 @@ function openCreateModal() {
 
     try {
       await navigator.clipboard.writeText(copied);
-      feedback('Copied', true);
+      feedback(t('Copied'), true);
       return;
     } catch {
       /* Fall through to the selection-based copy. */
     }
 
     if (copyWithSelection()) {
-      feedback('Copied', true);
+      feedback(t('Copied'), true);
       return;
     }
 
     selectPhrase();
-    feedback('Press Ctrl+C', false);
+    feedback(t('Press Ctrl+C'), false);
   });
 
   regenerateButton.addEventListener('click', () => {
     phrase = generateStrongPhrase();
     text.textContent = phrase;
     clearTimeout(feedbackTimer);
-    copyButton.textContent = 'Copy phrase';
+    copyButton.textContent = t('Copy phrase');
     copyButton.classList.remove('copied');
   });
 
   const modal = openModal({
-    title: 'Your new vault',
+    title: t('Your new vault'),
     body: [
       el('p', {
         class: 'modal-note',
-        text: 'These twenty words are the vault. This is the only time they are shown, and they are stored nowhere. Copy them, or write them down, before going on.'
+        text: t('These twenty words are the vault. This is the only time they are shown, and they are stored nowhere. Copy them, or write them down, before going on.')
       }),
       text,
       el('div', { class: 'phrase-actions' }, [copyButton, regenerateButton]),
       copyStatus,
       el('p', {
         class: 'modal-note',
-        text: 'There is no recovery. Anyone with these words can read the vault; anyone without them, including this server, cannot.'
+        text: t('There is no recovery. Anyone with these words can read the vault; anyone without them, including this server, cannot.')
       })
     ],
     actions: [nextButton]
@@ -3579,15 +3703,15 @@ function openCreateModal() {
 
   nextButton.addEventListener('click', async () => {
     nextButton.disabled = true;
-    nextButton.textContent = 'Preparing…';
+    nextButton.textContent = t('Preparing…');
     try {
       const prepared = await deriveNewVault(phrase);
       modal.close();
       showPhraseCheck(prepared, () => openCreateModal());
     } catch (error) {
       nextButton.disabled = false;
-      nextButton.textContent = 'Next';
-      announce(`Could not prepare the vault: ${messageFor(error)}`, { duration: 6000 });
+      nextButton.textContent = t('Next');
+      announce(t("Could not prepare the vault: ${messageFor(error)}", ['Could not prepare the vault: ', ''], [messageFor(error)]), { duration: 6000 });
     }
   });
 }
@@ -3607,18 +3731,18 @@ function showPhraseCheck(prepared, onStartOver) {
     autocapitalize: 'none',
     autocorrect: 'off',
     spellcheck: false,
-    placeholder: 'Type the twenty words you were just shown'
+    placeholder: t('Type the twenty words you were just shown')
   });
   const error = el('p', { class: 'modal-error', role: 'alert', hidden: true });
-  const proceed = el('button', { class: 'button button-primary', type: 'button', text: 'Proceed' });
-  const again = el('button', { class: 'button button-quiet', type: 'button', text: 'Start over' });
+  const proceed = el('button', { class: 'button button-primary', type: 'button', text: t('Proceed') });
+  const again = el('button', { class: 'button button-quiet', type: 'button', text: t('Start over') });
 
   const modal = openModal({
-    title: 'Type the twenty words',
+    title: t('Type the twenty words'),
     body: [
       el('p', {
         class: 'modal-note',
-        text: 'Type or paste the phrase you were just shown. This proves you have it, and it opens the vault you are about to keep.'
+        text: t('Type or paste the phrase you were just shown. This proves you have it, and it opens the vault you are about to keep.')
       }),
       answer,
       error
@@ -3631,21 +3755,21 @@ function showPhraseCheck(prepared, onStartOver) {
   async function check() {
     if (answer.value.trim() === '') {
       error.hidden = false;
-      error.textContent = 'Type the twenty words first.';
+      error.textContent = t('Type the twenty words first.');
       answer.focus();
       return;
     }
     proceed.disabled = true;
-    proceed.textContent = 'Checking…';
+    proceed.textContent = t('Checking…');
     error.hidden = true;
 
     const opens = await phraseOpensVault(answer.value, prepared);
 
     proceed.disabled = false;
-    proceed.textContent = 'Proceed';
+    proceed.textContent = t('Proceed');
     if (!opens) {
       error.hidden = false;
-      error.textContent = 'That is not the phrase. Check the words, or start over to generate a new one.';
+      error.textContent = t('That is not the phrase. Check the words, or start over to generate a new one.');
       answer.select();
       return;
     }
@@ -3671,7 +3795,7 @@ function showPhraseConfirm(prepared) {
   const create = el('button', {
     class: 'button button-primary',
     type: 'button',
-    text: 'Create vault',
+    text: t('Create vault'),
     disabled: true
   });
   saved.addEventListener('change', () => {
@@ -3679,16 +3803,16 @@ function showPhraseConfirm(prepared) {
   });
 
   const modal = openModal({
-    title: 'These words will not be shown again',
+    title: t('These words will not be shown again'),
     body: [
       el('p', {
         class: 'modal-note',
-        text: 'They are not stored on this device, on the server, or anywhere else. If you lose them, nothing can open this vault — not this browser, and not the person running the server.'
+        text: t('They are not stored on this device, on the server, or anywhere else. If you lose them, nothing can open this vault — not this browser, and not the person running the server.')
       }),
       el('label', { class: 'confirm-saved confirm-card' }, [
         saved,
         el('span', {
-          text: 'I have saved these twenty words somewhere safe, and I understand they cannot be recovered.'
+          text: t('I have saved these twenty words somewhere safe, and I understand they cannot be recovered.')
         })
       ])
     ],
@@ -3697,14 +3821,14 @@ function showPhraseConfirm(prepared) {
 
   create.addEventListener('click', async () => {
     create.disabled = true;
-    create.textContent = 'Creating…';
+    create.textContent = t('Creating…');
     try {
       await commitNewVault(prepared);
       modal.close();
     } catch (error) {
       create.disabled = false;
-      create.textContent = 'Create vault';
-      announce(`Could not create the vault: ${messageFor(error)}`, { duration: 6000 });
+      create.textContent = t('Create vault');
+      announce(t("Could not create the vault: ${messageFor(error)}", ['Could not create the vault: ', ''], [messageFor(error)]), { duration: 6000 });
     }
   });
 }
@@ -3776,8 +3900,9 @@ async function commitNewVault(prepared) {
     sealed,
     document: vaultDocument
   });
-  announce('Vault created. Add a bookmark, or import a file from Settings.');
+  announce(t('Vault created. Add a bookmark, or import a file from Settings.'));
   maybeAskUsage();
+  void startCollectionOnboarding();
 }
 
 function pickFile(accept) {
@@ -3828,21 +3953,22 @@ async function handleRestore() {
     track('bm:restore_attempt');
 
     try {
-      sealed = parseSealed(await file.text());
+      const parsed = parseSealedBackup(await file.text());
+      sealed = parsed.sealed;
+      pendingRestore = { sealed, name: file.name, historyBox: parsed.historyBox };
     } catch (error) {
       restoreFlowOpen = false;
       track('bm:restore_failed', 'bad_file');
       showLockError(restoreProblem(error));
       return;
     }
-    pendingRestore = { sealed, name: file.name };
     restoreFlowOpen = true;
   }
 
   /* The chosen file is kept across the second press, so say which one is waiting and why the form
      is asking for a phrase again. */
   if (restorePending) {
-    restorePendingName.textContent = `“${pendingRestore?.name ?? 'That backup'}”`;
+    restorePendingName.textContent = `“${pendingRestore?.name ?? t('That backup')}”`;
     restorePending.hidden = false;
     /* The notice owns the action while a file is waiting; the strip below asks for a new file. */
     restoreButton.hidden = true;
@@ -3859,7 +3985,7 @@ async function handleRestore() {
     lockForm.hidden = false;
     newVaultButton.hidden = true;
     deviceNote.hidden = true;
-    showLockError(`Enter the phrase that sealed “${pendingRestore?.name ?? 'that backup'}”.`);
+    showLockError(t("Enter the phrase that sealed “${pendingRestore?.name ?? 'that backup'}”.", ['Enter the phrase that sealed “', '”.'], [pendingRestore?.name ?? 'that backup']));
     phraseInput.focus();
     return;
   }
@@ -3883,16 +4009,23 @@ async function handleRestore() {
     const backupDocument = await openVault(vaultKey, sealed, accountId, sealed.at ?? 1, {
       allowLegacy: sealed.at === undefined
     });
+    let backupHistory = null;
+    if (pendingRestore?.historyBox) {
+      try {
+        backupHistory = await openHistory(vaultKey, pendingRestore.historyBox, accountId);
+      } catch {
+        const refused = new Error('bookmarks: that backup’s collected history could not be opened');
+        refused.code = 'INVALID_HISTORY';
+        throw refused;
+      }
+    }
     const stored = await store.load(accountId);
 
     /* A backup is a copy from another moment, not a replacement for what this device has seen.
        It is merged into the vault already here, so restoring one taken before a visit cannot
        erase that visit, and a count can never fall on this path. A device that cannot open its
        own copy is the one case where the backup is all there is. */
-    let vaultDocument = {
-      ...backupDocument,
-      activity: normaliseActivity(backupDocument.activity, Date.now)
-    };
+    let vaultDocument = backupDocument;
     let mergedWithCurrent = false;
     if (stored.sealed) {
       try {
@@ -3914,10 +4047,11 @@ async function handleRestore() {
       }
     }
 
-    vaultDocument = fitActivity(vaultDocument);
+    vaultDocument = fitDocument(vaultDocument);
     /* The backup is read before it is re-sealed, so a URL the page cannot use is left out of the
        copy written back to this device and not only out of the list drawn from it. */
-    const { document: safeDocument, dropped } = sanitizeDocument(vaultDocument);
+    const restoredOlder = legacyMigrationReport(vaultDocument, []);
+    const { document: safeDocument, dropped } = await readDocument(vaultDocument);
     vaultDocument = safeDocument;
     const version = Math.max(stored.version, 0) + 1;
     /* The backup is re-sealed at the number this device will store it under: the blob it came
@@ -3931,6 +4065,15 @@ async function handleRestore() {
       await store.remember(accountId, vaultKey, authKey, { serverId, proofKey });
     } else {
       await store.forget();
+    }
+
+    let restoredHistory = null;
+    if (backupHistory) {
+      try {
+        restoredHistory = await restoreHistory(backupHistory);
+      } catch {
+        restoredHistory = null;
+      }
     }
 
     enter({
@@ -3948,9 +4091,19 @@ async function handleRestore() {
     });
     track('bm:restore_ok', mergedWithCurrent ? 'merged' : 'fresh');
     forgetPendingRestore();
+    const historyNote =
+      restoredHistory && restoredHistory.added > 0
+        ? t(
+            " Restored ${accepted} collected ${accepted === 1 ? 'link' : 'links'}.",
+            [' Restored ', ' collected ', '.'],
+            [restoredHistory.added, restoredHistory.added === 1 ? t('link') : t('links')]
+          )
+        : '';
     announce(
-      `${mergedWithCurrent ? 'Backup restored and merged with this device’s vault.' : 'Backup restored.'}${
+      `${mergedWithCurrent ? t('Backup restored and merged with this device’s vault.') : t('Backup restored.')}${
         dropped > 0 ? ` ${droppedSentence(dropped)}` : ''
+      }${historyNote}${
+        restoredOlder.bookmarks > 0 ? ` ${t('The older backup’s saved counts were kept as earlier visits.')}` : ''
       }`
     );
     maybeAskUsage();
@@ -3959,10 +4112,9 @@ async function handleRestore() {
        are trying to get back to, and blaming it sends them looking for a fault that is not there. */
     const said = messageFor(error);
     restoreFlowOpen = false;
-    track('bm:restore_failed', said === 'That phrase does not open this vault.' ? 'bad_phrase' : 'other');
-    showLockError(
-      said === 'That phrase does not open this vault.' ? 'That phrase does not open this backup.' : said
-    );
+    const unopened = said === t('That phrase does not open this vault.');
+    track('bm:restore_failed', unopened ? 'bad_phrase' : 'other');
+    showLockError(unopened ? t('That phrase does not open this backup.') : said);
   }
 }
 
@@ -3998,7 +4150,7 @@ function actionButton(action, label, iconName, { pressed = null } = {}) {
 function applyListRoles() {
   for (const [container, label] of [
     [list, 'Bookmarks'],
-    [collectedList, 'Collected links']
+    [collectedList, t('Collected links')]
   ]) {
     if (!container) continue;
 
@@ -4033,7 +4185,7 @@ function applyListRoles() {
         }
         cell.setAttribute('role', head ? 'columnheader' : 'cell');
         /* A selection column still needs a name of its own. */
-        if (cell.classList.contains('row-pick')) cell.setAttribute('aria-label', 'Select');
+        if (cell.classList.contains('row-pick')) cell.setAttribute('aria-label', t('Select'));
       }
     }
   }
@@ -4098,21 +4250,21 @@ function rowFor(bookmark) {
      one host read as three identical rows. */
   const host = el('span', { class: 'row-host', text: addressLabel(bookmark.url) });
 
-  const split = useSplit(bookmark, deviceId());
+  const total = visitCountFor(bookmark.url);
   const clicks = el('span', {
     class: 'clicks',
-    text: String(split.total),
-    'aria-label': splitLabel(split)
+    text: String(total),
+    'aria-label': `${total} ${total === 1 ? t('visit') : t('visits')}`
   });
 
   const when = el('span', { class: 'row-when', text: lastUsedLabel(bookmark) });
 
   const actions = el('span', { class: 'row-actions' }, [
-    actionButton('pin', `${bookmark.pinned ? 'Unpin' : 'Pin'} ${labelOf(bookmark)}`, 'pin', {
+    actionButton('pin', `${bookmark.pinned ? t('Unpin') : t('Pin')} ${labelOf(bookmark)}`, 'pin', {
       pressed: bookmark.pinned
     }),
-    actionButton('edit', `Edit ${labelOf(bookmark)}`, 'edit'),
-    actionButton('remove', `Delete ${labelOf(bookmark)}`, 'remove')
+    actionButton('edit', t("Edit ${labelOf(bookmark)}", ['Edit ', ''], [labelOf(bookmark)]), 'edit'),
+    actionButton('remove', t("Delete ${labelOf(bookmark)}", ['Delete ', ''], [labelOf(bookmark)]), 'remove')
   ]);
 
   /* Manual sort's pointer handle. It is absolutely placed over the row's own inset, so it takes
@@ -4126,119 +4278,9 @@ function rowFor(bookmark) {
 
 /** The day a bookmark was last opened, short enough for a column. */
 function lastUsedLabel(bookmark) {
-  const stamp = bookmark.lastClickedAt ?? bookmark.createdAt ?? null;
+  const at = lastVisitMsFor(bookmark.url);
+  const stamp = at === null ? (bookmark.createdAt ?? null) : new Date(at).toISOString();
   return formatShortDate(stamp);
-}
-
-/** The count as a screen reader hears it, with the two contributions when there are two. */
-function splitLabel({ here, elsewhere, total }) {
-  const noun = total === 1 ? 'use' : 'uses';
-  if (elsewhere === 0) return `${total} ${noun}`;
-  const other = elsewhere === 1 ? 'another device' : 'other devices';
-  return `${total} ${noun}: ${here} from this device, ${elsewhere} from ${other}`;
-}
-
-/** The count as the bookmark's own sheet says it: one sentence, so the total and its parts agree. */
-function splitSentence({ here, elsewhere, total }) {
-  if (total === 0) return 'No uses counted yet.';
-  const noun = total === 1 ? 'use' : 'uses';
-  if (elsewhere === 0) return `${total} ${noun} in total, all counted on this device.`;
-  const other = elsewhere === 1 ? 'another device' : 'other devices';
-  return `${total} ${noun} in total: ${here} counted on this device, ${elsewhere} on ${other}.`;
-}
-
-/* Every count change the vault records, in the words a person reads rather than the field names
-   the model uses. A cause outside this list is shown as it came, because a newer build may have
-   added one and a line is still better than a blank. */
-const ACTIVITY_CAUSE_LABELS = Object.freeze({
-  click: 'Opened from this list',
-  open: 'Opened in the browser',
-  merge: 'Merged from another device',
-  restore: 'Restored from a backup',
-  import: 'Imported from a file',
-  'history-import': 'Added from browsing history'
-});
-
-/** A device named the way the split names it: this one, or the start of an anonymous id. */
-function deviceName(id) {
-  if (id === deviceId()) return 'this device';
-  if (id === 'legacy') return 'an older build';
-  if (id === 'unsettled') return 'an unnamed device';
-  return id.length > 8 ? id.slice(0, 8) : id;
-}
-
-function activityWhen(at) {
-  return formatDayTime(at);
-}
-
-/** One line: time, device, cause, and the total before and after, with the slot when it moved. */
-function activityRow(event, { showBookmark = false } = {}) {
-  const parts = [];
-
-  if (showBookmark) {
-    const bookmark = findBookmark(event.bookmarkId);
-    parts.push(
-      el('strong', {
-        class: 'activity-bookmark',
-        text: bookmark ? labelOf(bookmark) : event.url
-      })
-    );
-  }
-
-  const meta = el('span', { class: 'activity-meta' }, [
-    el('time', { class: 'activity-when', datetime: event.at, text: activityWhen(event.at) }),
-    el('span', { class: 'activity-device', text: deviceName(event.device) }),
-    el('span', {
-      class: 'activity-cause',
-      text: ACTIVITY_CAUSE_LABELS[event.cause] ?? event.cause
-    })
-  ]);
-
-  const change = el('span', { class: 'activity-change' }, [
-    el('span', {
-      class: 'activity-count',
-      text: `${event.before} → ${event.after} ${event.after === 1 ? 'use' : 'uses'}`
-    })
-  ]);
-
-  if (event.slot) {
-    change.append(
-      el('span', {
-        class: 'activity-slot',
-        text: `${deviceName(event.slot.device)}: ${event.slot.before} → ${event.slot.after}`
-      })
-    );
-  }
-
-  parts.push(meta, change);
-  return el('li', { class: 'activity-row' }, parts);
-}
-
-/**
- * The activity list as the page draws it: newest first, capped so a sheet never becomes a wall.
- * A bookmark's sheet asks for its own id; Settings asks for every bookmark, with the name first.
- */
-function activityList(
-  vault,
-  { bookmarkId = null, limit = 20, showBookmark = false, label = 'Count activity', empty = 'No count changes recorded yet.' } = {}
-) {
-  const events = (Array.isArray(vault?.activity) ? vault.activity : []).filter(
-    (event) => bookmarkId === null || event.bookmarkId === bookmarkId
-  );
-  if (events.length === 0) return el('p', { class: 'modal-note', text: empty });
-
-  const shown = events.slice(0, limit);
-  const list = el(
-    'ul',
-    { class: 'activity-list', 'aria-label': label },
-    shown.map((event) => activityRow(event, { showBookmark }))
-  );
-  if (events.length <= limit) return list;
-
-  return el('div', { class: 'activity-block' }, [
-    list,
-    el('p', { class: 'modal-note', text: `Showing the latest ${limit} of ${events.length}.` })
-  ]);
 }
 
 /** The visible rows as category sections: each group from the whole vault's stable order, then
@@ -4263,7 +4305,7 @@ function groupedRows(sorted) {
       el('button', {
         class: 'category-add',
         type: 'button',
-        text: '+ Add',
+        text: t('+ Add'),
         'aria-label': `Add bookmark to ${label}`,
         dataset: { action: 'add-category', category: key === '' ? '' : label }
       })
@@ -4278,6 +4320,10 @@ function groupedRows(sorted) {
 
 function render() {
   if (!state.document) return;
+  if (manualDrag) {
+    renderDeferred = true;
+    return;
+  }
 
   const query = searchInput.value;
   const matched = filterBookmarks(state.document, query);
@@ -4295,7 +4341,18 @@ function render() {
     }
   }
   list.dataset.manual = manual ? 'true' : 'false';
-  const sorted = sortBookmarks(view, sortInput.value, manualOrder);
+  let sorted = sortBookmarks(view, sortInput.value, manualOrder);
+  /* The two orders that are about visits are computed here, from the visit rows: nothing about a count or a last use
+     is stored on a bookmark. */
+  if (sortInput.value === 'clicks' || sortInput.value === 'lastClicked') {
+    const rank = sortInput.value === 'clicks'
+      ? (bookmark) => visitCountFor(bookmark.url)
+      : (bookmark) => lastVisitMsFor(bookmark.url) ?? 0;
+    const byName = (left, right) => (left.name || left.hostname).localeCompare(right.name || right.hostname, undefined, { sensitivity: 'base' });
+    sorted = [...sorted].sort(
+      (left, right) => Number(right.pinned) - Number(left.pinned) || rank(right) - rank(left) || byName(left, right)
+    );
+  }
   buildCategoryOptions();
 
   const grouped = categoryView === 'group';
@@ -4309,11 +4366,11 @@ function render() {
   /* The list view is a table, so it gets a header. Pills view hides it with CSS. */
   const head = el('li', { class: 'row row-head' }, [
     el('span', { 'aria-hidden': 'true' }),
-    el('span', { text: 'Name' }),
-    el('span', { text: 'Address' }),
+    el('span', { text: t('Name') }),
+    el('span', { text: t('Address') }),
     /* The number counts uses, not clicks: a bookmark opened from the browser's own list rises too. */
-    el('span', { class: 'clicks', text: 'Uses' }),
-    el('span', { class: 'row-when', text: 'Last used' }),
+    el('span', { class: 'clicks', text: t('Visits') }),
+    el('span', { class: 'row-when', text: t('Last used') }),
     /* The last cell holds the row's buttons; it is not a column with a name. */
     el('span', { 'aria-hidden': 'true' })
   ]);
@@ -4333,28 +4390,27 @@ function render() {
     el('span', {
       class: 'empty-sentence',
       text: nothingYet
-        ? 'Nothing here yet. If you have an export file, import it from Settings.'
+        ? t('Nothing here yet. If you have an export file, import it from Settings.')
         : searching
-          ? `No bookmark matches “${query.trim()}”.`
-          : 'No bookmark in this category.'
+          ? t("No bookmark matches “${query.trim()}”.", ["No bookmark matches “","”."], [query.trim()])
+          : t('No bookmark in this category.')
     })
   );
   /* The first screen people see carries the action itself, instead of naming a control somewhere above it. */
   if (nothingYet) {
-    const start = el('button', { class: 'button button-primary', type: 'button', text: 'Add a bookmark' });
+    const start = el('button', { class: 'button button-primary', type: 'button', text: t('Add a bookmark') });
     start.addEventListener('click', () => setAddForm(true));
     empty.append(start);
     /* A first-run fact with no control: Sync is optional, and the server is the part that may want a code. */
     empty.append(
       el('span', {
         class: 'field-hint',
-        text: 'Sync across devices is optional — a server may ask for an invite code.'
+        text: t('Sync across devices is optional — a server may ask for an invite code.')
       })
     );
   }
 
   renderCollected();
-  renderRules();
   applyListRoles();
   updateStatusLine();
   updateViewHint(visible.length);
@@ -4365,18 +4421,721 @@ function render() {
 /* The extension is optional, so every answer can be nothing at all: a request that resolves to null means no
    extension, or one that is disabled, and the section stays hidden rather than announcing an absence. */
 const collectorBridge = createBridge();
+const visitStore = createVisitStore();
 let collectedSnapshot = null;
+let collectedVisits = [];
+let collectedLegacyRows = [];
+/* The counted rows the extension still carries; the migrated ones live in the visit store beside the log. */
+let collectedExtensionLegacy = [];
 let collectedTimer = null;
+
+/**
+ * An extension's earlier-count rows (either bridge version) as earlier-count slots for this device: counts only,
+ * never visits. Rows without a source are this device's extension buffer, the same source the old snapshot used.
+ */
+async function legacyRowsFromExtension(items) {
+  const here = deviceId();
+  return normalizeEarlierRows(
+    (Array.isArray(items) ? items : []).map((item) => ({
+      url: item?.url,
+      source: typeof item?.source === 'string' && item.source !== '' ? item.source : `ext:${here}`,
+      visits: item?.visits,
+      firstSeenAt: item?.firstSeenAt,
+      lastSeenAt: item?.lastSeenAt
+    }))
+  );
+}
+
+/** Reload the combined earlier-count rows for the section and the bookmark counts. */
+async function refreshLegacyRows() {
+  const stored = await visitStore.legacyAll().catch(() => []);
+  collectedLegacyRows = combineLegacyRows(stored, collectedExtensionLegacy, `ext:${deviceId()}`);
+}
+
+/**
+ * Move the counts an older vault document carried into the device's earlier-count rows.
+ *
+ * A bookmark written before counts were derived stored its uses on the record: `clickCount` plus one slot per device
+ * (`uses`), or a single legacy `openCount`. Those numbers are history this device really saw and cannot be rebuilt
+ * from a visit log that never existed for them, so they are kept once as an earlier-count row for the address
+ * (the same shape the extension's pre-visit rows have) and the record itself becomes a marker. The write comes first:
+ * a device whose local store refuses keeps the fields on the document rather than losing the counts.
+ */
+function bookmarkHasOldCounts(bookmark) {
+  if (!bookmark || typeof bookmark !== 'object') return false;
+  const hasSlots = bookmark.uses && typeof bookmark.uses === 'object' && !Array.isArray(bookmark.uses);
+  return hasSlots || 'clickCount' in bookmark || 'openCount' in bookmark || 'lastClickedAt' in bookmark;
+}
+
+/**
+ * The slot rows an old bookmark's saved counts stand for.
+ *
+ * Each number keeps the name of the counter it came from: a device's `uses` slot, the old `clickCount`, or the single
+ * `openCount` a build before slots wrote. Merging is per source, so two devices' counts add and a copy of the same
+ * source keeps the larger number.
+ */
+function legacySlotsOf(bookmark) {
+  const slots = [];
+  if (!bookmark || typeof bookmark !== 'object') return slots;
+  const hasSlots = bookmark.uses && typeof bookmark.uses === 'object' && !Array.isArray(bookmark.uses);
+  const clickCount = Number.isInteger(bookmark.clickCount) && bookmark.clickCount > 0 ? bookmark.clickCount : 0;
+  if (clickCount > 0) slots.push({ source: 'click', visits: clickCount });
+  let used = 0;
+  if (hasSlots) {
+    for (const [device, count] of Object.entries(bookmark.uses)) {
+      if (typeof device === 'string' && device !== '' && Number.isInteger(count) && count > 0) {
+        slots.push({ source: `uses:${device}`, visits: count });
+        used += count;
+      }
+    }
+  }
+  const openCount = Number.isInteger(bookmark.openCount) && bookmark.openCount > 0 ? bookmark.openCount : 0;
+  if (used === 0 && openCount > 0) slots.push({ source: 'open', visits: openCount });
+  return slots;
+}
+
+/** What an old document and an old visit database would change, before anything is written. */
+function legacyMigrationReport(document, oldVisitRows) {
+  const report = { bookmarks: 0, uses: 0, oldVisits: Array.isArray(oldVisitRows) ? oldVisitRows.length : 0 };
+  for (const bookmark of Array.isArray(document?.bookmarks) ? document.bookmarks : []) {
+    if (!bookmarkHasOldCounts(bookmark)) continue;
+    report.bookmarks += 1;
+    for (const slot of legacySlotsOf(bookmark)) report.uses += slot.visits;
+  }
+  report.needed = report.bookmarks > 0 || report.oldVisits > 0;
+  return report;
+}
+
+let olderCopyNoticeShown = false;
+let olderCopyNoticePending = false;
+
+/**
+ * Tell the person that a server copy came from an older build. The counts were already kept as earlier-visit slots by
+ * the time this runs; the message names that and tells them to update any browser still on the old build, which
+ * cannot display the new counts. One notice per session, and it waits for any open dialog rather than replacing it.
+ */
+function noticeOlderCopy(report) {
+  if (report.bookmarks === 0 || olderCopyNoticeShown || olderCopyNoticePending) return;
+  olderCopyNoticePending = true;
+  const show = () => {
+    if (olderCopyNoticeShown) return;
+    if (!state.key) {
+      olderCopyNoticePending = false;
+      return;
+    }
+    if (activeModal) {
+      setTimeout(show, 400);
+      return;
+    }
+    olderCopyNoticePending = false;
+    olderCopyNoticeShown = true;
+    let settled = false;
+    let notice = null;
+    notice = openModal({
+      title: t('An older copy is on the server'),
+      body: [
+        el('p', {
+          class: 'modal-note',
+          text: t(
+            'The server copy carried saved counts on ${count} bookmarks from an older version. Those counts were kept as earlier-visit totals on this device and written back in the new shape.',
+            ['The server copy carried saved counts on ', ' bookmarks from an older version. Those counts were kept as earlier-visit totals on this device and written back in the new shape.'],
+            [report.bookmarks]
+          )
+        }),
+        el('p', {
+          class: 'modal-note',
+          text: t('If another browser is signed in to this vault, update it before making changes there. An older build does not show these earlier counts.')
+        })
+      ],
+      actions: [
+        el('button', {
+          class: 'button button-primary',
+          type: 'button',
+          text: t('Continue'),
+          onclick: () => {
+            settled = true;
+            notice.close();
+          }
+        })
+      ],
+      dismissible: false,
+      /* Another dialog opening over this one closes it programmatically. That is not the person reading it, so put it
+         back in the queue once the other dialog is gone; only Continue or a lock ends it. */
+      onClose: () => {
+        if (settled) return;
+        olderCopyNoticeShown = false;
+        olderCopyNoticePending = false;
+        if (state.key) noticeOlderCopy(report);
+      }
+    });
+  };
+  setTimeout(show, 500);
+}
+
+function legacySlotsFromDocument(document) {
+  const rows = [];
+  for (const bookmark of Array.isArray(document?.bookmarks) ? document.bookmarks : []) {
+    if (!bookmarkHasOldCounts(bookmark)) continue;
+    const firstSeenAt = typeof bookmark.createdAt === 'string' ? bookmark.createdAt : null;
+    const lastSeenAt = typeof bookmark.lastClickedAt === 'string' ? bookmark.lastClickedAt : null;
+    for (const slot of legacySlotsOf(bookmark)) {
+      rows.push({ url: bookmark.url, source: slot.source, visits: slot.visits, firstSeenAt, lastSeenAt });
+    }
+  }
+  return normalizeEarlierRows(rows);
+}
+
+async function harvestLegacyCounts(document) {
+  if (!document || typeof document !== 'object' || !Array.isArray(document.bookmarks)) return document;
+
+  const rows = [];
+  let changed = false;
+  const cleaned = [];
+
+  for (const bookmark of document.bookmarks) {
+    if (!bookmark || typeof bookmark !== 'object') {
+      cleaned.push(bookmark);
+      continue;
+    }
+    if (!bookmarkHasOldCounts(bookmark)) {
+      cleaned.push(bookmark);
+      continue;
+    }
+    const firstSeenAt = typeof bookmark.createdAt === 'string' ? bookmark.createdAt : null;
+    const lastSeenAt = typeof bookmark.lastClickedAt === 'string' ? bookmark.lastClickedAt : null;
+    for (const slot of legacySlotsOf(bookmark)) {
+      rows.push({ url: bookmark.url, source: slot.source, visits: slot.visits, firstSeenAt, lastSeenAt });
+    }
+    const {
+      uses: _uses,
+      clickCount: _clickCount,
+      openCount: _openCount,
+      lastClickedAt: _lastClickedAt,
+      ...rest
+    } = bookmark;
+    cleaned.push(rest);
+    changed = true;
+  }
+
+  if (!changed) return document;
+
+  if (rows.length > 0) {
+    try {
+      /* A row written before sources existed is the aggregate of the old document's counts for that address. Once
+         the slots are written, the aggregate is dropped when it covers no more than they do; `combineLegacyRows`
+         keeps the larger of the two either way, so a stale aggregate can never be added on top of its own slots. */
+      const existing = await visitStore.legacyAll();
+      const slotTotals = new Map();
+      for (const row of rows) {
+        slotTotals.set(row.url, (slotTotals.get(row.url) ?? 0) + row.visits);
+      }
+      const superseded = existing
+        .filter((row) => row.source === 'legacy' && slotTotals.has(row.url) && slotTotals.get(row.url) >= row.visits)
+        .map((row) => ({ url: row.url, source: 'legacy' }));
+      /* Write the slots first: if that write is refused the aggregate is still there and the document keeps its
+         fields; both present is safe because `combineLegacyRows` takes the larger of the two, never their sum. */
+      await visitStore.mergeLegacy(rows);
+      if (superseded.length > 0) await visitStore.removeLegacy(superseded);
+      await refreshLegacyRows();
+      scheduleVisitSync();
+    } catch {
+      /* The local store refused: keep the record as it came so the counts are not lost before they can be kept. */
+      return document;
+    }
+  }
+  return { ...document, bookmarks: cleaned };
+}
+
+/** Read a document from a sealed source: the URL rule first, then the earlier counts an old build stored on records. */
+async function readDocument(raw) {
+  const { document, dropped } = sanitizeDocument(raw);
+  return { document: await harvestLegacyCounts(document), dropped };
+}
+
+/**
+ * Run the old-counts migration for a document that was opened, then check what was written before trusting it.
+ *
+ * Nothing here saves the vault record or deletes the old visit database until the slots and visits have been read
+ * back. Any refusal throws and leaves the stored vault document and the old visit rows where they were; the slot and
+ * visit rows already written are idempotent, so a retry or a start-from-backup reaches the same state.
+ */
+async function performLegacyMigration(document, { oldRows = [], foldOld = true } = {}) {
+  const expected = legacySlotsFromDocument(document);
+  const migrated = await harvestLegacyCounts(document);
+  if (Array.isArray(migrated?.bookmarks) && migrated.bookmarks.some(bookmarkHasOldCounts)) {
+    const failed = new Error(t('The saved counts could not be written to this device. Nothing in your vault was replaced.'));
+    failed.code = 'MIGRATION_FAILED';
+    throw failed;
+  }
+
+  if (expected.length > 0) {
+    const held = new Map(
+      normalizeEarlierRows(await visitStore.legacyAll()).map((row) => [`${row.url}\u0000${row.source}`, row.visits])
+    );
+    for (const row of expected) {
+      if ((held.get(`${row.url}\u0000${row.source}`) ?? 0) < row.visits) {
+        const failed = new Error(t('The saved counts could not be verified after writing. Nothing in your vault was replaced.'));
+        failed.code = 'MIGRATION_FAILED';
+        throw failed;
+      }
+    }
+  }
+
+  if (foldOld && Array.isArray(oldRows) && oldRows.length > 0) {
+    /* A row from the old database without a profile name is this device's visit, the same name the backup history
+       gives it; keeping the two shapes equal is what lets a restored backup recognise the visit already folded. */
+    const here = deviceId();
+    const folding = oldRows.map((row) => ({
+      ...row,
+      profileId: typeof row.profileId === 'string' && row.profileId !== '' ? row.profileId : here
+    }));
+    await visitStore.merge(folding);
+    const stored = await visitStore.all();
+    const held = new Set(stored.map((visit) => `${visit.url}\u0000${visit.visitedMs}`));
+    for (const row of oldRows) {
+      if (!held.has(`${row.url}\u0000${row.visitedMs}`)) {
+        const failed = new Error(t('The old visit history could not be verified after writing. Nothing in your vault was replaced.'));
+        failed.code = 'MIGRATION_FAILED';
+        throw failed;
+      }
+    }
+    await deleteLegacyVisitDatabase();
+  }
+
+  return { document: migrated, folded: foldOld ? oldRows.length : 0 };
+}
+
+/**
+ * Check a saved backup file against the vault and collected history open on this device right now.
+ *
+ * The file is read locally. The vault comparison uses the same seal-safe shape the backup wrote (pictures are this
+ * device's and are kept out of it); the collected history is compared by `compareHistory`, so a new visit taken
+ * after the export is reported as a mismatch and the person is asked for a fresh file.
+ */
+async function verifyProfileBackup(text, { document, key, accountId }) {
+  const liveHistory = await profileHistory();
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, message: t('That file is not a backup this page can read.') };
+  }
+
+  let backupDocument = null;
+  let backupHistory = null;
+  if (parsed?.format === PROFILE_SEALED_FORMAT) {
+    try {
+      const parsedSealed = parseSealedBackup(parsed);
+      if (!parsedSealed.historyBox) throw new Error(t('that backup carries no collected history'));
+      backupDocument = await openVault(key, parsedSealed.sealed, accountId, parsedSealed.sealed.at ?? 1, {
+        allowLegacy: parsedSealed.sealed.at === undefined
+      });
+      backupHistory = await openHistory(key, parsedSealed.historyBox, accountId);
+    } catch (error) {
+      const message = clean(error?.message ?? '');
+      return {
+        ok: false,
+        message: /not a sealed|carries no|JSON/i.test(message)
+          ? t('That file is not a profile backup made here.')
+          : t('That backup could not be opened with this vault’s phrase.')
+      };
+    }
+  } else if (parsed?.format === PROFILE_PLAIN_FORMAT) {
+    if (!parsed.document || typeof parsed.document !== 'object' || !Array.isArray(parsed.document.bookmarks)) {
+      return { ok: false, message: t('That file is not a profile backup made here.') };
+    }
+    backupDocument = parsed.document;
+    backupHistory = normalizeHistory(parsed.history);
+  } else {
+    return { ok: false, message: t('That file is not a profile backup made here.') };
+  }
+
+  if (fingerprint(documentForSeal(backupDocument)) !== fingerprint(documentForSeal(document))) {
+    return {
+      ok: false,
+      message: t('The vault in this file does not match the vault on this device. Download a fresh backup and choose it again.')
+    };
+  }
+
+  const history = compareHistory(backupHistory, liveHistory);
+  if (!history.matches) {
+    const missing =
+      history.visits.missingFromCurrent + history.earlier.missingFromCurrent + history.earlier.changed;
+    const added = history.visits.newSinceBackup + history.earlier.newSinceBackup;
+    return {
+      ok: false,
+      message: t(
+        "The collected history in this file does not match this device (${missing} supplied here, ${added} new since the file was written). Download a fresh backup and choose it again.",
+        ['The collected history in this file does not match this device (', ' supplied here, ', ' new since the file was written). Download a fresh backup and choose it again.'],
+        [missing, added]
+      )
+    };
+  }
+
+  return {
+    ok: true,
+    kind: parsed.format === PROFILE_SEALED_FORMAT ? 'sealed' : 'plain',
+    document: backupDocument,
+    history: backupHistory,
+    counts: {
+      visits: history.visits.backedUp,
+      earlier: history.earlier.backedUp
+    }
+  };
+}
+
+/**
+ * The informed migration sheet for a vault written by an older build.
+ *
+ * Explain → download a sealed or plain backup (both carry the whole profile) and confirm it → choose the saved file
+ * and verify it against the vault and collected history → migrate with read-back checks → report success. A refused
+ * step stays on the failure screen with Try again, Start fresh from backup and Stay locked; nothing is saved to the
+ * vault record by the sheet itself. Resolves with `{ document, migrated }` to open, or null to stay locked.
+ */
+async function runMigrationWizard({ document, key, accountId, sealed }) {
+  const oldRows = await readLegacyVisitRows().catch(() => []);
+  const report = legacyMigrationReport(document, oldRows);
+  if (!report.needed) return { document, migrated: false };
+
+  let verifiedBackup = null;
+  let downloaded = { sealed: null, plain: null };
+  let migratedDocument = null;
+
+  const makeButton = (label, onClick, { className = 'button button-quiet', disabled = false } = {}) => {
+    const button = el('button', { class: className, type: 'button', text: label });
+    button.disabled = disabled;
+    button.addEventListener('click', onClick);
+    return button;
+  };
+  const paragraph = (text) => el('p', { class: 'modal-note', text });
+  const actions = (...buttons) => el('div', { class: 'modal-actions' }, buttons);
+
+  /* ---- explain ---- */
+  const explainList = el('ul', { class: 'modal-note' }, [
+    ...(report.bookmarks > 0
+      ? [
+          el('li', {
+            text: t(
+              "${count} bookmarks carry saved counts (${uses} uses). Those counts become earlier-visit totals per address; no visit times are made up.",
+              ['', ' bookmarks carry saved counts (', ' uses). Those counts become earlier-visit totals per address; no visit times are made up.'],
+              [report.bookmarks, report.uses]
+            )
+          })
+        ]
+      : []),
+    ...(report.oldVisits > 0
+      ? [
+          el('li', {
+            text: t(
+              "${count} rows from the old visit database move into this device’s visit log.",
+              ['', ' rows from the old visit database move into this device’s visit log.'],
+              [report.oldVisits]
+            )
+          })
+        ]
+      : []),
+    el('li', {
+      text: t('Bookmarks, names, categories, settings, your phrase and sync stay as they are. No account is created or changed.')
+    }),
+    el('li', {
+      text: t('Other browser profiles keep their own collected history. Open this page in each profile to back it up and migrate it.')
+    })
+  ]);
+  const explainStep = el('section', {}, [
+    paragraph(t('This vault was written by an older version. Look at what will move, keep a backup, then migrate.')),
+    explainList,
+    paragraph(t('A backup file is the only copy if something goes wrong.')),
+    actions(
+      makeButton(t('Stay locked'), () => finish(null)),
+      makeButton(t('Continue'), () => showStep('backup'), { className: 'button button-primary' })
+    )
+  ]);
+
+  /* ---- backup ---- */
+  let backupStatus = paragraph(t('No backup downloaded yet.'));
+  const savedBox = el('input', { type: 'checkbox', id: 'migration-saved', disabled: true });
+  const savedLabel = el('label', { class: 'modal-note', for: 'migration-saved' }, [
+    savedBox,
+    el('span', { text: t(' I have saved this backup file') })
+  ]);
+  const continueBackupButton = makeButton(t('Continue to verify'), () => showStep('verify'), {
+    className: 'button button-primary',
+    disabled: true
+  });
+  const refreshBackupGate = () => {
+    savedBox.disabled = downloaded.sealed === null && downloaded.plain === null;
+    continueBackupButton.disabled = !(savedBox.checked && (downloaded.sealed !== null || downloaded.plain !== null));
+  };
+  savedBox.addEventListener('change', refreshBackupGate);
+
+  const downloadSealed = makeButton(
+    t('Download sealed backup'),
+    async () => {
+      try {
+        const history = await profileHistory();
+        const historyBox = await sealHistory(key, history, accountId);
+        const envelope = exportSealedProfile(sealed, historyBox);
+        const name = `bookmarks-backup-${today()}.json`;
+        download(name, JSON.stringify(envelope, null, 2), 'application/json');
+        downloaded.sealed = name;
+        backupStatus.textContent = t(
+          'Saved ${name}. It is encrypted with your phrase and carries this vault and this profile’s collected history.',
+          ['Saved ', '. It is encrypted with your phrase and carries this vault and this profile’s collected history.'],
+          [name]
+        );
+        refreshBackupGate();
+        track('bm:export', 'sealed');
+      } catch (error) {
+        backupStatus.textContent = t(
+          'Could not write the backup: ${reason}',
+          ['Could not write the backup: ', ''],
+          [clean(error?.message ?? '')]
+        );
+      }
+    },
+    { className: 'button button-primary' }
+  );
+
+  const downloadPlain = makeButton(t('Download plain text backup'), async () => {
+    try {
+      const history = await profileHistory();
+      const envelope = exportPlainProfile(documentForSeal(document), history);
+      const name = `bookmarks-${today()}.json`;
+      download(name, JSON.stringify(envelope, null, 2), 'application/json');
+      downloaded.plain = name;
+      backupStatus.textContent = t(
+        'Saved ${name}. It is not encrypted; anyone who opens it can read it. It carries this vault and this profile’s collected history.',
+        ['Saved ', '. It is not encrypted; anyone who opens it can read it. It carries this vault and this profile’s collected history.'],
+        [name]
+      );
+      refreshBackupGate();
+      track('bm:export', 'plain');
+    } catch (error) {
+      backupStatus.textContent = t(
+        'Could not write the backup: ${reason}',
+        ['Could not write the backup: ', ''],
+        [clean(error?.message ?? '')]
+      );
+    }
+  });
+
+  const backupStep = el('section', {}, [
+    paragraph(
+      t('Download one backup file before changing anything. Both choices carry this browser profile’s vault and collected history: the visit log, earlier counts and any rows the extension holds.')
+    ),
+    actions(downloadSealed, downloadPlain),
+    backupStatus,
+    savedLabel,
+    actions(
+      makeButton(t('Back'), () => showStep('explain')),
+      makeButton(t('Stay locked'), () => finish(null)),
+      continueBackupButton
+    )
+  ]);
+
+  /* ---- verify ---- */
+  const verifyResult = el('p', { class: 'modal-note', role: 'status', 'aria-live': 'polite' });
+  const migrateButton = makeButton(t('Migrate now'), () => void migrate(), {
+    className: 'button button-primary',
+    disabled: true
+  });
+  const chooseBackupButton = makeButton(t('Choose backup file'), async () => {
+    const file = await pickFile('.json,application/json');
+    if (!file) return;
+    verifyResult.textContent = t('Checking the backup file…');
+    verifiedBackup = null;
+    migrateButton.disabled = true;
+    let checked;
+    try {
+      checked = await verifyProfileBackup(await file.text(), { document, key, accountId });
+    } catch {
+      checked = { ok: false, message: t('That backup could not be checked. Try choosing it again.') };
+    }
+    if (!checked.ok) {
+      verifyResult.textContent = checked.message;
+      return;
+    }
+    verifiedBackup = checked;
+    verifyResult.textContent = t(
+      'Backup matches this vault (${bookmarks} bookmarks) and this profile’s collected history (${visits} visits, ${earlier} earlier counts).',
+      ['Backup matches this vault (', ' bookmarks) and this profile’s collected history (', ' visits, ', ' earlier counts).'],
+      [(document.bookmarks ?? []).length, checked.counts.visits, checked.counts.earlier]
+    );
+    migrateButton.disabled = false;
+  });
+  const verifyStep = el('section', {}, [
+    paragraph(t('Check the file you saved. It is read on this device and nothing is uploaded.')),
+    actions(chooseBackupButton),
+    verifyResult,
+    actions(
+      makeButton(t('Back'), () => {
+        verifiedBackup = null;
+        migrateButton.disabled = true;
+        verifyResult.textContent = '';
+        showStep('backup');
+      }),
+      makeButton(t('Stay locked'), () => finish(null)),
+      migrateButton
+    )
+  ]);
+
+  /* ---- working ---- */
+  const workingText = paragraph(t('Migrating…'));
+  const workingStep = el('section', {}, [workingText]);
+
+  /* ---- success ---- */
+  const successBody = el('div', {});
+  const successStep = el('section', {}, [successBody]);
+
+  /* ---- failure ---- */
+  const failureText = paragraph('');
+  const retryButton = makeButton(t('Try again'), () => void migrate(), { className: 'button button-primary' });
+  const freshButton = makeButton(t('Start fresh from backup'), () => void startFresh(), {});
+  const failureStep = el('section', {}, [
+    failureText,
+    paragraph(t('Nothing in your vault was replaced, and your backup file is untouched.')),
+    actions(
+      makeButton(t('Stay locked'), () => finish(null)),
+      freshButton,
+      retryButton
+    )
+  ]);
+
+  const steps = {
+    explain: explainStep,
+    backup: backupStep,
+    verify: verifyStep,
+    working: workingStep,
+    success: successStep,
+    failed: failureStep
+  };
+
+  let modal = null;
+  let resolveWizard = null;
+  const titleFor = (name) =>
+    name === 'backup'
+      ? t('Back up before migrating')
+      : name === 'verify'
+        ? t('Check your backup file')
+        : name === 'working'
+          ? t('Migrating…')
+          : name === 'success'
+            ? t('Migration complete')
+            : name === 'failed'
+              ? t('Migration failed')
+              : t('Migrate this vault?');
+
+  function showStep(name) {
+    for (const [keyName, node] of Object.entries(steps)) node.hidden = keyName !== name;
+    if (modal) {
+      const titleNode = modal.dialog.querySelector('.modal-title');
+      if (titleNode) titleNode.textContent = titleFor(name);
+    }
+  }
+
+  function finish(result) {
+    if (resolveWizard === null) return;
+    const done = resolveWizard;
+    resolveWizard = null;
+    modal?.close();
+    done(result);
+  }
+
+  function showSuccess({ bookmarks, uses, oldVisits }) {
+    successBody.replaceChildren(
+      ...(bookmarks > 0
+        ? [
+            paragraph(
+              t(
+                'Moved ${uses} earlier counts across ${bookmarks} bookmarks into earlier-visit totals.',
+                ['Moved ', ' earlier counts across ', ' bookmarks into earlier-visit totals.'],
+                [uses, bookmarks]
+              )
+            )
+          ]
+        : []),
+      ...(oldVisits > 0
+        ? [
+            paragraph(
+              t(
+                'Folded ${visits} rows from the old visit database into the visit log.',
+                ['Folded ', ' rows from the old visit database into the visit log.'],
+                [oldVisits]
+              )
+            )
+          ]
+        : []),
+      paragraph(t('Your vault, phrase, account and sync were not changed. The backup file is yours to keep.')),
+      actions(makeButton(t('Open vault'), () => finish({ document: migratedDocument, migrated: true }), { className: 'button button-primary' }))
+    );
+    showStep('success');
+  }
+
+  async function migrate() {
+    showStep('working');
+    try {
+      const result = await performLegacyMigration(document, { oldRows, foldOld: true });
+      migratedDocument = result.document;
+      showSuccess({ bookmarks: report.bookmarks, uses: report.uses, oldVisits: report.oldVisits });
+    } catch (error) {
+      failureText.textContent = t(
+        'Migration failed: ${reason}',
+        ['Migration failed: ', ''],
+        [clean(error?.message ?? t('Something went wrong.'))]
+      );
+      freshButton.disabled = verifiedBackup === null;
+      retryButton.disabled = false;
+      showStep('failed');
+    }
+  }
+
+  async function startFresh() {
+    if (verifiedBackup === null) return;
+    showStep('working');
+    try {
+      /* Merge the verified backup's history instead of clearing first: anything collected since verification stays
+         where it is, the restore is idempotent, and a refusal cannot empty a store. The old visit database's rows are
+         already in the verified history, so the database can go once they are restored. */
+      const fresh = sanitizeDocument(verifiedBackup.document).document;
+      await restoreHistory(verifiedBackup.history);
+      await deleteLegacyVisitDatabase();
+      const result = await performLegacyMigration(fresh, { oldRows: [], foldOld: false });
+      migratedDocument = result.document;
+      const freshReport = legacyMigrationReport(fresh, []);
+      showSuccess({ bookmarks: freshReport.bookmarks, uses: freshReport.uses, oldVisits: report.oldVisits });
+    } catch (error) {
+      failureText.textContent = t(
+        'Starting fresh from the backup failed: ${reason}',
+        ['Starting fresh from the backup failed: ', ''],
+        [clean(error?.message ?? t('Something went wrong.'))]
+      );
+      freshButton.disabled = false;
+      retryButton.disabled = false;
+      showStep('failed');
+    }
+  }
+
+  return new Promise((resolve) => {
+    resolveWizard = resolve;
+    modal = openModal({
+      title: t('Migrate this vault?'),
+      body: [explainStep, backupStep, verifyStep, workingStep, successStep, failureStep],
+      dismissible: false
+    });
+    showStep('explain');
+  });
+}
 
 /** What the section would draw, in one string: the same answer must not repaint the list. */
 function collectedKey(snapshot) {
-  if (snapshot === null) return 'none';
+  const local = `${collectedVisits.length}|${collectedLegacyRows.reduce((sum, row) => sum + (row.visits ?? 0), 0)}`;
+  /* A browser without the extension draws only the page's own log, so its size is the whole shape of the answer:
+     a constant 'none' left an import or a cleared list unpainted until the next reload. */
+  if (snapshot === null) return `none|${local}`;
 
   /* The settings are part of the shape of what is drawn, not only of what is counted: switching collection on or off
      changes whether the section appears at all, and the section used to stay as it was until the page was reloaded. */
-  return `${snapshot.policy?.enabled === true ? 'on' : 'off'}|${snapshot.items.length}|${snapshot.items
-    .map((item) => `${item.url}:${item.visits}`)
-    .join(',')}`;
+  return `${snapshot.policy?.enabled === true ? 'on' : 'off'}|${(snapshot.visits ?? []).length}|${local}`;
 }
 
 let collectedFingerprint = null;
@@ -4388,16 +5147,374 @@ let collectedFingerprint = null;
  * extension counts the address and not the route. Returns whether anything moved, which is what tells the page to
  * repaint the vault as well as the section.
  */
-function applyOpenCounts(snapshot) {
-  if (!snapshot || !state.document) return false;
+/** This device's visits per address, from the visit log the page holds (the extension's rows and its own). */
+function visitCountsByUrl() {
+  const counts = new Map();
+  for (const visit of collectedVisits) {
+    if (!visit || typeof visit.url !== 'string') continue;
+    counts.set(visit.url, (counts.get(visit.url) ?? 0) + 1);
+  }
+  return [...counts].map(([url, visits]) => ({ url, visits }));
+}
 
-  const changes = openCounts(snapshot.items, state.document.bookmarks, deviceId());
-  if (changes.length === 0) return false;
+/** One list of visits, oldest first: the extension's rows and the ones this page made itself. */
+function mergeVisits(...lists) {
+  return lists.flat().sort((left, right) => left.visitedMs - right.visitedMs);
+}
 
+/**
+ * The collected history this browser profile holds, in the backup shape.
+ *
+ * A backup has to carry both halves of what a person would lose: the vault document, and everything the collection
+ * gathered beside it — the page's own visit log, its earlier-count rows, any old unmigrated visit database, and the
+ * extension's buffer. The old database is read before the store folds it, so a backup taken before a migration still
+ * contains the rows it is about to move.
+ */
+async function profileHistory() {
+  const oldVisits = await readLegacyVisitRows().catch(() => []);
+  const pageVisits = await visitStore.all().catch(() => []);
+  const earlier = [...(await visitStore.legacyAll().catch(() => []))];
+
+  let extensionRows = [];
+  const reply = await collectorBridge.backup();
+  if (reply?.ok === true && Array.isArray(reply.items)) extensionRows = reply.items;
+  else if (Array.isArray(collectedSnapshot?.visits)) {
+    extensionRows = [
+      ...(Array.isArray(collectedSnapshot.legacy) ? collectedSnapshot.legacy : []),
+      ...collectedSnapshot.visits
+    ];
+  }
+
+  const here = deviceId();
+  const visits = [];
+  const addVisit = (visit, fallbackProfile) => {
+    if (!visit || typeof visit !== 'object' || typeof visit.url !== 'string' || !Number.isFinite(visit.visitedMs)) {
+      return;
+    }
+    const profileId =
+      typeof visit.profileId === 'string' && visit.profileId !== '' ? visit.profileId : fallbackProfile;
+    visits.push({ url: visit.url, visitedMs: visit.visitedMs, ...(profileId === '' ? {} : { profileId }) });
+  };
+  for (const visit of pageVisits) addVisit(visit, here);
+  for (const visit of oldVisits) addVisit(visit, here);
+
+  const extensionVisits = [];
+  const extensionEarlier = [];
+  for (const row of extensionRows) {
+    if (!row || typeof row !== 'object') continue;
+    if (Number.isFinite(row.visitedMs)) {
+      extensionVisits.push({ url: row.url, visitedMs: row.visitedMs, profileId: here });
+    } else if (typeof row.url === 'string') {
+      extensionEarlier.push({
+        ...row,
+        source:
+          typeof row.source === 'string' && row.source !== '' ? row.source : `ext:${here}`
+      });
+    }
+  }
+
+  return normalizeHistory({
+    visits,
+    earlier,
+    extension: { visits: extensionVisits, earlier: extensionEarlier }
+  });
+}
+
+/**
+ * Put a backup's or import file's collected history back into this device's stores.
+ *
+ * Visits are appended by (profile, address, moment) and earlier-count rows merged by address, so the same file
+ * restored twice changes nothing. Returns what was added and what the device already held, for the sentence a
+ * person reads afterwards.
+ */
+async function restoreHistory(raw) {
+  /* A file written before extension rows carried a source gets one before validation, so its counts stay a separate
+     extension slot instead of folding into the old-document aggregate. */
+  const prepared =
+    raw && typeof raw === 'object' && Array.isArray(raw.extension?.earlier)
+      ? {
+          ...raw,
+          extension: {
+            ...raw.extension,
+            earlier: raw.extension.earlier.map((row) =>
+              row && typeof row === 'object' && (typeof row.source !== 'string' || row.source === '')
+                ? { ...row, source: 'ext:backup' }
+                : row
+            )
+          }
+        }
+      : raw;
+  const history = normalizeHistory(prepared);
+  const extension = history.extension;
+  const extensionVisits = extension.visits;
+  const extensionEarlier = extension.earlier;
+  const earlierRows = normalizeEarlierRows([...history.earlier, ...extensionEarlier]);
+  if (history.visits.length === 0 && earlierRows.length === 0 && extensionVisits.length === 0) return null;
+
+  const here = deviceId();
+  const keyOf = (visit) => `${visit.profileId ?? ''}|${visit.url}|${visit.visitedMs}`;
+  let addedVisits = 0;
+  let duplicateVisits = 0;
+  let addedEarlier = 0;
+  let duplicateEarlier = 0;
+  let addedExtension = 0;
+  let duplicateExtension = 0;
+  let skippedExtension = 0;
+
+  const before = new Set((await visitStore.all().catch(() => [])).map(keyOf));
+  const incoming = history.visits.map((visit) => ({ ...visit, profileId: visit.profileId || here }));
+  const fresh = incoming.filter((visit) => !before.has(keyOf(visit)));
+  if (fresh.length > 0) await visitStore.merge(fresh);
+  addedVisits += fresh.length;
+  duplicateVisits += incoming.length - fresh.length;
+  if (earlierRows.length > 0) {
+    const held = new Map(
+      (await visitStore.legacyAll().catch(() => [])).map((row) => [`${row.url}\u0000${row.source}`, row])
+    );
+    for (const row of earlierRows) {
+      const beforeRow = held.get(`${row.url}\u0000${row.source}`);
+      if (beforeRow) {
+        const mergedVisits = Math.max(beforeRow.visits, row.visits);
+        const mergedFirst = [beforeRow.firstSeenAt, row.firstSeenAt].filter(Boolean).sort()[0] ?? null;
+        const mergedLast = [beforeRow.lastSeenAt, row.lastSeenAt].filter(Boolean).sort().pop() ?? null;
+        const unchanged =
+          beforeRow.visits === mergedVisits &&
+          (beforeRow.firstSeenAt ?? null) === mergedFirst &&
+          (beforeRow.lastSeenAt ?? null) === mergedLast;
+        if (unchanged) duplicateEarlier += 1;
+        else addedEarlier += 1;
+      } else {
+        addedEarlier += 1;
+      }
+    }
+    await visitStore.mergeLegacy(earlierRows);
+  }
+
+  if (extensionVisits.length > 0) {
+    let reply = null;
+    try {
+      reply = await collectorBridge.restore(
+        extensionVisits.map((visit) => ({ url: visit.url, visitedMs: visit.visitedMs }))
+      );
+    } catch {
+      reply = null;
+    }
+    if (reply?.ok === true && reply.counts && Number.isInteger(reply.counts.added)) {
+      addedExtension += reply.counts.added + (Number.isInteger(reply.counts.merged) ? reply.counts.merged : 0);
+      duplicateExtension += Number.isInteger(reply.counts.duplicate) ? reply.counts.duplicate : 0;
+      skippedExtension += Number.isInteger(reply.counts.skipped) ? reply.counts.skipped : 0;
+    } else {
+      /* No extension here (or one that refused): the visits stay in this page's own log, so the file still restores
+         both halves of the history on a browser without the companion installed. */
+      const fallback = extensionVisits.map((visit) => ({ ...visit, profileId: visit.profileId || here }));
+      const after = new Set((await visitStore.all().catch(() => [])).map(keyOf));
+      const freshFallback = fallback.filter((visit) => !after.has(keyOf(visit)));
+      if (freshFallback.length > 0) await visitStore.merge(freshFallback);
+      addedVisits += freshFallback.length;
+      duplicateVisits += fallback.length - freshFallback.length;
+    }
+  }
+
+  await refreshLegacyRows().catch(() => {});
+  scheduleVisitSync();
+  const added = addedVisits + addedEarlier + addedExtension;
+  const duplicate = duplicateVisits + duplicateEarlier + duplicateExtension;
+  return { added, duplicate, skipped: skippedExtension, earlier: addedEarlier };
+}
+
+/**
+ * Record a visit the vault page made itself: a bookmark opened from the list, or one added by hand.
+ *
+ * While the collector is counting this browser the page load is already a visit the extension writes, so the page
+ * does not add a second one beside it.
+ */
+async function recordManualVisit(url, { onlyIfNone = false } = {}) {
+  if (!state.document) return;
+  if (onlyIfNone && collectedVisits.some((visit) => visit.url === url)) return;
+  const visit = { url, visitedMs: Date.now(), profileId: deviceId() };
+  await visitStore.merge([visit]);
+  collectedVisits = mergeVisits(collectedVisits, [visit]);
+  if (insightsPageOpen) drawInsights();
+  /* The vault's own counts, last-used dates and visit orders are derived from this list, so the list is redrawn too —
+     a visit written here used to leave the row reading its old count until some other render. */
+  render();
+  scheduleVisitSync();
+}
+
+/* --------------------------------------------------------- visits sync (sealed chunks) */
+
+/* Visits sync only while sync is on: the local log stays this device's until then. The chunks are sealed under the
+   vault key, appended in order, and the server holds nothing but the ciphertext, its sequence number and arrival. */
+let visitSyncTimer = null;
+let visitSyncBusy = false;
+const VISIT_PUSH_IDLE_MS = 8000;
+const VISIT_PUSH_BATCH = 50;
+
+function visitSyncMetaKey() {
+  return state.accountId ? `visits-sync:${state.accountId}` : null;
+}
+
+async function readVisitSync() {
+  const key = visitSyncMetaKey();
+  if (!key) return { cursors: {}, afterSeq: 0, earlierDigest: '' };
+  const saved = await visitStore.meta(key).catch(() => null);
+  return {
+    cursors: saved && typeof saved.cursors === 'object' && saved.cursors ? saved.cursors : {},
+    afterSeq: Number.isInteger(saved?.afterSeq) ? saved.afterSeq : 0,
+    earlierDigest: typeof saved?.earlierDigest === 'string' ? saved.earlierDigest : ''
+  };
+}
+
+/** Every earlier-count slot this device knows: the stored rows and the extension's pre-visit rows, by source. */
+async function currentEarlierRows() {
+  const stored = await visitStore.legacyAll().catch(() => []);
+  const here = deviceId();
+  const extension = (Array.isArray(collectedExtensionLegacy) ? collectedExtensionLegacy : []).map((row) => ({
+    ...row,
+    source: typeof row.source === 'string' && row.source !== '' ? row.source : `ext:${here}`
+  }));
+  return normalizeEarlierRows([...stored, ...extension]);
+}
+
+async function writeVisitSync(meta) {
+  const key = visitSyncMetaKey();
+  if (key) await visitStore.setMeta(key, meta).catch(() => null);
+}
+
+/** Put off a visit sync until the page has been idle for a moment, or until a batch is ready. */
+function scheduleVisitSync(delay = VISIT_PUSH_IDLE_MS) {
+  if (!syncEnabled() || !state.key || !authMaterial()) return;
+  if (visitSyncTimer !== null) return;
+  visitSyncTimer = setTimeout(() => {
+    visitSyncTimer = null;
+    void syncVisits();
+  }, delay);
+}
+
+/**
+ * One pass over the sealed visit chunks: read what other devices appended, fold it into the local log, then send
+ * whatever this device has not sent yet. Best effort: a failure waits for the next tick rather than blocking the vault.
+ */
+async function syncVisits() {
+  if (!syncEnabled() || !state.key || !state.accountId || !authMaterial()) return;
+  if (visitSyncBusy || !sync.signedIn) return;
+  visitSyncBusy = true;
+  try {
+    const meta = await readVisitSync();
+    let afterSeq = meta.afterSeq;
+    let cursors = meta.cursors;
+    let earlierDigestValue = meta.earlierDigest;
+
+    /* Whether this device had earlier-count changes waiting before it reads the feed. If it did, the push below
+       sends the merged set (including anything just pulled); if not, pulled rows are recorded as already on the
+       server instead of being echoed straight back as a chunk of this device's own. */
+    const pendingEarlierBefore = (await digestEarlierRows(await currentEarlierRows())) !== earlierDigestValue;
+
+    let pulledEarlier = false;
+    let pulledVisits = false;
+    const incomingEarlier = [];
+
+    for (let round = 0; round < 20; round += 1) {
+      const feed = await sync.pullVisitChunks(afterSeq);
+      if (feed.chunks.length === 0) break;
+      const incomingVisits = [];
+      for (const chunk of feed.chunks) {
+        try {
+          const opened = await openFeedChunk(state.key, chunk, state.accountId);
+          if (opened.kind === 'earlier') {
+            incomingEarlier.push(...opened.rows);
+            pulledEarlier = true;
+          } else {
+            incomingVisits.push(...opened.visits);
+          }
+        } catch {
+          /* A chunk this key cannot open is left unread; the next chunk may still open. */
+        }
+        if (Number.isInteger(chunk.seq) && chunk.seq > afterSeq) afterSeq = chunk.seq;
+      }
+      if (incomingVisits.length > 0) {
+        await visitStore.merge(incomingVisits);
+        collectedVisits = await visitStore.all();
+        pulledVisits = true;
+      }
+      /* A pulled visit is already on the server: moving the cursors past what came in is what stops this device
+         from pushing the other device's visits back up as a chunk of its own. */
+      cursors = advanceCursors(cursors, incomingVisits);
+      if (afterSeq >= feed.head || feed.chunks.length < 20) break;
+    }
+
+    if (incomingEarlier.length > 0) {
+      await visitStore.mergeLegacy(incomingEarlier);
+      await refreshLegacyRows();
+    }
+    if (pulledVisits || incomingEarlier.length > 0) {
+      /* The vault rows derive their counts from these logs, so a pulled chunk redraws the list as well. */
+      if (state.document) render();
+      else renderCollected();
+      if (insightsPageOpen) drawInsights();
+    }
+
+    const all = await visitStore.all();
+    const chunks = chunkVisits(all, cursors, VISIT_PUSH_BATCH);
+    for (const chunk of chunks) {
+      const sealed = await sealVisitChunk(state.key, chunk, state.accountId);
+      await sync.pushVisitChunk(sealed);
+      cursors = advanceCursors(cursors, chunk);
+      await writeVisitSync({ cursors, afterSeq, earlierDigest: earlierDigestValue });
+    }
+
+    const earlierRows = await currentEarlierRows();
+    const currentDigest = await digestEarlierRows(earlierRows);
+    if (pulledEarlier && !pendingEarlierBefore) {
+      earlierDigestValue = currentDigest;
+    } else if (currentDigest !== earlierDigestValue) {
+      for (const rows of chunkEarlierRows(earlierRows)) {
+        const sealed = await sealEarlierChunk(state.key, rows, state.accountId);
+        await sync.pushVisitChunk(sealed);
+      }
+      earlierDigestValue = currentDigest;
+    }
+
+    if (
+      afterSeq !== meta.afterSeq ||
+      JSON.stringify(cursors) !== JSON.stringify(meta.cursors) ||
+      earlierDigestValue !== meta.earlierDigest
+    ) {
+      await writeVisitSync({ cursors, afterSeq, earlierDigest: earlierDigestValue });
+    }
+  } catch {
+    /* the next tick or unlock tries again */
+  } finally {
+    visitSyncBusy = false;
+  }
+}
+
+/**
+ * Automatic add: every collected address gets the vault entry a press on "Add to vault" would make, so the collected
+ * list shows only what the vault does not hold yet.
+ */
+function autoAddCollected(urls) {
+  if (!state.document) return;
+  const held = new Set(collectedHeld());
+  const fresh = [...new Set(urls)].filter((url) => !held.has(url));
+  if (fresh.length === 0) return;
   let next = state.document;
-  for (const change of changes) next = recordUses(next, change.id, deviceId(), change.openCount, Date.now);
+  let added = 0;
+  for (const url of fresh) {
+    try {
+      const result = addBookmark(next, { url, name: nameForCollected({ url }) }, Date.now);
+      next = result.document;
+      added += 1;
+      fetchAndStoreIcon(result.bookmark.id, result.bookmark.hostname);
+    } catch {
+      /* A URL the vault will not take (or already holds) is left for the list to show as it is. */
+    }
+  }
+  if (added === 0) return;
   state.document = next;
-  return true;
+  render();
+  saveNow();
+  announce(t("Added ${added} ${added === 1 ? 'page' : 'pages'} to the vault.", ['Added ', ' ', ' to the vault.'], [added, added === 1 ? t('page') : t('pages')]));
 }
 
 /* Whether an extension answered on this page. A browser without it gets no collected section, rather than a set of
@@ -4406,18 +5523,97 @@ let collectorPresent = false;
 /* Something answered the bridge in another protocol version: an older extension, not a missing one. */
 let collectorOutdated = false;
 
+/** Keep the persistent notice in step with whether the installed extension speaks this page's protocol. */
+function updateCollectorOutdatedNotice() {
+  if (!collectorOutdatedNotice) return;
+  collectorOutdatedNotice.hidden = !(state.document && collectorOutdated);
+}
+
 async function loadCollected() {
-  const reply = await collectorBridge.request();
-  const next = isSnapshot(reply) ? reply : null;
+  const autoAdd = collectorPrefs().autoAdd;
+  let next = null;
+
+  /* With auto-add on, two open tabs must not each drain the same visits: the lock holds the read, append and
+     acknowledgement together so a visit is saved once and acknowledged once. */
+  const drain = async () => {
+    const reply = await collectorBridge.request();
+    const legacyReply = !isSnapshot(reply) && isLegacySnapshot(reply) ? reply : null;
+    next = isSnapshot(reply)
+      ? reply
+      : legacyReply
+        ? { policy: legacyReply.policy, visits: [], legacy: legacyReply.items, legacyItems: true }
+        : null;
+
+    if (next === null) {
+      collectedVisits = await visitStore.all();
+      collectedExtensionLegacy = [];
+      await refreshLegacyRows();
+      return;
+    }
+
+    if (next.legacyItems) {
+      /* An older extension answered. Its rows are per-address counts with first and last sighting: they join the
+         earlier-count slots beside whatever this device already kept, merged by source so a poll cannot double them.
+         With automatic add on, the addresses it holds are promoted like collected pages are. */
+      const legacyRows = await legacyRowsFromExtension(next.legacy);
+      if (legacyRows.length > 0) await visitStore.mergeLegacy(legacyRows);
+      collectedVisits = await visitStore.all();
+      collectedExtensionLegacy = [];
+      await refreshLegacyRows();
+      scheduleVisitSync();
+      if (autoAdd && legacyRows.length > 0) autoAddCollected(legacyRows.map((row) => row.url));
+      return;
+    }
+
+    if (autoAdd) {
+      /* The buffer is the queue: whatever it holds is merged into this vault's log (append-only by key, so a second
+         delivery of the same visit changes nothing) and then acknowledged, so the extension deletes it. */
+      const incoming = (Array.isArray(next.visits) ? next.visits : []).map((visit) => ({
+        url: visit.url,
+        visitedMs: visit.visitedMs,
+        profileId: deviceId()
+      }));
+      if (incoming.length > 0) {
+        await visitStore.merge(incoming);
+        await collectorBridge.ack((Array.isArray(next.visits) ? next.visits : []).map((visit) => visit.key));
+      }
+      collectedVisits = await visitStore.all();
+      autoAddCollected(collectedVisits.map((visit) => visit.url));
+    } else {
+      collectedVisits = mergeVisits(Array.isArray(next.visits) ? next.visits : [], await visitStore.all());
+    }
+    collectedExtensionLegacy = Array.isArray(next.legacy) ? next.legacy : [];
+    if (collectedExtensionLegacy.length > 0) {
+      /* Earlier counts the extension still holds are kept in this page's slots too, under the same source as the
+         page's own: a count survives the extension being removed, and a later poll merges by source rather than adding
+         twice. With automatic add on, its addresses are promoted like collected pages. */
+      const legacyRows = await legacyRowsFromExtension(collectedExtensionLegacy);
+      if (legacyRows.length > 0) await visitStore.mergeLegacy(legacyRows);
+      collectedExtensionLegacy = [];
+      await refreshLegacyRows();
+      if (autoAdd && legacyRows.length > 0) autoAddCollected(legacyRows.map((row) => row.url));
+    } else {
+      await refreshLegacyRows();
+    }
+  };
+
+  if (autoAdd && typeof navigator.locks?.request === 'function') {
+    await navigator.locks.request('bookmarks-visits-drain', drain);
+  } else {
+    await drain();
+  }
+  scheduleVisitSync();
+
   /* Truthiness, not `!== null`: a bridge that is absent answers `undefined` on some paths, and `undefined !== null`
      was enough to show every control to a browser with nothing installed. */
   const wasPresent = collectorPresent;
-  collectorPresent = Boolean(next);
-  collectorOutdated = !collectorPresent && collectorBridge.outdated();
-  const key = collectedKey(next);
-  const countsMoved = applyOpenCounts(next);
+  collectorPresent = Boolean(next) && !next?.legacyItems;
+  collectorOutdated = Boolean(next?.legacyItems) || (!collectorPresent && collectorBridge.outdated());
+  updateCollectorOutdatedNotice();
 
-  if (key === collectedFingerprint && !countsMoved) return;
+  const key = collectedKey(next);
+
+  if (key === collectedFingerprint) return;
 
   collectedSnapshot = next;
 
@@ -4425,20 +5621,18 @@ async function loadCollected() {
      has counts. When presence itself changes, rebuild the pane instead of only refreshing its line. */
   if (settingsOpen() && collectorPresent !== wasPresent) repaintSettings();
 
-  if (countsMoved) {
-    render();
-    saveNow();
-    collectedFingerprint = key;
-    return;
-  }
 
   /* Remember the answer only once it is on the page. The fingerprint used to be recorded before the paint, so a reply
      that arrived while the vault was still opening could be remembered without being drawn — and every later poll then
      matched its own fingerprint and returned early, leaving the section empty for the rest of the session. A paint that
      throws leaves the fingerprint alone, so the next poll tries again instead of caching a failure. */
-  renderCollected();
+  /* The vault rows derive their counts and last-used dates from the visit log, so a log that moved redraws the list
+     too (render() draws the collected section as well); an unchanged fingerprint returned above. */
+  if (state.document) render();
+  else renderCollected();
   /* A snapshot can arrive while the collected pane is open: its selected count moves with the list. */
   if (settingsOpen()) refreshCollectorStatus();
+  if (insightsPageOpen) drawInsights();
   collectedFingerprint = key;
 }
 
@@ -4465,12 +5659,19 @@ collectorBridge.onChange(() => {
   }, 200);
 });
 
-/* Everything about collection is a vault preference: whether it runs, what a site is recorded as, whether the list
-   is grouped, and what is excluded. It is sealed with the vault, travels with the phrase, and is pushed to the
-   extension whenever it changes — the page is the only writer of that policy. */
-/* The bounds are the same defaults the extension ships with: a list that keeps itself in check unless the person
-   says otherwise, and a zero that means "no limit" for anyone who wants that. */
-const COLLECTOR_DEFAULTS = { retentionDays: 365, maxEntries: 20000, dailyCap: 0, minVisits: 1 };
+/* Everything about collection is a vault preference: whether it runs, the retention window, automatic add and how
+   the list is rolled up. It is sealed with the vault, travels with the phrase, and is pushed to the extension
+   whenever it changes — the page is the only writer of that policy. */
+const COLLECTOR_DEFAULTS = { level: 'pages', retentionDays: 365, autoAdd: false };
+/* Three fold levels: one row per domain, domains with their subdomains, and every page under both. */
+const COLLECTOR_LEVELS = ['domains', 'hosts', 'pages'];
+
+/** Read a stored rollup choice: `grouped` and `addresses` were the older names of `pages`. */
+function levelPref(value) {
+  if (COLLECTOR_LEVELS.includes(value)) return value;
+  if (value === 'grouped' || value === 'addresses') return 'pages';
+  return COLLECTOR_DEFAULTS.level;
+}
 
 function collectorPrefs() {
   const prefs = state.document?.prefs?.collector ?? {};
@@ -4478,47 +5679,12 @@ function collectorPrefs() {
 
   return {
     enabled: prefs.enabled === true,
-    includeIncognito: prefs.includeIncognito === true,
     grouped: prefs.grouped === true,
-    sites: Array.isArray(prefs.sites) ? prefs.sites : [],
-    exclude: Array.isArray(prefs.exclude) ? prefs.exclude : [],
+    level: levelPref(prefs.level),
     retentionDays: bounded(prefs.retentionDays, COLLECTOR_DEFAULTS.retentionDays),
-    maxEntries: bounded(prefs.maxEntries, COLLECTOR_DEFAULTS.maxEntries),
-    dailyCap: bounded(prefs.dailyCap, COLLECTOR_DEFAULTS.dailyCap),
-    minVisits: Number.isInteger(prefs.minVisits) && prefs.minVisits >= 1 ? prefs.minVisits : COLLECTOR_DEFAULTS.minVisits,
+    autoAdd: prefs.autoAdd === true,
     historyImportedAt: typeof prefs.historyImportedAt === 'string' ? prefs.historyImportedAt : null
   };
-}
-
-/** The site rules in the extension's words. Settings reads the vault's three levels; the policy names them. */
-/** Whether a site is a code host, where a section is an owner and a repository. */
-function isRepositoryHost(site) {
-  const labels = String(site ?? '').toLowerCase().split('.').filter(Boolean);
-  return labels.slice(-2).join('.') === 'github.com';
-}
-
-/* Rules that ship with the app, because the addresses they are about are the ones a person collects most and the
-   default (one row per hostname) throws away the part that tells them apart. They are shown in the rules list, can be
-   changed, and a person's own rule for the same site wins. */
-export const DEFAULT_SITE_RULES = Object.freeze([
-  { site: 'github.com', level: 'segments', depth: 2, note: 'each repository keeps its own count' },
-  { site: 'youtube.com', level: 'host', note: 'a video opened twice is not two rows' },
-  { site: 'x.com', level: 'segments', depth: 1, note: 'each person is counted once' }
-]);
-
-function policyLevels() {
-  const mine = collectorPrefs().sites.map((rule) => {
-    const entry = { site: rule.site, level: LEVEL_TO_POLICY[rule.level] ?? 'host' };
-    if (entry.level === 'segment') entry.depth = rule.depth === 2 ? 2 : 1;
-    return entry;
-  });
-  const named = new Set(mine.map((rule) => rule.site));
-  const defaults = DEFAULT_SITE_RULES.filter((rule) => !named.has(rule.site)).map((rule) => ({
-    site: rule.site,
-    level: rule.level === 'segments' ? 'segment' : rule.level,
-    ...(rule.level === 'segments' ? { depth: rule.depth } : {})
-  }));
-  return [...mine, ...defaults];
 }
 
 /**
@@ -4530,27 +5696,27 @@ function policyLevels() {
 function collectorStatusText() {
   if (!collectorPresent) {
     return collectorOutdated
-      ? 'The extension is out of date — update it, then reload this page'
-      : 'The extension is not installed in this browser';
+      ? t('The extension is out of date — update it, then reload this page')
+      : t('The extension is not installed in this browser');
   }
 
   /* The pane's one status line carries the size of the list it is talking about, so a person can
      tell an empty collection from a full one without scrolling to the rows. */
   const count = (() => {
-    if (!collectedSnapshot || !Array.isArray(collectedSnapshot.items)) return '';
-    const totals = summarise(collectedSnapshot.items, collectedHeld(), policyLevels());
-    if (totals.addresses === 0) return '';
-    const addresses = `${totals.addresses} ${totals.addresses === 1 ? 'address' : 'addresses'}`;
-    const visits = `${totals.visits} ${totals.visits === 1 ? 'visit' : 'visits'}`;
+    const shown = collectedShownVisits();
+    if (shown.length === 0) return '';
+    const totals = summariseVisits(shown);
+    const addresses = `${totals.addresses} ${totals.addresses === 1 ? t('address') : t('addresses')}`;
+    const visits = `${totals.total} ${totals.total === 1 ? t('visit') : t('visits')}`;
     return ` · ${addresses} · ${visits}`;
   })();
 
   if (pausedNow > Date.now()) {
-    return `Paused until ${formatClock(pausedNow)} — new visits are not counted${count}`;
+    return t("Paused until ${formatClock(pausedNow)} — new visits are not counted${count}", ['Paused until ', ' — new visits are not counted', ''], [formatClock(pausedNow), count]);
   }
   return collectorPrefs().enabled
-    ? `Counting addresses on this device${count}`
-    : `Collection is off — new visits are not counted${count}`;
+    ? `Counting visits on this device${count}`
+    : t("Collection is off — new visits are not counted${count}", ["Collection is off — new visits are not counted",""], [count]);
 }
 
 /** Repaint the collected pane's status line where it stands when its snapshot or a preference changes. */
@@ -4573,20 +5739,17 @@ function setCollectorPrefs(patch) {
   render();
   /* The pane is built once; a switch that changes its own status line has to repaint that line. */
   refreshCollectorStatus();
+  /* Product usage only: the chosen rollup is one of four fixed words, never a site, a URL or a visit. */
+  if (typeof patch?.level === 'string' && COLLECTOR_LEVELS.includes(patch.level)) track('bm:collected_level', patch.level);
 }
 
-/** Tell the extension what to count, how, and what to leave out. */
+/** Tell the extension what to count and what to leave out. Grouping is a view preference and is not sent. */
 function pushCollectorPolicy(attempt = 0) {
   const prefs = collectorPrefs();
-  void collectorBridge.setPolicy({
+  return collectorBridge.setPolicy({
     enabled: prefs.enabled,
-    includeIncognito: prefs.includeIncognito,
-    levels: policyLevels(),
-    exclude: prefs.exclude,
+    includeIncognito: incognitoAllowed === true,
     retentionDays: prefs.retentionDays,
-    maxEntries: prefs.maxEntries,
-    dailyCap: prefs.dailyCap,
-    minVisits: prefs.minVisits,
     pausedUntil: pausedNow > Date.now() ? pausedNow : 0
   }).then((reply) => {
     /* No reply is what an absent extension looks like, and also what a missed message looks like. One retry costs
@@ -4605,27 +5768,9 @@ function pushCollectorPolicy(attempt = 0) {
    both. "Group by domain" is the one choice the toolbar has no room for, so it lives in Settings. */
 const SORT_TO_ORDER = { clicks: 'visits', lastClicked: 'recent', recent: 'recent', name: 'name' };
 
-/* The vault's words for the three levels and the three exclusion scopes, used by Settings. */
-const RECORD_LABELS = {
-  hosts: 'one row per hostname',
-  domains: 'one row for the whole site',
-  addresses: 'every page',
-  segments: 'one row per section (a profile, a repository)'
-};
-const EXCLUDE_LABELS = { site: 'the site and its subdomains', host: 'this hostname', path: 'this path and below' };
-
-/* The policy's field names are the fold's level names; Settings reads and writes those same three words. */
-const LEVEL_TO_POLICY = { domains: 'site', hosts: 'host', addresses: 'address', segments: 'segment' };
-const POLICY_TO_LEVEL = { site: 'domains', host: 'hosts', address: 'addresses', segment: 'segments' };
-
+/* The vault's words for the three exclusion scopes, used by Settings. */
 function collectedOrder() {
-  return collectorPrefs().grouped ? 'domain' : SORT_TO_ORDER[sortInput.value] ?? 'visits';
-}
-
-function collectedMatches(item, query) {
-  const needle = query.trim().toLowerCase();
-  if (needle === '') return true;
-  return `${item.url} ${item.host ?? ''}`.toLowerCase().includes(needle);
+  return SORT_TO_ORDER[sortInput.value] ?? 'visits';
 }
 
 /* Whether this browser allows the extension in Incognito, and the line Settings shows for it. The toggle is the
@@ -4644,13 +5789,16 @@ async function loadIncognitoState() {
      so every installed extension was described as missing here. */
   incognitoNote = reply === null
     ? collectorPresent
-      ? 'The extension did not answer about private windows. Open its page from the browser’s extensions list to check.'
-      : 'This browser has no extension, so private windows are not counted.'
+      ? t('The extension did not answer about private windows. Open its page from the browser’s extensions list to check.')
+      : t('This browser has no extension, so private windows are not counted.')
     : reply.allowed === true
-      ? 'Allowed: visits in private windows are counted like any other.'
+      ? t('Allowed: visits in private windows are counted like any other.')
       : reply.allowed === false
-        ? 'Off. Turn on “Allow in Incognito” in the browser’s extensions page to count them.'
-        : 'The extension did not say. Open its page from the browser’s extensions list to check.';
+        ? t('Not counted. Allow this extension in private windows in the browser’s extensions page to count them.')
+        : t('The extension did not say. Open its page from the browser’s extensions list to check.');
+  /* The extension only counts a private window when the browser allows it and the policy says so: the browser's
+     answer is the switch, so the policy is pushed again now that the answer is in. */
+  if (state.document) pushCollectorPolicy();
   if (settingsPageOpen) repaintSettings();
   else render();
 }
@@ -4664,11 +5812,17 @@ async function loadIncognitoState() {
  */
 async function importProfileHistory() {
   if (!state.document) return;
+  /* A history import is the person asking for those visits to be kept, and the extension only writes visits while
+     collection is on: turn it on and make sure the extension has the policy before asking for the read. */
+  if (!collectorPrefs().enabled) {
+    setCollectorPrefs({ enabled: true });
+    await pushCollectorPolicy();
+  }
   const reply = await collectorBridge.importHistory();
   /* History is an optional permission. Without it the extension opens its own tab, where the button that asks for it
      lives: a request needs a gesture, and a page behind a vault cannot supply one. */
   if (reply?.reason === 'permission') {
-    announce('A tab opened to ask for history permission. Come back here when it says it is done; this list fills itself.', {
+    announce(t('A tab opened to ask for history permission. Come back here when it says it is done; this list fills itself.'), {
       duration: 10000
     });
     return;
@@ -4676,28 +5830,29 @@ async function importProfileHistory() {
   if (!reply || !reply.counts) {
     announce(
       reply?.ok === false
-        ? 'The extension refused the history import.'
-        : 'The extension did not answer. Is it installed in this browser?'
+        ? t('The extension refused the history import.')
+        : t('The extension did not answer. Is it installed in this browser?')
     );
     return;
   }
 
   /* A count this page cannot read is not an import. It used to reach the sentence as `undefined` and still stamp the
      device as "history already brought in", which then hid the row that would have tried again. */
-  const keys = ['imported', 'merged', 'excluded', 'capped', 'invalid'];
+  const keys = ['imported', 'duplicate', 'skipped', 'invalid'];
   const usable = keys.every((key) => Number.isInteger(reply.counts[key]) && reply.counts[key] >= 0);
   if (!usable) {
-    announce('The extension sent counts this page cannot read. Update it, then try again.', { duration: 8000 });
+    announce(t('The extension sent counts this page cannot read. Update it, then try again.'), { duration: 8000 });
     return;
   }
 
-  const { imported, merged, excluded, capped, invalid } = reply.counts;
+  const { imported, duplicate, skipped, invalid } = reply.counts;
+  track('bm:history_import', 'done');
   setCollectorPrefs({ historyImportedAt: new Date().toISOString() });
   announce(
-    `History: ${imported} addresses brought in, ${merged} merged with rows already there` +
-      (excluded ? `, ${excluded} left out by your rules` : '') +
-      (capped ? `, ${capped} over the list limit` : '') +
-      (invalid ? `, ${invalid} unreadable` : '') +
+    `History: ${imported} visits brought in` +
+      (duplicate ? `, ${duplicate} already in the list` : '') +
+      (skipped ? `, ${skipped} left out (the vault's own pages)` : '') +
+      (invalid ? t(", ${invalid} unreadable", [", "," unreadable"], [invalid]) : '') +
       '.'
   );
   void loadCollected();
@@ -4707,18 +5862,46 @@ function collectedHeld() {
   return (state.document?.bookmarks ?? []).map((bookmark) => bookmark.url);
 }
 
-/** The extension's rows the vault does not already hold, folded into the level and order this build shows. */
+/** The visits the collected section shows: addresses the vault already holds are hidden there, so their visits are
+    not counted in its totals either, and the count matches the rows a person can see. */
+function collectedShownVisits() {
+  const held = new Set(collectedHeld());
+  return collectedVisits.filter((visit) => !held.has(visit.url));
+}
+
+/** How many times this device has seen an address: its visit rows plus any legacy count kept for it. */
+function visitCountFor(url) {
+  let count = 0;
+  for (const visit of collectedVisits) if (visit.url === url) count += 1;
+  for (const row of collectedLegacyRows) {
+    if (row && row.url === url && Number.isInteger(row.visits)) count += row.visits;
+  }
+  return count;
+}
+
+/** The last moment an address was seen, or null. */
+function lastVisitMsFor(url) {
+  let last = 0;
+  for (const visit of collectedVisits) if (visit.url === url && visit.visitedMs > last) last = visit.visitedMs;
+  for (const row of collectedLegacyRows) {
+    if (row && row.url === url && typeof row.lastSeenAt === 'string') {
+      const at = Date.parse(row.lastSeenAt);
+      if (Number.isFinite(at) && at > last) last = at;
+    }
+  }
+  return last === 0 ? null : last;
+}
+
+/** The rows the collected section draws: a read-time query over the local visit log. */
 function collectedRows() {
   if (collectedSnapshot?.policy?.enabled !== true) return [];
 
   const prefs = collectorPrefs();
-  const items = collectedSnapshot.items.filter((item) => collectedMatches(item, searchInput.value));
-
-  return fold(items, {
-    level: prefs.level,
+  return displayRows(collectedVisits, {
+    mode: prefs.level,
     order: collectedOrder(),
     held: collectedHeld(),
-    levels: policyLevels()
+    query: searchInput.value
   });
 }
 
@@ -4841,7 +6024,7 @@ function collectedRowFor(item, { disambiguate = false } = {}) {
     },
     [tile, name]
   );
-  link.setAttribute('aria-label', `${item.label} — ${item.visits} ${item.visits === 1 ? 'visit' : 'visits'}`);
+  link.setAttribute('aria-label', `${item.label} — ${item.visits} ${item.visits === 1 ? t('visit') : t('visits')}`);
 
   const row = el('li', { class: 'row collected-row' });
   row.dataset.url = item.url;
@@ -4850,6 +6033,9 @@ function collectedRowFor(item, { disambiguate = false } = {}) {
   row.dataset.depth = String(item.depth);
   row.dataset.visits = String(item.visits);
   row.dataset.label = item.label;
+  /* A parent row is a fold heading, not an address the person can act on: the selectors that count rows the
+     person can add or dismiss read this instead of guessing from the depth. */
+  if (item.isParent) row.dataset.parent = 'true';
   row.style.setProperty('--tile-seed', background);
   row.style.setProperty('--tile-fg', foreground);
 
@@ -4857,11 +6043,11 @@ function collectedRowFor(item, { disambiguate = false } = {}) {
   const visits = el('span', {
     class: 'clicks',
     text: String(item.visits),
-    'aria-label': `${item.visits} ${item.visits === 1 ? 'visit' : 'visits'}`
+    'aria-label': `${item.visits} ${item.visits === 1 ? t('visit') : t('visits')}`
   });
   const when = el('span', { class: 'row-when', text: seenLabel(item.lastSeenAt) });
 
-  const add = el('button', { class: 'button button-quiet collected-add', type: 'button', text: 'Add' });
+  const add = el('button', { class: 'button button-quiet collected-add', type: 'button', text: t('Add') });
   add.dataset.action = 'collect';
   /* One entry point per row. The bar at the top of the section acts on a selection; this acts on the row the person is
      looking at, which is where "this one, not ever again" actually belongs. */
@@ -4873,13 +6059,13 @@ function collectedRowFor(item, { disambiguate = false } = {}) {
     'aria-expanded': 'false'
   });
   more.dataset.action = 'more';
-  more.setAttribute('aria-label', `More for ${item.label}`);
+  more.setAttribute('aria-label', t("More for ${item.label}", ['More for ', ''], [item.label]));
   const actions = el('span', { class: 'row-actions' }, [add, more]);
 
   const pick = el('input', { type: 'checkbox' });
   pick.dataset.pick = item.url;
   pick.checked = collectedPicked.has(item.url);
-  pick.setAttribute('aria-label', `Select ${item.label}`);
+  pick.setAttribute('aria-label', t("Select ${item.label}", ['Select ', ''], [item.label]));
   /* A label, not a span: the box itself is 13 px, and the cell around it is what a thumb actually aims at. */
   const pickCell = el('label', { class: 'row-pick' }, [pick]);
 
@@ -4904,39 +6090,9 @@ function updateCollectedBar(rows = collectedRows()) {
   if (!bar.showing) return;
 
 
-  for (const button of [collectedAddButton, collectedDismissButton, collectedExcludeButton]) {
+  for (const button of [collectedAddButton, collectedDismissButton]) {
     button.disabled = false;
   }
-}
-
-/**
- * A collected row that becomes a bookmark brings its visits with it. That is a count arriving
- * from the browser's history rather than from this list or another device, so it is filed under
- * its own cause; a row with no visits changes no count and writes nothing.
- */
-function recordHistoryImport(document, bookmark) {
-  const after = useCount(bookmark);
-  if (after === 0) return document;
-
-  const at = Date.now();
-  return appendActivity(
-    document,
-    [
-      activityEvent(
-        {
-          device: deviceId(),
-          bookmarkId: bookmark.id,
-          url: bookmark.url,
-          cause: 'history-import',
-          before: 0,
-          after,
-          slot: changedSlot(null, bookmark, deviceId())
-        },
-        at
-      )
-    ],
-    at
-  );
 }
 
 /** Add every selected row, in one save rather than one per row. */
@@ -4949,10 +6105,10 @@ function approveMany(rows) {
     try {
       const result = addBookmark(
         next,
-        { url: row.url, name: nameForCollected(row), uses: { [deviceId()]: Number(row.visits) || 0 } },
+        { url: row.url, name: nameForCollected(row) },
         Date.now
       );
-      next = recordHistoryImport(result.document, result.bookmark);
+      next = result.document;
       added += 1;
     } catch (error) {
       if (error.code === 'DUPLICATE') {
@@ -4979,8 +6135,8 @@ function approveMany(rows) {
 
   announce(
     added === 0
-      ? 'Nothing new to add — those are already in the vault.'
-      : `Added ${added} ${added === 1 ? 'link' : 'links'}${skipped > 0 ? `, ${skipped} already saved` : ''}.`
+      ? t('Nothing new to add — those are already in the vault.')
+      : t("Added ${added} ${added === 1 ? 'link' : 'links'}${skipped > 0 ? `, ${skipped} already saved` : ''}.", ['Added ', ' ', '', '.'], [added, added === 1 ? 'link' : 'links', skipped > 0 ? t(", ${skipped} already saved", [', ', ' already saved'], [skipped]) : ''])
   );
   void loadCollected();
 }
@@ -4988,40 +6144,6 @@ function approveMany(rows) {
 function pickedRows() {
   const rows = collectedRows();
   return rows.filter((row) => collectedPicked.has(row.url));
-}
-
-/* One exclusion per selected row, at the scope the bar names. A path exclusion keeps the host and the path; the
-   other two keep the host alone, because that is what those scopes match. */
-async function excludeMany(rows, scope) {
-  const entries = new Map();
-  for (const row of rows) {
-    /* “Site and subdomains” is the registrable site, not the host the visit happened on; a path drops its trailing
-       slash. Both rules live in `exclusionValue` so the extension's matching has one spelling to expect. */
-    const value = exclusionValue(row.url, scope) || hostOf(row.url);
-    entries.set(`${scope}|${value}`, { scope, value });
-  }
-
-  const values = [...entries.values()];
-  const choice = await askKeepOrDelete(values.length === 1 ? values[0].value : `${values.length} sites`);
-  if (choice === null) return;
-  const keepRows = choice === 'keep';
-  const rules = [...collectorPrefs().exclude];
-  for (const entry of values) {
-    if (rules.some((rule) => rule.scope === entry.scope && rule.value === entry.value)) continue;
-    rules.push({ ...entry, ...(keepRows ? { keepRows: true } : {}) });
-  }
-
-  /* Through `setCollectorPrefs`, not the bridge alone: the rule has to live in the vault, or the next policy push
-     (any preference change) sends the old list and the exclusion quietly disappears. */
-  setCollectorPrefs({ exclude: rules });
-  collectedPicked.clear();
-  updateCollectedBar();
-  void loadCollected();
-  announce(
-    keepRows
-      ? `No longer collecting ${values.length} ${values.length === 1 ? 'site' : 'sites'}. What was counted stays.`
-      : `No longer collecting ${values.length} ${values.length === 1 ? 'site' : 'sites'}, and the counted visits are deleted.`
-  );
 }
 
 collectedBar.addEventListener('click', (event) => {
@@ -5040,30 +6162,31 @@ collectedBar.addEventListener('click', (event) => {
     void (async () => {
       const one = urls.length === 1;
       const sure = await askModal({
-        title: `Dismiss ${one ? 'this collected link' : `${urls.length} collected links`}?`,
+        title: t("Dismiss ${one ? 'this collected link' : `${urls.length} collected links`}?", ['Dismiss ', '?'], [one ? 'this collected link' : t("${urls.length} collected links", ['', ' collected links'], [urls.length])]),
         body: [
           el('p', {
             class: 'modal-note',
-            text: `The extension forgets ${one ? 'it' : 'them'} on this device. Your bookmarks are not touched, and ${
+            text: t("The extension forgets ${one ? 'it' : 'them'} on this device. Your bookmarks are not touched, and ${ one ? 'the address' : 'the addresses' } will be collected again if you visit.", ['The extension forgets ', ' on this device. Your bookmarks are not touched, and ', ' will be collected again if you visit.'], [one ? 'it' : 'them', 
               one ? 'the address' : 'the addresses'
-            } will be collected again if you visit.`
+            ])
           })
         ],
-        confirmLabel: 'Dismiss',
+        confirmLabel: t('Dismiss'),
         danger: true
       });
       if (!sure) return;
       collectedPicked.clear();
       await collectorBridge.dismiss(urls);
       await loadCollected();
-      announce(`Dismissed ${urls.length}.`);
+      announce(t("Dismissed ${urls.length}.", ['Dismissed ', '.'], [urls.length]));
     })();
     return;
   }
 
-  if (event.target === collectedExcludeButton) {
-    void excludeMany(picked, collectedScope.value);
-  }
+});
+
+collectedLevel?.addEventListener('change', () => {
+  setCollectorPrefs({ level: collectedLevel.value });
 });
 
 collectedList.addEventListener('change', (event) => {
@@ -5085,262 +6208,461 @@ collectedList.addEventListener('change', (event) => {
   updateCollectedBar();
 });
 
-/* ---- the rules, where the list is ------------------------------------------------------- */
-
-const rulesSection = $('rules');
-const rulesList = $('rules-list');
-const ruleAddButton = $('rule-add');
-const ruleExcludeButton = $('rule-exclude');
-
-const LEVEL_TEXT = {
-  hosts: 'one row per hostname',
-  domains: 'one row for the whole site',
-  segments: 'one row per section',
-  addresses: 'every page'
-};
-
-/** How many collected rows and bookmarks a site rule would touch, said before it is saved. */
-function rulePreview(site) {
-  const name = String(site ?? '').toLowerCase();
-  if (name === '') return '';
-  const covers = (host) => host === name || String(host ?? '').endsWith(`.${name}`);
-  const collected = (collectedSnapshot?.items ?? []).filter((item) => covers(item.host)).length;
-  const bookmarks = (state.document?.bookmarks ?? []).filter((bookmark) => covers(bookmark.hostname)).length;
-  return `${collected} collected ${collected === 1 ? 'address' : 'addresses'} · ${bookmarks} ${
-    bookmarks === 1 ? 'bookmark' : 'bookmarks'
-  } match.`;
-}
-
-function openRuleDialog({ mode, value = '', choice = '' }) {
-  return new Promise((resolve) => {
-    const excluding = mode === 'exclude';
-    const field = el('input', { type: 'text', value, placeholder: excluding ? 'bank.example' : 'youtube.com', 'aria-label': excluding ? 'Site, hostname or path' : 'Site' });
-    const options = excluding
-      ? [['site', 'The site and every subdomain'], ['host', 'Exactly this hostname'], ['path', 'This hostname and this path']]
-      : [['hosts', 'One row per hostname'], ['domains', 'One row for the whole site'], ['segments', 'One row per section (a profile, a repository)'], ['addresses', 'Every page']];
-    const select = el('select', { 'aria-label': excluding ? 'What to exclude' : 'How to record this site' }, options.map(([v, t]) => el('option', { value: v, text: t })));
-    if (choice !== '') select.value = choice;
-    const preview = el('p', { class: 'field-hint', text: '' });
-    const effect = el('p', { class: 'field-hint exclusion-effect', hidden: true });
-    const error = el('p', { class: 'form-error', role: 'alert', hidden: true });
-    const placeholders = { site: 'bank.example', host: 'www.bank.example', path: 'bank.example/statements' };
-    const sitePart = (raw) => raw.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/[/?#].*$/, '').replace(/:\d+$/, '');
-    const previewFor = (raw) => rulePreview(excluding ? sitePart(raw) : raw);
-
-    /* The scope decides what the field means, so the example and the effect sentence follow it. A
-       path typed under "the site and every subdomain" is stripped to its host when saved; saying
-       which host that is here keeps the sentence truthful. */
-    const describeExclusion = () => {
-      if (!excluding) return;
-      const typed = field.value.trim().toLowerCase();
-      const shown = typed.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/+$/, '');
-      const host = sitePart(shown);
-      if (host === '') {
-        effect.textContent = '';
-        effect.hidden = true;
-        return;
-      }
-      effect.hidden = false;
-      effect.textContent = select.value === 'site'
-        ? `Never collect ${host} and every subdomain.`
-        : select.value === 'host'
-          ? `Never collect exactly ${host}.`
-          : shown === host
-            ? `Never collect ${host}.`
-            : `Never collect ${shown} and pages under it.`;
-    };
-
-    preview.textContent = previewFor(value);
-    field.addEventListener('input', () => {
-      preview.textContent = previewFor(field.value.trim().toLowerCase());
-      describeExclusion();
-    });
-    select.addEventListener('change', () => {
-      if (excluding) field.placeholder = placeholders[select.value] ?? 'bank.example';
-      describeExclusion();
-    });
-    field.placeholder = excluding ? placeholders[select.value] ?? 'bank.example' : 'youtube.com';
-    describeExclusion();
-
-    const finish = (answer) => {
-      closeModal();
-      resolve(answer);
-    };
-    const save = el('button', { class: 'button button-primary', type: 'button', text: mode === 'exclude' ? 'Stop collecting' : 'Save' });
-    const cancel = el('button', { class: 'button button-quiet', type: 'button', text: 'Cancel' });
-    save.addEventListener('click', () => {
-      const site = field.value.trim().toLowerCase();
-      /* A rule names a host, or a host and a path for an exclusion. Anything else would be stored and never match. */
-      const shaped = mode === 'exclude'
-        ? /^[a-z0-9.-]+(?:\/[^\s]*)?$/.test(site)
-        : /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$|^localhost$/.test(site);
-      if (!shaped) {
-        error.textContent = mode === 'exclude'
-          ? 'Name a hostname, or a hostname and a path — no spaces.'
-          : 'Name a site as a hostname, like youtube.com — no spaces or slashes.';
-        error.hidden = false;
-        field.setAttribute('aria-invalid', 'true');
-        field.focus();
-        return;
-      }
-      finish({ value: site, choice: select.value });
-    });
-    cancel.addEventListener('click', () => finish(null));
-
-    openModal({
-      title: excluding ? 'Never collect this' : 'Record a site differently',
-      body: [
-        el('label', { class: 'field' }, [el('span', { class: 'field-label', text: excluding ? 'Site, hostname or path' : 'Site' }), field]),
-        el('label', { class: 'field' }, [el('span', { class: 'field-label', text: excluding ? 'What to exclude' : 'How to count it' }), select]),
-        effect,
-        preview,
-        error
-      ],
-      actions: [cancel, save]
-    });
-    field.focus();
-  });
-}
-
-function saveRule(mode, answer) {
-  if (answer === null) return;
-  const prefs = collectorPrefs();
-  if (mode === 'exclude') {
-    const entry = { scope: answer.choice, value: answer.value };
-    setCollectorPrefs({ exclude: [...prefs.exclude.filter((rule) => !(rule.scope === entry.scope && rule.value === entry.value)), entry] });
-    announce(`No longer collecting ${entry.value}.`);
+function renderLegacyBlock() {
+  if (!collectedLegacy) return;
+  const legacy = legacyTotal(collectedLegacyRows);
+  if (legacy.visits === 0) {
+    collectedLegacy.hidden = true;
+    collectedLegacy.textContent = '';
+    if (collectedLegacyList) {
+      collectedLegacyList.hidden = true;
+      collectedLegacyList.replaceChildren();
+    }
     return;
   }
-  const rule = { site: answer.value, level: answer.choice };
-  if (answer.choice === 'segments') rule.depth = isRepositoryHost(answer.value) ? 2 : 1;
-  setCollectorPrefs({ sites: [...prefs.sites.filter((entry) => entry.site !== rule.site), rule] });
-  announce(`Recording ${rule.site} as ${LEVEL_TEXT[rule.level] ?? rule.level}.`);
+  const addresses = `${legacy.addresses} ${legacy.addresses === 1 ? t('address') : t('addresses')}`;
+  const visits = `${legacy.visits} ${legacy.visits === 1 ? t('visit') : t('visits')}`;
+  collectedLegacy.textContent = t(
+    'Earlier visits, counted before per-visit history: ${visits} across ${addresses}. They have no per-visit time and are not part of the rows or insights below.',
+    ['Earlier visits, counted before per-visit history: ', ' across ', '. They have no per-visit time and are not part of the rows or insights below.'],
+    [visits, addresses]
+  );
+  collectedLegacy.hidden = false;
+  if (!collectedLegacyList) return;
+  /* An address the extension counted before per-visit history can still be added to the vault by hand, with its
+     count: it is offered here until the vault holds it. */
+  const held = new Set(collectedHeld());
+  const rows = collectedLegacyRows.filter(
+    (row) => typeof row.source === 'string' && row.source.startsWith('ext:') && !held.has(row.url)
+  );
+  collectedLegacyList.hidden = rows.length === 0;
+  collectedLegacyList.replaceChildren(
+    ...rows.map((row) => {
+      const item = el('li', { class: 'legacy-row' });
+      const add = el('button', { class: 'button button-quiet legacy-add', type: 'button', text: t('Add') });
+      add.setAttribute('aria-label', t("Add ${address}", ['Add ', ''], [row.url]));
+      add.addEventListener('click', () => approveCollected(row.url, row.visits, row.url));
+      item.append(
+        el('span', { class: 'legacy-row-url', text: row.url }),
+        el('span', {
+          class: 'clicks',
+          text: String(row.visits),
+          'aria-label': `${row.visits} ${row.visits === 1 ? t('visit') : t('visits')}`
+        }),
+        add
+      );
+      return item;
+    })
+  );
 }
 
-function ruleRemove(label, run) {
-  const button = el('button', { class: 'button button-quiet rule-remove', type: 'button', text: 'Remove' });
-  button.setAttribute('aria-label', label);
-  button.addEventListener('click', run);
+/* ---------------------------------------------------------- insights page */
+
+let insightsPageOpen = false;
+let insightsCharts = [];
+let insightsTracked = false;
+
+function insightsTheme() {
+  const styles = getComputedStyle(document.documentElement);
+  const read = (name, fallback) => styles.getPropertyValue(name).trim() || fallback;
+  return {
+    accent: read('--accent', '#58a6ff'),
+    alt: read('--accent-alt', '#a371f7'),
+    text: read('--text-muted', '#9198a1'),
+    border: read('--border', '#30363d'),
+    bg: read('--bg-inset', '#0d1117'),
+    font: getComputedStyle(document.body).fontFamily
+  };
+}
+
+const SERIES_COLORS = ['#58a6ff', '#a371f7', '#3fb950', '#f0883e', '#f85149', '#39c5cf', '#d2a8ff', '#7ee787', '#ffa657', '#79c0ff'];
+
+function withAlpha(color, alpha) {
+  const match = /^#([0-9a-f]{6})$/i.exec(String(color).trim());
+  if (!match) return color;
+  const value = parseInt(match[1], 16);
+  return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${alpha})`;
+}
+
+function prepareCharts() {
+  if (typeof Chart === 'undefined') return false;
+  const theme = insightsTheme();
+  Chart.defaults.color = theme.text;
+  Chart.defaults.borderColor = theme.border;
+  Chart.defaults.font.family = theme.font;
+  Chart.defaults.font.size = 11;
+  Chart.defaults.maintainAspectRatio = false;
+  Chart.defaults.plugins.legend.labels.boxWidth = 10;
+  Chart.defaults.plugins.legend.labels.usePointStyle = true;
+  Chart.defaults.plugins.tooltip.backgroundColor = theme.bg;
+  Chart.defaults.plugins.tooltip.titleColor = theme.text;
+  Chart.defaults.plugins.tooltip.bodyColor = theme.text;
+  Chart.defaults.plugins.tooltip.borderColor = theme.border;
+  Chart.defaults.plugins.tooltip.borderWidth = 1;
+  return true;
+}
+
+function destroyInsights() {
+  for (const chart of insightsCharts) chart.destroy();
+  insightsCharts = [];
+}
+
+function insightPanel(title, { size = 'is-4', note = '', height = 220, chart = true } = {}) {
+  const canvas = chart ? el('canvas') : null;
+  const node = el('section', { class: `insight-panel ${size}`.trim() }, [
+    el('h2', { class: 'insight-panel-title', text: title }),
+    ...(note === '' ? [] : [el('p', { class: 'insight-panel-note', text: note })]),
+    ...(chart ? [el('div', { class: 'insight-canvas', style: `height:${height}px` }, [canvas])] : [])
+  ]);
+  return { node, canvas };
+}
+
+function addChart(canvas, config) {
+  const chart = new Chart(canvas, config);
+  insightsCharts.push(chart);
+  return chart;
+}
+
+function addToVaultButton(url, visits) {
+  const button = el('button', { class: 'button button-quiet insight-add', type: 'button', text: t('Add') });
+  button.addEventListener('click', () => approveCollected(url, visits, nameForCollected({ url })));
   return button;
 }
 
-function ruleRow({ site, level, depth, note, kind }) {
-  const change = el('button', { class: 'button button-quiet rule-change', type: 'button', text: 'Change' });
-  change.setAttribute('aria-label', `Change how ${site} is recorded`);
-  change.addEventListener('click', async () => {
-    const answer = await openRuleDialog({ mode: 'record', value: site, choice: level });
-    saveRule('record', answer);
-  });
-
-  return el('div', { class: 'settings-item settings-rule' }, [
-    el('strong', { text: site }),
-    el('span', {
-      text: `${LEVEL_TEXT[level] ?? level}${level === 'segments' && depth === 2 ? ' — two parts' : ''}${note ? ` · ${note}` : ''}`
-    }),
-    kind === 'default'
-      ? el('span', { class: 'rule-tools' }, [el('span', { class: 'pill', text: 'Default' }), change])
-      : el('span', { class: 'rule-tools' }, [
-          change,
-          ruleRemove(`Stop recording ${site} differently`, () => {
-            setCollectorPrefs({ sites: collectorPrefs().sites.filter((entry) => entry.site !== site) });
-          })
-        ])
+function insightRow(label, meta, url, visits) {
+  const button = el('button', { class: 'button button-quiet insight-add', type: 'button', text: t('Add') });
+  button.addEventListener('click', () => approveCollected(url, visits, nameForCollected({ url })));
+  return el('li', { class: 'insight-action-row' }, [
+    el('span', { class: 'insight-action-label', text: label }),
+    el('span', { class: 'insight-action-meta', text: meta }),
+    button
   ]);
 }
 
-function exclusionRow(rule) {
-  const change = el('button', { class: 'button button-quiet rule-change', type: 'button', text: 'Change' });
-  change.setAttribute('aria-label', `Change what is excluded for ${rule.value}`);
-  change.addEventListener('click', async () => {
-    const answer = await openRuleDialog({ mode: 'exclude', value: rule.value, choice: rule.scope });
-    if (answer === null) return;
-    /* Changing a rule is not a reason to take back — or start deleting — what it already decided about the rows it
-       covers; the keep or delete choice is carried over from the rule being changed. */
-    const next = collectorPrefs()
-      .exclude.filter((entry) => entry !== rule && !(entry.scope === answer.choice && entry.value === answer.value))
-      .concat({ scope: answer.choice, value: answer.value, ...(rule.keepRows ? { keepRows: true } : {}) });
-    setCollectorPrefs({ exclude: next });
-    announce(`Excluding ${answer.value} as ${answer.choice}.`);
-  });
-
-  return el('div', { class: 'settings-item settings-rule' }, [
-    el('strong', { text: rule.value }),
-    el('span', {
-      text: `never collect ${rule.scope === 'path' ? 'this path' : rule.scope === 'host' ? 'this hostname' : 'this site'}${
-        rule.keepRows ? ' · what was counted stays' : ''
-      }`
-    }),
-    el('span', { class: 'rule-tools' }, [
-      change,
-      ruleRemove(`Stop excluding ${rule.value}`, () => {
-        setCollectorPrefs({ exclude: collectorPrefs().exclude.filter((entry) => entry !== rule) });
-      })
-    ])
-  ]);
+function openInsights() {
+  if (!state.document) return;
+  if (settingsOpen()) closeSettings();
+  insightsPageOpen = true;
+  insightsView.hidden = false;
+  appView.hidden = true;
+  document.body.classList.add('insights-open');
+  drawInsights();
+  if (!insightsTracked) {
+    insightsTracked = true;
+    track('bm:insights_view');
+  }
+  insightsBack?.focus();
 }
 
-function renderRules() {
-  if (!rulesSection) return;
-  if (!state.document || !collectorPresent || currentView !== 'list') {
-    rulesSection.hidden = true;
+function closeInsights() {
+  if (!insightsPageOpen) return;
+  insightsPageOpen = false;
+  document.body.classList.remove('insights-open');
+  destroyInsights();
+  insightsView.hidden = true;
+  insightsBody.replaceChildren();
+  if (state.document) appView.hidden = false;
+}
+
+/** The insights page: charts drawn on this device from the local visit log. No request leaves the page. */
+function drawInsights() {
+  if (!insightsBody) return;
+  destroyInsights();
+  insightsBody.replaceChildren();
+
+  const all = collectedVisits;
+  if (!prepareCharts()) {
+    insightsBody.append(el('section', { class: 'insight-panel is-full' }, [el('p', { class: 'view-hint', text: t('The chart renderer did not load. Reload the page.') })]));
+    return;
+  }
+  if (all.length === 0) {
+    insightsBody.append(el('section', { class: 'insight-panel is-full' }, [
+      el('p', { class: 'view-hint', text: t('No visits yet. Charts appear here once the extension records a page load; everything stays on this device.') })
+    ]));
     return;
   }
 
-  const prefs = collectorPrefs();
-  const defaults = DEFAULT_SITE_RULES.filter((rule) => !prefs.sites.some((mine) => mine.site === rule.site));
-  const rows = [
-    ...defaults.map((rule) => ruleRow({ ...rule, kind: 'default' })),
-    ...prefs.sites.map((rule) => ruleRow({ ...rule, kind: 'user' })),
-    ...prefs.exclude.map(exclusionRow)
-  ];
+  const theme = insightsTheme();
+  const now = Date.now();
+  const nodes = [];
+  const delta = deltaSummary(all, { now });
+  const activeDays28 = new Set(inRange(all, { from: now - 28 * 86_400_000 }).map((visit) => new Date(visit.visitedMs).toDateString())).size;
 
-  rulesList.replaceChildren(...(rows.length > 0 ? rows : [el('p', { class: 'field-hint', text: 'No rules yet. The list below is counted one row per hostname.' })]));
-  rulesSection.hidden = false;
+  /* Hero: the week against the usual, as a bar chart with the usual line. */
+  const heroCanvas = el('canvas');
+  const heroVerdict = delta.usual > 0
+    ? `${delta.verdict} · ${delta.change >= 0 ? '+' : '−'}${Math.abs(delta.change)}% vs usual (${delta.low}–${delta.high})`
+    : t('your first week');
+  nodes.push(el('section', { class: 'insight-panel insight-hero is-8' }, [
+    el('div', { class: 'insight-hero-kpi' }, [
+      el('span', { class: 'insight-big', text: String(delta.current.visits) }),
+      el('span', { class: 'insight-unit', text: t('visits this week') }),
+      el('span', { class: 'insight-verdict', text: heroVerdict })
+    ]),
+    el('div', { class: 'insight-hero-chart' }, [heroCanvas])
+  ]));
+  addChart(heroCanvas, {
+    type: 'bar',
+    data: {
+      labels: ['-4w', '-3w', '-2w', t('last week'), t('this week')],
+      datasets: [
+        {
+          label: t('visits'),
+          data: delta.series.map((week) => week.visits),
+          backgroundColor: delta.series.map((_, index) => (index === delta.series.length - 1 ? theme.accent : withAlpha(theme.accent, 0.45))),
+          borderRadius: 5,
+          barPercentage: 0.7
+        },
+        {
+          type: 'line',
+          label: 'usual',
+          data: delta.series.map(() => delta.usual),
+          borderColor: theme.text,
+          borderDash: [5, 4],
+          borderWidth: 1.5,
+          pointRadius: 0,
+          fill: false
+        }
+      ]
+    },
+    options: {
+      plugins: { legend: { position: 'bottom' } },
+      scales: { x: { grid: { display: false } }, y: { beginAtZero: true, grid: { color: theme.border }, ticks: { precision: 0 } } }
+    }
+  });
+
+  /* Top sites this week as a doughnut. */
+  const weekVisits = inRange(all, { from: now - 7 * 86_400_000, to: now });
+  const siteCounts = new Map();
+  for (const visit of weekVisits) {
+    const site = siteOf(visit.host || hostOf(visit.url));
+    siteCounts.set(site, (siteCounts.get(site) ?? 0) + 1);
+  }
+  const orderedSites = [...siteCounts.entries()].sort((left, right) => right[1] - left[1]);
+  const topSites = orderedSites.slice(0, 6);
+  const restSites = orderedSites.slice(6).reduce((sum, entry) => sum + entry[1], 0);
+  const sitesPanel = insightPanel(t('Top sites this week'), { size: 'is-4', height: 220 });
+  nodes.push(sitesPanel.node);
+  addChart(sitesPanel.canvas, {
+    type: 'doughnut',
+    data: {
+      labels: [...topSites.map(([site]) => site), ...(restSites > 0 ? ['other'] : [])],
+      datasets: [{ data: [...topSites.map(([, count]) => count), ...(restSites > 0 ? [restSites] : [])], backgroundColor: SERIES_COLORS, borderWidth: 0, hoverOffset: 4 }]
+    },
+    options: { cutout: '62%', plugins: { legend: { position: 'right' } } }
+  });
+
+  /* One thing that stands out, when there is one. */
+  const surprise = findSurprise(all, { now });
+  if (surprise !== null) {
+    nodes.push(el('section', { class: 'insight-panel insight-banner is-full' }, [
+      el('span', { class: 'insight-banner-mark', text: '!' }),
+      el('span', { class: 'insight-banner-text', text: surprise.text })
+    ]));
+  }
+
+  /* Movers: diverging horizontal bars. */
+  const moved = movers(all, { now, limit: 4 });
+  const moversPanel = insightPanel(t('Movers vs usual'), { size: 'is-4', height: 220 });
+  nodes.push(moversPanel.node);
+  if (moved.length === 0) {
+    moversPanel.node.querySelector('.insight-canvas').replaceChildren(el('p', { class: 'view-hint', text: t('Nothing moved much this week.') }));
+  } else {
+    addChart(moversPanel.canvas, {
+      type: 'bar',
+      data: {
+        labels: moved.map((row) => row.site),
+        datasets: [{
+          data: moved.map((row) => row.delta),
+          backgroundColor: moved.map((row) => (row.delta > 0 ? '#3fb950' : '#f0883e')),
+          borderRadius: 4
+        }]
+      },
+      options: {
+        indexAxis: 'y',
+        plugins: {
+          legend: { display: false },
+          tooltip: { callbacks: { label: (context) => `${context.raw > 0 ? '+' : ''}${context.raw} vs usual · ${moved[context.dataIndex].current} now` } }
+        },
+        scales: { x: { grid: { color: theme.border }, ticks: { precision: 0 } }, y: { grid: { display: false } } }
+      }
+    });
+  }
+
+  /* Rhythm: weekday × hour bubble heatmap. */
+  const heat = rhythmHeatmap(all, { now });
+  const rhythmPanel = insightPanel(t('When you browse'), { size: 'is-8', height: 230, note: '' });
+  nodes.push(rhythmPanel.node);
+  const points = [];
+  heat.cells.forEach((row, rowIndex) => row.forEach((count, hour) => {
+    if (count > 0) points.push({ x: hour, y: 6 - rowIndex, r: 3 + Math.round((count / Math.max(1, heat.max)) * 11), visits: count });
+  }));
+  addChart(rhythmPanel.canvas, {
+    type: 'bubble',
+    data: { datasets: [{ data: points, backgroundColor: withAlpha(theme.accent, 0.65), borderColor: theme.accent, borderWidth: 0 }] },
+    options: {
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: {
+          title: (items) => `${heat.rows[6 - Math.round(items[0].raw.y)]} ${String(items[0].raw.x).padStart(2, '0')}:00`,
+          label: (item) => `${item.raw.visits} visits`
+        } }
+      },
+      scales: {
+        x: { min: 0, max: 23, offset: true, grid: { display: false }, ticks: { stepSize: 3, autoSkip: false, callback: (value) => `${Math.round(value)}:00` } },
+        y: { min: 0, max: 6, offset: true, grid: { display: false }, ticks: { stepSize: 1, autoSkip: false, callback: (value) => heat.rows[6 - Math.round(value)] ?? '' } }
+      }
+    }
+  });
+
+  /* Sites by time of day as stacked bars. */
+  const matrix = siteTimeMatrix(all, { limit: 5 });
+  const daypartPanel = insightPanel(t('Sites by time of day'), { size: 'is-6', height: 230 });
+  nodes.push(daypartPanel.node);
+  addChart(daypartPanel.canvas, {
+    type: 'bar',
+    data: {
+      labels: matrix.map((row) => row.site),
+      datasets: DAY_PARTS.map((part, index) => ({
+        label: part.label,
+        data: matrix.map((row) => row.parts[part.key]),
+        backgroundColor: SERIES_COLORS[index],
+        borderRadius: 3
+      }))
+    },
+    options: {
+      plugins: { legend: { position: 'bottom' } },
+      scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, beginAtZero: true, grid: { color: theme.border }, ticks: { precision: 0 } } }
+    }
+  });
+
+  /* Daily visits over the last month. */
+  const dayCounts = new Map();
+  for (const visit of inRange(all, { from: now - 30 * 86_400_000 })) {
+    const day = new Date(visit.visitedMs);
+    dayCounts.set(day.toDateString(), (dayCounts.get(day.toDateString()) ?? 0) + 1);
+  }
+  const dailyLabels = [];
+  const dailyData = [];
+  for (let index = 29; index >= 0; index -= 1) {
+    const day = new Date(now - index * 86_400_000);
+    dailyLabels.push(`${day.getDate()}/${day.getMonth() + 1}`);
+    dailyData.push(dayCounts.get(day.toDateString()) ?? 0);
+  }
+  const dailyPanel = insightPanel(t('Daily visits · last month'), { size: 'is-6', height: 230 });
+  nodes.push(dailyPanel.node);
+  addChart(dailyPanel.canvas, {
+    type: 'bar',
+    data: { labels: dailyLabels, datasets: [{ data: dailyData, backgroundColor: withAlpha(theme.accent, 0.7), borderRadius: 3, barPercentage: 0.8 }] },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 10, autoSkip: true } }, y: { beginAtZero: true, grid: { color: theme.border }, ticks: { precision: 0 } } }
+    }
+  });
+
+  /* Profiles as a doughnut over the last month. */
+  const split = profileSplit(all, { now });
+  const profilePanel = insightPanel(t('Profiles · last month'), { size: 'is-4', height: 220 });
+  nodes.push(profilePanel.node);
+  if (split.profiles.length === 0) {
+    profilePanel.node.querySelector('.insight-canvas').replaceChildren(el('p', { class: 'view-hint', text: t('No visits in the last month.') }));
+  } else {
+    addChart(profilePanel.canvas, {
+      type: 'doughnut',
+      data: {
+        labels: split.profiles.map((row) => row.id),
+        datasets: [{ data: split.profiles.map((row) => row.visits), backgroundColor: SERIES_COLORS, borderWidth: 0, hoverOffset: 4 }]
+      },
+      options: {
+        cutout: '62%',
+        plugins: {
+          legend: { position: 'bottom' },
+          tooltip: { callbacks: { label: (context) => `${context.label}: ${Math.round(split.profiles[context.dataIndex].share * 100)}% (${context.raw} visits)` } }
+        }
+      }
+    });
+  }
+
+  /* Action cards: worth saving and rediscover, compact rows with one Add button each. */
+  const held = collectedHeld();
+  const worth = saveWorthy(all, { held, now, limit: 3 });
+  const worthPanel = insightPanel(t('Worth saving'), { size: 'is-4', chart: false });
+  worthPanel.node.append(worth.length === 0
+    ? el('p', { class: 'view-hint', text: t('Nothing unsaved is reopened often enough yet.') })
+    : el('ul', { class: 'insight-action-list' }, worth.map((row) =>
+        insightRow(addressLabel(row.url), `${row.visits}× · ${row.days} days`, row.url, row.visits)
+      )));
+  nodes.push(worthPanel.node);
+
+  const found = rediscover(all, { held, now, limit: 3 });
+  const rediscoverPanel = insightPanel(t('Rediscover'), { size: 'is-4', chart: false });
+  rediscoverPanel.node.append(found.gems.length === 0 && found.onThisDay.length === 0
+    ? el('p', { class: 'view-hint', text: t('Nothing old enough to resurface yet.') })
+    : el('ul', { class: 'insight-action-list' }, [
+        ...found.gems.map((row) =>
+          el('li', { class: 'insight-action-row' }, [
+            el('span', { class: 'insight-action-label', text: addressLabel(row.url) }),
+            el('span', { class: 'insight-action-meta', text: `${row.visits}× · ${row.daysAgo}d ago` }),
+            addToVaultButton(row.url, row.visits)
+          ])
+        ),
+        ...found.onThisDay.map((row) =>
+          el('li', { class: 'insight-action-row' }, [
+            el('span', { class: 'insight-action-label', text: addressLabel(row.url) }),
+            el('span', { class: 'insight-action-meta', text: shortDate(row.visitedMs) }),
+            addToVaultButton(row.url, 1)
+          ])
+        )
+      ]));
+  nodes.push(rediscoverPanel.node);
+
+  if (activeDays28 < 14) {
+    nodes.push(el('section', { class: 'insight-panel is-full' }, [
+      el('p', { class: 'view-hint', text: t('Early days — ${activeDays28} of 14 active days of history. Deltas and routines sharpen as more visits accumulate.', ['Early days — ', ' of 14 active days of history. Deltas and routines sharpen as more visits accumulate.'], [activeDays28]) })
+    ]));
+  }
+
+  insightsBody.append(...nodes);
 }
-
-ruleAddButton?.addEventListener('click', async () => {
-  saveRule('record', await openRuleDialog({ mode: 'record' }));
-});
-ruleExcludeButton?.addEventListener('click', async () => {
-  saveRule('exclude', await openRuleDialog({ mode: 'exclude' }));
-});
 
 function renderCollected() {
   const rows = collectedRows();
   const prefs = collectorPrefs();
-  const totals = summarise(
-    (collectedSnapshot?.items ?? []).filter((item) => collectedMatches(item, searchInput.value)),
-    collectedHeld(),
-    policyLevels()
-  );
+  const legacy = legacyTotal(collectedLegacyRows);
+  if (collectedLevel) collectedLevel.value = prefs.level;
 
   collectedList.dataset.view = currentView;
-  collected.hidden = rows.length === 0;
+  collected.hidden = rows.length === 0 && legacy.visits === 0;
+
+  if (collectedHint) {
+    collectedHint.textContent = prefs.autoAdd
+      ? t('Kept by the browser extension: one row per visit with its address and time. Automatic add is on — each new visit is saved in this vault while it is open and unlocked. The ⋯ menu on a row can remove it.')
+      : t('Kept by the browser extension: one row per visit with its address and time. Visits stay in this browser until you add them. The ⋯ menu on a row can remove it.');
+  }
+
+  renderLegacyBlock();
 
   if (rows.length === 0) {
     collectedList.replaceChildren();
     collectedCount.textContent = '';
     collectedPicked.clear();
     updateCollectedBar(rows);
-    /* The rules are drawn only in render(), and an answer from the extension may arrive after it: a person with no
-       collected rows would never see the section at all until they changed something. */
-    renderRules();
     return;
   }
 
   const all = el('input', { type: 'checkbox' });
   all.id = 'collected-all';
   all.checked = rows.length > 0 && rows.every((row) => collectedPicked.has(row.url));
-  all.setAttribute('aria-label', 'Select every collected row');
+  all.setAttribute('aria-label', t('Select every collected row'));
 
   /* The list is a table, so it gets a header; the pills view hides it with the rest of the furniture. */
   const head = el('li', { class: 'row row-head' }, [
     el('label', { class: 'row-pick' }, [all]),
     el('span', { 'aria-hidden': 'true' }),
-    el('span', { text: 'Name' }),
-    el('span', { text: 'Address' }),
-    el('span', { class: 'clicks', text: 'Visits' }),
-    el('span', { class: 'row-when', text: 'Last seen' }),
+    el('span', { text: t('Name') }),
+    el('span', { text: t('Address') }),
+    el('span', { class: 'clicks', text: t('Visits') }),
+    el('span', { class: 'row-when', text: t('Last seen') }),
     el('span', { 'aria-hidden': 'true' })
   ]);
 
@@ -5354,11 +6676,11 @@ function renderCollected() {
   collectedList.replaceChildren(head, ...rows.map((row) => collectedRowFor(row, {
     disambiguate: currentView === 'pills' && repeated.has(pillName(row))
   })));
-  collectedCount.textContent = `${totals.addresses} ${totals.addresses === 1 ? 'address' : 'addresses'} · ${
-    totals.visits
-  } ${totals.visits === 1 ? 'visit' : 'visits'}`;
+  const totals = summariseVisits(collectedShownVisits());
+  collectedCount.textContent = `${totals.addresses} ${totals.addresses === 1 ? t('address') : t('addresses')} · ${
+    totals.total
+  } ${totals.total === 1 ? t('visit') : t('visits')}`;
   updateCollectedBar(rows);
-  renderRules();
   applyListRoles();
 }
 
@@ -5386,13 +6708,13 @@ function approveCollected(url, visits, label = '') {
        would throw away the only thing the extension was counting. */
     const { document: added, bookmark } = addBookmark(
       state.document,
-      { url, name: nameForCollected({ url }), uses: { [deviceId()]: Number.isInteger(visits) ? visits : 0 } },
+      { url, name: nameForCollected({ url }) },
       Date.now
     );
-    state.document = recordHistoryImport(added, bookmark);
+    state.document = added;
     render();
     saveNow();
-    announce(`Added ${labelOf(bookmark)}`);
+    announce(t("Added ${labelOf(bookmark)}", ["Added ",""], [labelOf(bookmark)]));
     track('bm:item_added', 'collected');
     fetchAndStoreIcon(bookmark.id, bookmark.hostname);
     /* The row is not deleted: the extension keeps counting this address, and the count keeps arriving here, which
@@ -5401,9 +6723,8 @@ function approveCollected(url, visits, label = '') {
     void loadCollected();
   } catch (error) {
     if (error.code === 'DUPLICATE') {
-      void collectorBridge.promote([url]);
       void loadCollected();
-      announce('That address is already in your vault.');
+      announce(t('That address is already in your vault.'));
       return;
     }
     announce(clean(error.message));
@@ -5430,35 +6751,9 @@ function closeCollectedMenu() {
  * exclusion covers, the counts already collected under it go with it, which is why the question says so before it is
  * answered.
  */
-/* Two answers, because they are two different decisions: stop counting it, and — separately — whether the visits
-   already counted under it should go. The row menu and the bar ask the same question with the same words. */
-function askKeepOrDelete(value) {
-  return new Promise((resolve) => {
-    const finish = (choice) => {
-      closeModal();
-      resolve(choice);
-    };
-    const keep = el('button', { class: 'button button-quiet', type: 'button', text: 'Keep what is there' });
-    const drop = el('button', { class: 'button button-danger', type: 'button', text: 'Delete what is there' });
-    keep.addEventListener('click', () => finish('keep'));
-    drop.addEventListener('click', () => finish('delete'));
-    openModal({
-      title: `Never collect ${value}?`,
-      body: [
-        el('p', {
-          class: 'modal-note',
-          text: 'The rule stops counting it from now on. What was already counted is a separate question — keeping it leaves the visits in the collected list; deleting them removes those rows on this device. Bookmarks in your vault are untouched either way.'
-        })
-      ],
-      actions: [keep, drop]
-    });
-  });
-}
-
 function openCollectedMenu(button, row) {
   const url = row.dataset.url;
   const host = row.dataset.host || hostOf(url);
-  const site = siteOf(host);
   const label = row.dataset.label || host;
   const visits = Number(row.dataset.visits) || 0;
 
@@ -5477,29 +6772,16 @@ function openCollectedMenu(button, row) {
   };
 
   
-  const stop = async (scope, value) => {
-    const choice = await askKeepOrDelete(value);
-    if (choice === null) return;
-    const keepRows = choice === 'keep';
-    setCollectorPrefs({
-      exclude: [...collectorPrefs().exclude, { scope, value, ...(keepRows ? { keepRows: true } : {}) }]
-    });
-    await loadCollected();
-    announce(keepRows ? `No longer collecting ${value}. The visits already counted stay.` : `No longer collecting ${value}, and its counted visits are deleted.`);
-  };
-
-  const menu = el('div', { class: 'row-menu', role: 'menu', 'aria-label': `Actions for ${label}` }, [
+  const menu = el('div', { class: 'row-menu', role: 'menu', 'aria-label': t("Actions for ${label}", ["Actions for ",""], [label]) }, [
     /* A sighted reader gets one line naming the row; the menu's own accessible name already carries it. */
     el('p', { class: 'row-menu-title', 'aria-hidden': 'true', text: label }),
-    entry('Add to vault', `${visits} ${visits === 1 ? 'visit' : 'visits'} travel with it`, () =>
+    entry(t('Add to vault'), t("${visits} ${visits === 1 ? 'visit' : 'visits'} travel with it", ['', ' ', ' travel with it'], [visits, visits === 1 ? 'visit' : 'visits']), () =>
       approveCollected(url, visits, label)
     ),
-    entry(`Never collect ${site}`, 'the site and every subdomain', () => stop('site', site), { danger: true }),
-    entry(`Never collect ${host}`, 'this hostname only', () => stop('host', host), { danger: true }),
-    entry('Remove from collected', 'forget these visits on this device', async () => {
+    entry(t('Remove from collected'), t('forget these visits on this device'), async () => {
       await collectorBridge.dismiss([url]);
       await loadCollected();
-      announce(`Removed ${label} from the collected list.`);
+      announce(t("Removed ${label} from the collected list.", ['Removed ', ' from the collected list.'], [label]));
     })
   ]);
 
@@ -5569,7 +6851,7 @@ async function suggestName() {
   const hostname = url.hostname.replace(/^www\./i, '');
   const original = addName.placeholder;
   addName.dataset.suggesting = '1';
-  addName.placeholder = 'Looking for the site name…';
+  addName.placeholder = t('Looking for the site name…');
 
   const title = await fetchPageTitle(hostname).catch(() => null);
 
@@ -5614,39 +6896,30 @@ async function handleAdd(event) {
   if (url === '') {
     /* Silence reads as a broken button. */
     track('bm:item_add_failed', 'invalid');
-    refuseAdd('Type the address you want to keep, then Add.');
-    return;
-  }
-
-  /* A count carried in from an older list starts the uses here; it is the seed for the manual
-     total, not a device slot the extension will keep adding to. */
-  const startRaw = addStart.value.trim();
-  const start = startRaw === '' ? 0 : Number(startRaw);
-  if (!Number.isInteger(start) || start < 0 || start > 1_000_000_000) {
-    track('bm:item_add_failed', 'invalid');
-    refuseAdd('The initial uses has to be a whole number, zero or more.');
+    refuseAdd(t('Type the address you want to keep, then Add.'));
     return;
   }
 
   try {
     const { document: next, bookmark } = addBookmark(
       state.document,
-      { url, name, category, ...(start > 0 ? { clickCount: start } : {}) },
+      { url, name, category },
       Date.now
     );
     state.document = next;
     addUrl.value = '';
     addName.value = '';
-    addStart.value = '';
     addCategoryCombo.set('');
     cancelSearchClear();
     searchInput.value = '';
     render();
     setAddForm(false);
     saveNow();
-    announce(`Added ${labelOf(bookmark)}`);
+    announce(t("Added ${labelOf(bookmark)}", ["Added ",""], [labelOf(bookmark)]));
     track('bm:item_added', 'manual');
     fetchAndStoreIcon(bookmark.id, bookmark.hostname);
+    /* Adding a page by hand is a visit when nothing has recorded one for it yet on this profile. */
+    void recordManualVisit(bookmark.url, { onlyIfNone: true });
 
     /* Submitting before the suggestion arrived leaves the host as the label; if the site does
        have a name, put it in — unless one was typed meanwhile. */
@@ -5669,14 +6942,14 @@ async function handleAdd(event) {
       searchInput.value = '';
       render();
       const row = list.querySelector(`[data-id="${CSS.escape(error.existingId)}"]`);
-      const label = row ? labelOf(findBookmark(error.existingId)) : 'That address';
+      const label = row ? labelOf(findBookmark(error.existingId)) : t('That address');
       row?.scrollIntoView({ block: 'center' });
       row?.classList.add('flash');
       setTimeout(() => row?.classList.remove('flash'), 1400);
       /* Clear the field so the next Add is not the same refusal again, and put the person on the row that has it. */
       addUrl.value = '';
       addUrl.removeAttribute('aria-invalid');
-      announce(`“${label}” is already saved.`);
+      announce(t("“${label}” is already saved.", ['“', '” is already saved.'], [label]));
       row?.querySelector('.row-link')?.focus();
       return;
     }
@@ -5708,17 +6981,14 @@ function refusalFor(url, error) {
   const typed = url.length > 60 ? `${url.slice(0, 60)}…` : url;
   const said = clean(error?.message ?? '');
 
-  if (error?.code === 'LIMIT') {
-    return `This vault holds at most ${MAX_BOOKMARKS} bookmarks. Delete one to add another.`;
-  }
   if (error?.code === 'INVALID_URL' && /at most/.test(said)) {
-    return `That address is too long to keep — ${MAX_URL_LENGTH} characters is the limit.`;
+    return t("That address is too long to keep — ${MAX_URL_LENGTH} characters is the limit.", ['That address is too long to keep — ', ' characters is the limit.'], [MAX_URL_LENGTH]);
   }
   if (/not a bookmark scheme/.test(said)) {
-    return `“${typed}” is not a page address. Only http and https links can be kept.`;
+    return t("“${typed}” is not a page address. Only http and https links can be kept.", ['“', '” is not a page address. Only http and https links can be kept.'], [typed]);
   }
-  if (/has no host|not a URL/.test(said)) return `“${typed}” is not a page address — it has no site in it.`;
-  return said || 'That address could not be added.';
+  if (/has no host|not a URL/.test(said)) return t("“${typed}” is not a page address — it has no site in it.", ['“', '” is not a page address — it has no site in it.'], [typed]);
+  return said || t('That address could not be added.');
 }
 
 function removeBookmark(bookmark) {
@@ -5726,8 +6996,8 @@ function removeBookmark(bookmark) {
   state.lastDeleted = bookmark;
   render();
   saveNow();
-  announce(`Deleted ${labelOf(bookmark)}`, {
-    action: 'Undo',
+  announce(t("Deleted ${labelOf(bookmark)}", ['Deleted ', ''], [labelOf(bookmark)]), {
+    action: t('Undo'),
     duration: 6000,
     onAction: () => {
       const deleted = state.lastDeleted;
@@ -5740,11 +7010,6 @@ function removeBookmark(bookmark) {
             url: deleted.url,
             name: deleted.name,
             category: deleted.category,
-            clickCount: deleted.clickCount,
-            /* The per-device visits came with the record and go back with it: an undo that
-               restored only the list-click number would lose every browser open. */
-            uses: deleted.uses,
-            openCount: deleted.openCount,
             pinned: deleted.pinned,
             hideLabel: deleted.hideLabel,
             icon: deleted.icon,
@@ -5755,7 +7020,7 @@ function removeBookmark(bookmark) {
         state.document = next;
         render();
         saveNow();
-        announce(`Restored ${labelOf(deleted)}`);
+        announce(t("Restored ${labelOf(deleted)}", ['Restored ', ''], [labelOf(deleted)]));
       } catch (error) {
         announce(clean(error.message));
       }
@@ -5812,7 +7077,7 @@ async function fetchMissingIcons({ announceDone = true, explicit = false } = {})
 
   const missing = state.document.bookmarks.filter((bookmark) => !bookmark.icon);
   if (missing.length === 0) {
-    if (announceDone) announce('Every bookmark already has an icon.');
+    if (announceDone) announce(t('Every bookmark already has an icon.'));
     return 0;
   }
 
@@ -5846,8 +7111,8 @@ async function fetchMissingIcons({ announceDone = true, explicit = false } = {})
     if (announceDone) {
       announce(
         candidates.length === 0 && byHost.size > 0
-          ? 'The remaining hosts were asked recently and had no icon. Try again after a week, or remove the bookmark.'
-          : 'No hosts to ask for an icon.'
+          ? t('The remaining hosts were asked recently and had no icon. Try again after a week, or remove the bookmark.')
+          : t('No hosts to ask for an icon.')
       );
     }
     return 0;
@@ -5931,8 +7196,8 @@ async function fetchMissingIcons({ announceDone = true, explicit = false } = {})
       const left = state.document.bookmarks.filter((bookmark) => !bookmark.icon).length;
       announce(
         left === 0
-          ? `Added ${added} icon${added === 1 ? '' : 's'}.`
-          : `Added ${added} icon${added === 1 ? '' : 's'}. ${left} still ${left === 1 ? 'has' : 'have'} no icon: the host did not answer or has none.`
+          ? t("Added ${added} icon${added === 1 ? '' : 's'}.", ['Added ', ' icon', '.'], [added, added === 1 ? '' : 's'])
+          : t("Added ${added} icon${added === 1 ? '' : 's'}. ${left} still ${left === 1 ? 'has' : 'have'} no icon: the host did not answer or has none.", ['Added ', ' icon', '. ', ' still ', ' no icon: the host did not answer or has none.'], [added, added === 1 ? '' : 's', left, left === 1 ? 'has' : 'have'])
       );
     }
     return added;
@@ -5955,7 +7220,7 @@ async function removeAllIcons() {
   localIcons = { icons: {}, collected: {}, tries: {} };
   await iconStore.clear();
   render();
-  announce('Icons removed.');
+  announce(t('Icons removed.'));
 }
 
 function openEditModal(bookmark) {
@@ -5965,7 +7230,7 @@ function openEditModal(bookmark) {
     type: 'text',
     value: normaliseCategory(bookmark.category),
     maxlength: MAX_CATEGORY_LENGTH,
-    placeholder: 'No category',
+    placeholder: t('No category'),
     autocomplete: 'off',
     spellcheck: 'false',
     role: 'combobox',
@@ -5983,7 +7248,6 @@ function openEditModal(bookmark) {
   });
   const categoryCombo = createCategoryCombo(category, categoryMenu);
   const categoryField = el('span', { class: 'category-combo' }, [category, categoryMenu]);
-  const clicks = el('input', { type: 'number', value: String(bookmark.clickCount), min: '0', step: '1' });
   const pinned = el('input', { type: 'checkbox', checked: bookmark.pinned });
   const iconOnly = el('input', { type: 'checkbox', checked: bookmark.hideLabel });
 
@@ -5997,10 +7261,10 @@ function openEditModal(bookmark) {
     role: 'status',
     'aria-live': 'polite'
   });
-  const useTitle = el('button', { class: 'button button-quiet title-hint-action', type: 'button', text: 'Use' });
-  const keepTitle = el('button', { class: 'button button-quiet title-hint-action', type: 'button', text: 'Keep' });
-  useTitle.setAttribute('aria-label', 'Use the new site name');
-  keepTitle.setAttribute('aria-label', 'Keep the current name');
+  const useTitle = el('button', { class: 'button button-quiet title-hint-action', type: 'button', text: t('Use') });
+  const keepTitle = el('button', { class: 'button button-quiet title-hint-action', type: 'button', text: t('Keep') });
+  useTitle.setAttribute('aria-label', t('Use the new site name'));
+  keepTitle.setAttribute('aria-label', t('Keep the current name'));
   const titleHint = el('div', { class: 'title-hint', hidden: true }, [
     titleHintText,
     useTitle,
@@ -6009,13 +7273,13 @@ function openEditModal(bookmark) {
 
   const error = el('p', { class: 'form-error', hidden: true });
 
-  const saveButton = el('button', { class: 'button button-primary', type: 'button', text: 'Save' });
+  const saveButton = el('button', { class: 'button button-primary', type: 'button', text: t('Save') });
   const deleteButton = el('button', {
     class: 'button button-danger',
     type: 'button',
     text: 'Delete'
   });
-  const cancelButton = el('button', { class: 'button button-quiet', type: 'button', text: 'Cancel' });
+  const cancelButton = el('button', { class: 'button button-quiet', type: 'button', text: t('Cancel') });
 
   /* Address → title look-ups for this sheet. `titleSeq` discards an answer that a later address
      overtook; `dismissedAt` remembers a name the person chose to keep so the offer does not come
@@ -6030,14 +7294,14 @@ function openEditModal(bookmark) {
   let sheetClosed = false;
 
   const modal = openModal({
-    title: 'Edit bookmark',
+    title: t('Edit bookmark'),
     body: [
       el('label', { class: 'field' }, [
-        el('span', { class: 'field-label', text: 'Address' }),
+        el('span', { class: 'field-label', text: t('Address') }),
         url
       ]),
       el('label', { class: 'field' }, [
-        el('span', { class: 'field-label', text: 'Name' }),
+        el('span', { class: 'field-label', text: t('Name') }),
         name
       ]),
       titleHint,
@@ -6045,33 +7309,14 @@ function openEditModal(bookmark) {
         el('span', { class: 'field-label', text: 'Category' }),
         categoryField
       ]),
-      el('label', { class: 'field edit-count' }, [
-        /* Only the clicks made from this list are editable; the browser's own opens are counted and mirrored, so
-           they cannot be typed over. */
-        el('span', { class: 'field-label', text: 'Clicks from this list' }),
-        clicks
-      ]),
-      /* The row shows only the sum; this is where the sum is explained — what this device counted and what the
-         other devices that share the vault counted. */
-      el('p', { class: 'field-hint', text: splitSentence(useSplit(bookmark, deviceId())) }),
       /* The switchable row options come before the read-only timeline, so they are reachable without
          scrolling past a long history. */
       el('div', { class: 'edit-options' }, [
-        el('label', { class: 'edit-option' }, [pinned, el('span', { text: 'Pin to the top' })]),
+        el('label', { class: 'edit-option' }, [pinned, el('span', { text: t('Pin to the top') })]),
         el('label', { class: 'edit-option' }, [
           iconOnly,
-          el('span', { text: 'Show as icon only' })
+          el('span', { text: t('Show as icon only') })
         ])
-      ]),
-      /* The timeline that explains when the sum moved. Read-only: a count is changed by using the
-         bookmark, not by editing this list. */
-      el('div', { class: 'activity-block' }, [
-        el('p', { class: 'field-label', text: 'Activity' }),
-        activityList(state.document, {
-          bookmarkId: bookmark.id,
-          limit: 20,
-          label: `Activity for ${labelOf(bookmark)}`
-        })
       ]),
       error
     ],
@@ -6081,6 +7326,7 @@ function openEditModal(bookmark) {
       clearTimeout(titleTimer);
       titleTimer = 0;
       titleSeq += 1;
+      categoryCombo.close();
     }
   });
 
@@ -6139,7 +7385,7 @@ function openEditModal(bookmark) {
           return;
         }
         offeredTitle = label;
-        titleHintText.textContent = `${hostname} calls itself “${label}”.`;
+        titleHintText.textContent = t("${hostname} calls itself “${label}”.", ["", " calls itself “", "”."], [hostname, label]);
         titleHint.hidden = false;
       });
     return lookupRun;
@@ -6194,7 +7440,6 @@ function openEditModal(bookmark) {
           url: url.value,
           name: name.value,
           category: categoryCombo.input.value,
-          clickCount: Number.parseInt(clicks.value, 10),
           pinned: pinned.checked,
           hideLabel: iconOnly.checked
         },
@@ -6208,7 +7453,7 @@ function openEditModal(bookmark) {
       modal.close();
       render();
       saveNow();
-      announce('Saved.');
+      announce(t('Saved.'));
       if (hostChanged) fetchAndStoreIcon(bookmark.id, edited.hostname, { fresh: true });
     } catch (problem) {
       /* An offer beside an address that cannot be saved would only invite a click that fails with it. */
@@ -6216,7 +7461,7 @@ function openEditModal(bookmark) {
       const existing =
         problem?.code === 'DUPLICATE' && problem.existingId ? findBookmark(problem.existingId) : null;
       error.textContent = existing
-        ? `That address is already kept as “${labelOf(existing)}”.`
+        ? t("That address is already kept as “${labelOf(existing)}”.", ["That address is already kept as “", "”."], [labelOf(existing)])
         : clean(problem.message);
       error.hidden = false;
     }
@@ -6326,6 +7571,8 @@ function announceManualPosition(row) {
 }
 
 let manualDrag = null;
+/* A render that arrives while a row is lifted would replace the nodes under the pointer; it waits for the drop. */
+let renderDeferred = false;
 
 function manualReducedMotion() {
   return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
@@ -6467,7 +7714,14 @@ function endManualDrag(commit) {
   window.removeEventListener('pointercancel', onManualPointerCancel);
   window.removeEventListener('keydown', onManualDragKey);
 
-  if (!drag.dragging) return;
+  if (!drag.dragging) {
+    /* A press that never became a drag still held renders back; draw the one that waited. */
+    if (renderDeferred) {
+      renderDeferred = false;
+      render();
+    }
+    return;
+  }
   drag.row.classList.remove('is-dragging');
   list.classList.remove('is-reordering');
   try {
@@ -6509,6 +7763,12 @@ function endManualDrag(commit) {
   };
   window.addEventListener('click', swallow, { capture: true });
   setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 100);
+
+  /* A repaint that asked to happen mid-drag (a poll, a saved visit) is drawn once the list is settled. */
+  if (renderDeferred) {
+    renderDeferred = false;
+    render();
+  }
 }
 
 function onManualPointerDown(event) {
@@ -6648,32 +7908,27 @@ function countLinkVisit(event) {
   if (!bookmark) return;
 
   /* While the collector is counting this browser, the load this click causes is written by the extension as this
-     device's open; a click written beside it would count one visit twice. With no collector, the click is the only
-     count there is. */
+     device's visit; with nothing counting it, the page writes one itself. Either way a visit is a row, never a count. */
   const counting = collectedSnapshot?.policy?.enabled === true;
-  state.document = counting
-    ? recordOpenHere(state.document, bookmark.id, deviceId(), Date.now)
-    : recordClick(state.document, bookmark.id, Date.now, { device: deviceId() });
-  /* The row shows uses, not list clicks: a bookmark opened twice in the browser reads three
-     uses after a click here, and writing the click count alone would make the number fall on
-     screen until the next render. */
-  const counter = row.querySelector('.clicks');
-  const clicked = findBookmark(bookmark.id);
-  if (counter && clicked) {
-    const split = useSplit(clicked, deviceId());
-    counter.textContent = String(split.total);
-    counter.setAttribute('aria-label', splitLabel(split));
-  }
 
   /* The browser has the page; the filtered list behind it is no longer being read. */
   scheduleSearchClear();
 
   const reorder = sortInput.value === 'clicks' || sortInput.value === 'lastClicked';
-  setTimeout(() => {
+  const done = () => {
     if (reorder && state.document) render();
-  }, 900);
+    else if (row.isConnected) {
+      const counter = row.querySelector('.clicks');
+      const total = visitCountFor(bookmark.url);
+      if (counter) {
+        counter.textContent = String(total);
+        counter.setAttribute('aria-label', `${total} ${total === 1 ? t('visit') : t('visits')}`);
+      }
+    }
+  };
 
-  saveNow();
+  if (counting) setTimeout(done, 900);
+  else void recordManualVisit(bookmark.url).then(done);
 }
 
 /* One right-click can arrive as both `contextmenu` and `auxclick`, in either order. Count it once: the next press
@@ -6708,38 +7963,35 @@ async function exportSealedBackup() {
   await saveNow();
   if (!state.sealed) {
     track('bm:export_failed', 'not_saved');
-    announce('The vault has not been saved yet.');
+    announce(t('The vault has not been saved yet.'));
     return;
   }
-  const envelope = exportSealed(state.sealed);
+  /* The collected history rides in its own sealed box under the same key, so one file restores both halves of this
+     browser profile and nothing about it is readable without the phrase. */
+  const history = await profileHistory();
+  const historyBox = await sealHistory(state.key, history, state.accountId);
+  const envelope = exportSealedProfile(state.sealed, historyBox);
   download(`bookmarks-backup-${today()}.json`, JSON.stringify(envelope, null, 2), 'application/json');
   track('bm:export', 'sealed');
-  announce('Sealed backup downloaded.');
+  announce(t('Sealed backup downloaded.'));
 }
 
 async function exportPlainFile() {
   /* The same list the sealed copy carries: pictures and the local log are this device's, and a plain file that carried
-     them would be several times larger for data a browser has no use for. */
+     them would be several times larger for data a browser has no use for. The collected history still rides beside
+     the document: a plain backup that left it out was only half a backup. */
   const document = documentForSeal(state.document);
-
-  /* The collected list lives in the extension, not the vault, so it is fetched fresh when the extension answers. An
-     older extension that does not know the backup message still has its last snapshot on the page; a browser with no
-     extension has neither and gets a vault-only file, exactly as before. */
-  let collected;
-  const reply = await collectorBridge.backup();
-  if (reply?.ok === true && Array.isArray(reply.items)) collected = reply.items;
-  else if (Array.isArray(collectedSnapshot?.items)) collected = collectedSnapshot.items;
-
-  const envelope = exportPlain(document, Date.now, collected);
+  const history = await profileHistory();
+  const envelope = exportPlainProfile(document, history);
   download(`bookmarks-${today()}.json`, JSON.stringify(envelope, null, 2), 'application/json');
   track('bm:export', 'plain');
-  announce('Plain export downloaded. It is not encrypted.');
+  announce(t('Plain export downloaded. It is not encrypted.'));
 }
 
 function exportBrowserFile() {
   download(`bookmarks-${today()}.html`, exportBrowserBookmarks(state.document), 'text/html');
   track('bm:export', 'html');
-  announce('Browser bookmark file downloaded.');
+  announce(t('Browser bookmark file downloaded.'));
 }
 
 async function handleImport({ onFilePicked } = {}) {
@@ -6757,7 +8009,7 @@ async function handleImport({ onFilePicked } = {}) {
   if (file.size > MAX_IMPORT_BYTES) {
     importFlowOpen = false;
     track('bm:import_failed', 'too_large');
-    announce('That file is too large to import; nothing was read.', { duration: 6000 });
+    announce(t('That file is too large to import; nothing was read.'), { duration: 6000 });
     return;
   }
 
@@ -6778,14 +8030,19 @@ async function handleImport({ onFilePicked } = {}) {
   /* The file's reader already drops an entry it cannot open; the whole document it built is read
      through the same rule once more, so a file cannot reach the list through a reader that ever
      grows laxer than `normalizeUrl`. */
-  const { document: parsedDocument, dropped } = sanitizeDocument(parsed.document);
+  const { document: parsedDocument, dropped } = await readDocument(parsed.document);
   const collected = Array.isArray(parsed.collected) ? parsed.collected : [];
+  const history = parsed.history ?? normalizeHistory(null);
+  const historyVisits = history.visits.length + history.extension.visits.length;
+  const historyEarlier = history.earlier.length + history.extension.earlier.length;
+  const historyCount = historyVisits + historyEarlier;
+  const fileCollected = collected.length + historyCount;
 
-  if (parsedDocument.bookmarks.length === 0 && collected.length === 0) {
+  if (parsedDocument.bookmarks.length === 0 && fileCollected === 0) {
     importFlowOpen = false;
     track('bm:import_failed', 'empty');
     announce(
-      `Nothing in that file could be imported.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}`,
+      t("Nothing in that file could be imported.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}", ['Nothing in that file could be imported.', ''], [dropped > 0 ? ` ${droppedSentence(dropped)}` : '']),
       { duration: 5000 }
     );
     return;
@@ -6802,14 +8059,8 @@ async function handleImport({ onFilePicked } = {}) {
   const unreadable = parsed.statistics.skipped ?? 0;
   /* Nothing was wrong with these entries: the vault has no room. Said apart from `unreadable`, because "could not be
      read" about a perfectly good address sends the reader looking for a fault in their file. */
-  const overCap = parsed.statistics.overCap ?? 0;
-  if (overCap > 0) track('bm:import_failed', 'cap');
-  /* What the file held, not what survived it: a 1,000-line file reported as holding 500 was the sentence that made
-     this dialog contradict itself. */
-  const held = Math.max(parsed.statistics.seen ?? 0, incoming.length + unreadable + overCap);
-  /* The ceiling counts distinct addresses, and a repeat is not another address. "100 of 620 do not fit" described a
-     file whose twentieth line was the first one again. */
-  const placeable = Math.max(0, held - repeats.length - unreadable);
+  /* What the file held, not what survived it. */
+  const held = Math.max(parsed.statistics.seen ?? 0, incoming.length + unreadable);
   /* One line per address in the example, however many times the file repeated it. */
   const repeatUrls = [...new Set(repeats.map((repeat) => repeat.url).filter(Boolean))];
 
@@ -6824,14 +8075,14 @@ async function handleImport({ onFilePicked } = {}) {
     }
 
     const modal = openModal({
-      title: 'Import bookmarks',
+      title: t('Import bookmarks'),
       body: [
         el('p', {
           class: 'modal-note',
           text:
-            held === 0 && collected.length > 0
-              ? `That file holds ${collected.length} collected ${collected.length === 1 ? 'link' : 'links'} and no bookmarks.`
-              : `That file holds ${held} bookmark${held === 1 ? '' : 's'}.`
+            held === 0 && fileCollected > 0
+              ? t("That file holds ${fileCollected} collected ${fileCollected === 1 ? 'link' : 'links'} and no bookmarks.", ['That file holds ', ' collected ', ' and no bookmarks.'], [fileCollected, fileCollected === 1 ? t('link') : t('links')])
+              : t("That file holds ${held} bookmark${held === 1 ? '' : 's'}.", ["That file holds "," bookmark","."], [held, held === 1 ? '' : 's'])
         }),
         ...(held === 0
           ? []
@@ -6840,19 +8091,19 @@ async function handleImport({ onFilePicked } = {}) {
                 class: 'modal-note',
                 text:
                   repeats.length === 0
-                    ? 'No repeats inside the file.'
-                    : `${repeats.length} of them ${repeats.length === 1 ? 'is' : 'are'} the same site twice, so ${repeats.length === 1 ? 'it is' : 'they are'} kept once: ${repeatUrls
+                    ? t('No repeats inside the file.')
+                    : t("${repeats.length} of them ${repeats.length === 1 ? 'is' : 'are'} the same site twice, so ${repeats.length === 1 ? 'it is' : 'they are'} kept once: ${repeatUrls .slice(0, 2) .join(', ')}${repeatUrls.length > 2 ? ', …' : ''}.", [""," of them "," the same site twice, so "," kept once: ","","."], [repeats.length, repeats.length === 1 ? 'is' : 'are', repeats.length === 1 ? 'it is' : 'they are', repeatUrls
                         .slice(0, 2)
-                        .join(', ')}${repeatUrls.length > 2 ? ', …' : ''}.`
+                        .join(', '), repeatUrls.length > 2 ? ', …' : ''])
               }),
               el('p', {
                 class: 'modal-note',
                 text:
                   alreadyHere === 0
-                    ? 'None of them are in this vault yet.'
+                    ? t('None of them are in this vault yet.')
                     : fresh === 0
-                      ? `All ${alreadyHere} are already in this vault — nothing new to add.`
-                      : `${alreadyHere} ${alreadyHere === 1 ? 'is' : 'are'} already in this vault; Merge keeps your copy and adds the other ${fresh}.`
+                      ? t("All ${alreadyHere} are already in this vault — nothing new to add.", ["All "," are already in this vault — nothing new to add."], [alreadyHere])
+                      : t("${alreadyHere} ${alreadyHere === 1 ? 'is' : 'are'} already in this vault; Merge keeps your copy and adds the other ${fresh}.", [""," "," already in this vault; Merge keeps your copy and adds the other ","."], [alreadyHere, alreadyHere === 1 ? 'is' : 'are', fresh])
               })
             ]),
         ...(collected.length === 0
@@ -6860,7 +8111,19 @@ async function handleImport({ onFilePicked } = {}) {
           : [
               el('p', {
                 class: 'modal-note',
-                text: `It also holds ${collected.length} collected ${collected.length === 1 ? 'link' : 'links'}. They go back to the collected list, not the vault.`
+                text: t("It also holds ${collected.length} collected ${collected.length === 1 ? 'link' : 'links'}. They go back to the collected list, not the vault.", ['It also holds ', ' collected ', '. They go back to the collected list, not the vault.'], [collected.length, collected.length === 1 ? t('link') : t('links')])
+              })
+            ]),
+        ...(historyCount === 0
+          ? []
+          : [
+              el('p', {
+                class: 'modal-note',
+                text: t(
+                  "It also holds ${historyVisits} collected ${historyVisits === 1 ? 'visit' : 'visits'} and ${historyEarlier} earlier ${historyEarlier === 1 ? 'count' : 'counts'}. They go back to the collected list, not the vault.",
+                  ['It also holds ', ' collected ', ' and ', ' earlier ', '. They go back to the collected list, not the vault.'],
+                  [historyVisits, historyVisits === 1 ? t('visit') : t('visits'), historyEarlier, historyEarlier === 1 ? t('count') : t('counts')]
+                )
               })
             ]),
         ...(unreadable === 0
@@ -6868,39 +8131,31 @@ async function handleImport({ onFilePicked } = {}) {
           : [
               el('p', {
                 class: 'modal-note',
-                text: `${unreadable} in that file ${unreadable === 1 ? 'is not an address this vault can hold' : 'are not addresses this vault can hold'} — only http and https links are kept, so ${unreadable === 1 ? 'it is' : 'they are'} left out.`
-              })
-            ]),
-        ...(overCap === 0
-          ? []
-          : [
-              el('p', {
-                class: 'modal-note',
-                text: `A vault holds at most ${MAX_BOOKMARKS} bookmarks, so ${overCap} of ${placeable} do not fit and are left out.`
+                text: t("${unreadable} in that file ${unreadable === 1 ? 'is not an address this vault can hold' : 'are not addresses this vault can hold'} — only http and https links are kept, so ${unreadable === 1 ? 'it is' : 'they are'} left out.", ['', ' in that file ', ' — only http and https links are kept, so ', ' left out.'], [unreadable, unreadable === 1 ? 'is not an address this vault can hold' : 'are not addresses this vault can hold', unreadable === 1 ? 'it is' : 'they are'])
               })
             ]),
         el('p', {
           class: 'modal-note',
-          text: 'Merge keeps what this vault already has. Replace discards it and keeps only the file.'
+          text: t('Merge keeps what this vault already has. Replace discards it and keeps only the file.')
         })
       ],
       actions: [
         el('button', {
           class: 'button button-quiet',
           type: 'button',
-          text: 'Cancel',
+          text: t('Cancel'),
           onclick: () => finish(null)
         }),
         el('button', {
           class: 'button button-danger',
           type: 'button',
-          text: 'Replace',
+          text: t('Replace'),
           onclick: () => finish('replace')
         }),
         el('button', {
           class: 'button button-primary',
           type: 'button',
-          text: 'Merge',
+          text: t('Merge'),
           onclick: () => finish('merge')
         })
       ],
@@ -6921,14 +8176,14 @@ async function handleImport({ onFilePicked } = {}) {
   if (choice === 'replace') {
     if (state.document.bookmarks.length > 0) {
       const sure = await askModal({
-        title: 'Replace this vault?',
+        title: t('Replace this vault?'),
         body: [
           el('p', {
             class: 'modal-note',
-            text: 'Every bookmark currently in this vault is removed and replaced by the file, along with the counts and count activity this vault holds. This cannot be undone except from a backup.'
+            text: t('Every bookmark currently in this vault is removed and replaced by the file, along with the counts and count activity this vault holds. This cannot be undone except from a backup.')
           })
         ],
-        confirmLabel: 'Replace everything',
+        confirmLabel: t('Replace everything'),
         danger: true
       });
       if (!sure) {
@@ -6955,30 +8210,61 @@ async function handleImport({ onFilePicked } = {}) {
      restore there would lose the rows from a file that has them. */
   let restoreReply;
   if (collected.length > 0) restoreReply = await collectorBridge.restore(collected);
+  let restoredHistory = null;
+  if (historyCount > 0) {
+    try {
+      restoredHistory = await restoreHistory(history);
+    } catch {
+      restoredHistory = null;
+    }
+  }
   if (collectorPresent || restoreReply?.ok === true) pushCollectorPolicy();
-  if (restoreReply?.ok === true) await loadCollected();
+  if (restoreReply?.ok === true || restoredHistory) await loadCollected();
 
   const bookmarkCount = parsedDocument.bookmarks.length;
   let message =
     bookmarkCount > 0
-      ? `Imported ${bookmarkCount} bookmarks.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}`
-      : 'No bookmarks in that file.';
+      ? t("Imported ${parsedDocument.bookmarks.length} bookmarks.${dropped > 0 ? ` ${droppedSentence(dropped)}` : ''}", ["Imported "," bookmarks.",""], [bookmarkCount, dropped > 0 ? ` ${droppedSentence(dropped)}` : ''])
+      : t('No bookmarks in that file.');
   if (collected.length > 0) {
     const counts = restoreReply?.ok === true ? restoreReply.counts : null;
     const valid =
       counts &&
-      ['added', 'merged', 'skipped'].every((key) => Number.isInteger(counts[key]) && counts[key] >= 0);
+      ['added', 'merged', 'skipped'].every((key) => Number.isInteger(counts[key]) && counts[key] >= 0) &&
+      (counts.duplicate === undefined || (Number.isInteger(counts.duplicate) && counts.duplicate >= 0));
     if (valid) {
       const accepted = counts.added + counts.merged;
-      message += ` Restored ${accepted} collected ${accepted === 1 ? 'link' : 'links'}.`;
-      if (counts.skipped > 0) message += ` ${counts.skipped} could not be read.`;
+      const duplicate = Number.isInteger(counts.duplicate) && counts.duplicate >= 0 ? counts.duplicate : 0;
+      if (accepted > 0) message += t(" Restored ${accepted} collected ${accepted === 1 ? 'link' : 'links'}.", [' Restored ', ' collected ', '.'], [accepted, accepted === 1 ? t('link') : t('links')]);
+      if (duplicate > 0) {
+        message += accepted > 0
+          ? t(' ${duplicate} already here.', [' ', ' already here.'], [duplicate])
+          : duplicate === 1
+            ? t(' That collected link is already here.')
+            : t(' Those ${duplicate} collected links are already here.', [' Those ', ' collected links are already here.'], [duplicate]);
+      }
+      if (counts.skipped > 0) message += t(' ${counts.skipped} could not be read.', [' ', ' could not be read.'], [counts.skipped]);
+      if (accepted === 0 && duplicate === 0 && counts.skipped === 0) message += t(' No collected links were in that file.');
     } else if (collectorOutdated || restoreReply?.error === 'refused') {
-      message += ` ${collected.length} collected links were not restored — update the extension, then import the file again.`;
+      message += t(' ${collected.length} collected links were not restored — update the extension, then import the file again.', [' ', ' collected links were not restored — update the extension, then import the file again.'], [collected.length]);
     } else {
-      message += ` ${collected.length} collected links were not restored — install the extension, then import the file again.`;
+      message += t(' ${collected.length} collected links were not restored — install the extension, then import the file again.', [' ', ' collected links were not restored — install the extension, then import the file again.'], [collected.length]);
     }
   }
-  announce(message, { duration: collected.length > 0 ? 8000 : undefined });
+  if (restoredHistory) {
+    const accepted = restoredHistory.added;
+    const duplicate = restoredHistory.duplicate;
+    if (accepted > 0) message += t(" Restored ${accepted} collected ${accepted === 1 ? 'link' : 'links'}.", [' Restored ', ' collected ', '.'], [accepted, accepted === 1 ? t('link') : t('links')]);
+    if (duplicate > 0) {
+      message += accepted > 0
+        ? t(' ${duplicate} already here.', [' ', ' already here.'], [duplicate])
+        : duplicate === 1
+          ? t(' That collected link is already here.')
+          : t(' Those ${duplicate} collected links are already here.', [' Those ', ' collected links are already here.'], [duplicate]);
+    }
+    if (restoredHistory.skipped > 0) message += t(' ${counts.skipped} could not be read.', [' ', ' could not be read.'], [restoredHistory.skipped]);
+  }
+  announce(message, { duration: collected.length > 0 || historyCount > 0 ? 8000 : undefined });
 
   /* An imported file carries no icons of its own, and the rows keep their letters. Asking here
      would name every host in the file to the server, one request at a time, for a list the person
@@ -7013,20 +8299,20 @@ function promptForSyncPhrase() {
     const confirm = el('button', {
       class: 'button button-primary',
       type: 'button',
-      text: 'Turn on sync'
+      text: t('Turn on sync')
     });
-    const cancel = el('button', { class: 'button button-quiet', type: 'button', text: 'Cancel' });
+    const cancel = el('button', { class: 'button button-quiet', type: 'button', text: t('Cancel') });
 
     let settled = false;
     const modal = openModal({
-      title: 'Turn on sync',
+      title: t('Turn on sync'),
       body: [
         el('p', {
           class: 'modal-note',
-          text: 'Enter the phrase once so this device can complete the sign-in. It is not stored on the server; what stays in this browser is a key that signs in, not the secret itself.'
+          text: t('Enter the phrase once so this device can complete the sign-in. It is not stored on the server; what stays in this browser is a key that signs in, not the secret itself.')
         }),
         el('label', { class: 'field' }, [
-          el('span', { class: 'field-label', text: 'Your phrase' }),
+          el('span', { class: 'field-label', text: t('Your phrase') }),
           phrase
         ]),
         error
@@ -7044,7 +8330,7 @@ function promptForSyncPhrase() {
     confirm.addEventListener('click', async () => {
       error.hidden = true;
       confirm.disabled = true;
-      confirm.textContent = 'Checking…';
+      confirm.textContent = t('Checking…');
       const typed = phrase.value;
       clearPhraseField(phrase);
       try {
@@ -7053,7 +8339,7 @@ function promptForSyncPhrase() {
           kdf: state.kdf
         });
         if (accountId !== state.accountId) {
-          throw new Error('That phrase does not match this vault.');
+          throw new Error(t('That phrase does not match this vault.'));
         }
         settled = true;
         resolve({ serverId, authKey, proofKey, proofKeyText, proofAlg });
@@ -7062,7 +8348,7 @@ function promptForSyncPhrase() {
         error.textContent = clean(problem.message);
         error.hidden = false;
         confirm.disabled = false;
-        confirm.textContent = 'Turn on sync';
+        confirm.textContent = t('Turn on sync');
       }
     });
   });
@@ -7078,9 +8364,9 @@ function openSettings() {
   const missingIcons = state.document.bookmarks.filter((bookmark) => !bookmark.icon).length;
 
   const sizeSelect = el('select', {}, [
-    el('option', { value: 'small', text: 'Small' }),
-    el('option', { value: 'medium', text: 'Medium' }),
-    el('option', { value: 'large', text: 'Large' })
+    el('option', { value: 'small', text: t('Small') }),
+    el('option', { value: 'medium', text: t('Medium') }),
+    el('option', { value: 'large', text: t('Large') })
   ]);
   sizeSelect.value = currentSize;
   sizeSelect.addEventListener('change', () => {
@@ -7098,15 +8384,15 @@ function openSettings() {
   ];
   /* The saved key stays the option's value; the words are the name a person reads. */
   const THEME_LABELS = {
-    current: 'Current',
-    amber: 'Amber',
-    teal: 'Teal',
-    charcoal: 'Charcoal',
-    greenish: 'Greenish',
-    colorful: 'Colorful',
-    sunset: 'Sunset',
-    nord: 'Nord',
-    cyberpunk: 'Cyberpunk'
+    current: t('Current'),
+    amber: t('Amber'),
+    teal: t('Teal'),
+    charcoal: t('Charcoal'),
+    greenish: t('Greenish'),
+    colorful: t('Colorful'),
+    sunset: t('Sunset'),
+    nord: t('Nord'),
+    cyberpunk: t('Cyberpunk')
   };
   const themeSelect = el('select', {}, THEMES.map((name) => el('option', { value: name, text: THEME_LABELS[name] })));
   themeSelect.value = THEMES.includes(document.documentElement.dataset.theme)
@@ -7142,7 +8428,7 @@ function openSettings() {
   const savedTick = (row) => {
     if (!row) return;
     row.classList.add('just-saved');
-    const tick = el('span', { class: 'settings-saved', text: 'Saved' });
+    const tick = el('span', { class: 'settings-saved', text: t('Saved') });
     row.append(tick);
     setTimeout(() => {
       tick.remove();
@@ -7152,7 +8438,9 @@ function openSettings() {
 
   /* A heading names a group; a heading that also names its pane is how two panes can both have a "Danger" group. */
   const heading = (text, pane = '') => {
-    const node = el('h3', { class: 'settings-heading', text });
+    /* Translated for the reader, while the English heading stays the grouping key. */
+    const node = el('h3', { class: 'settings-heading', text: t(text) });
+    node.dataset.heading = text;
     if (pane !== '') node.dataset.pane = pane;
     return node;
   };
@@ -7172,7 +8460,7 @@ function openSettings() {
       autocomplete: 'off',
       spellcheck: false,
       inputmode: 'text',
-      'aria-label': 'Invite code',
+      'aria-label': t('Invite code'),
       'aria-describedby': 'invite-code-hint',
       value: state.invite
     });
@@ -7180,7 +8468,7 @@ function openSettings() {
     const button = el('button', {
       class: 'button button-primary settings-invite-use',
       type: 'button',
-      text: 'Use this code'
+      text: t('Use this code')
     });
 
     const use = async () => {
@@ -7204,7 +8492,7 @@ function openSettings() {
       forgetInvite();
       field.value = '';
       if (settingsOpen()) repaintSettings();
-      announce('Sync is on for this vault.');
+      announce(t('Sync is on for this vault.'));
     };
 
     button.addEventListener('click', use);
@@ -7219,13 +8507,13 @@ function openSettings() {
       'div',
       { class: 'settings-item settings-control settings-invite', 'data-setting': 'sync-invite' },
       [
-        el('strong', { text: 'Invite code' }),
+        el('strong', { text: t('Invite code') }),
         field,
         button,
         el('span', {
           class: 'settings-invite-hint',
           id: 'invite-code-hint',
-          text: 'This is a code, not the phrase, and it is spent once used.'
+          text: t('This is a code, not the phrase, and it is spent once used.')
         })
       ]
     );
@@ -7273,68 +8561,6 @@ function openSettings() {
     return button;
   };
 
-  const askForRule = async ({ title, fieldLabel, placeholder, options, selectLabel, confirmLabel }) => {
-    const field = el('input', { type: 'text', placeholder, 'aria-label': fieldLabel });
-    /* The select has no visible label of its own — the dialog title is the question — so it carries
-       the same kind of name the field does, instead of being announced as "combo box" and nothing. */
-    const select = el('select', { 'aria-label': selectLabel }, options.map(([value, text]) => el('option', { value, text })));
-    const sure = await askModal({ title, body: [field, select], confirmLabel });
-    if (!sure) return null;
-
-    const value = field.value.trim().toLowerCase();
-    if (value === '') return null;
-    return { value, choice: select.value };
-  };
-
-  async function addSiteRule() {
-    /* The dialog can open over Settings; closing the page first cleared its route, so saving a rule dropped the person
-       on the vault pane (or the list) instead of the pane the rule belongs to. */
-    const answer = await askForRule({
-      title: 'Record a site differently',
-      fieldLabel: 'Site',
-      placeholder: 'youtube.com',
-      options: [
-        ['hosts', 'One row per hostname'],
-        ['domains', 'One row for the whole site'],
-        ['segments', 'One row per section (a profile, a repository)'],
-        ['addresses', 'Every page']
-      ],
-      selectLabel: 'How to record this site',
-      confirmLabel: 'Save'
-    });
-    if (answer === null) return;
-
-    const rule = { site: answer.value, level: answer.choice };
-    /* A repository is the one section that needs two parts; every other slice keeps the first. The site is
-       compared by its labels rather than by a suffix, so a host that merely ends with the name is not it. */
-    if (answer.choice === 'segments') rule.depth = isRepositoryHost(answer.value) ? 2 : 1;
-    setCollectorPrefs({
-      sites: [...collector.sites.filter((entry) => entry.site !== answer.value), rule]
-    });
-    repaintSettings();
-  }
-
-  async function addExclusion() {
-    const answer = await askForRule({
-      title: 'Never collect this',
-      fieldLabel: 'Site, hostname or path',
-      placeholder: 'bank.example',
-      options: [
-        ['site', 'The site and every subdomain'],
-        ['host', 'Exactly this hostname'],
-        ['path', 'This hostname and this path']
-      ],
-      selectLabel: 'What to exclude',
-      confirmLabel: 'Exclude'
-    });
-    if (answer === null) return;
-
-    setCollectorPrefs({
-      exclude: [...collector.exclude, { scope: answer.choice, value: answer.value }]
-    });
-    repaintSettings();
-  }
-
   /* A fact about the account, not an action: no press, and a dash where the vault has no such
      moment. Both are read on this device's clock, so the hour is the hour the owner sees. The
      value element is kept so it can be filled when the account answers later. */
@@ -7365,30 +8591,30 @@ function openSettings() {
      the sealed copy this device is holding right now. */
   const sealedCopyState = () => {
     const bytes = state.sealed?.ct?.length;
-    if (!Number.isInteger(bytes) || bytes <= 0) return { text: 'Not saved yet', warning: '', percent: null };
-    const size = `${bytes.toLocaleString('en-US')} characters`;
+    if (!Number.isInteger(bytes) || bytes <= 0) return { text: t('Not saved yet'), warning: '', percent: null };
+    const size = t("${bytes.toLocaleString('en-US')} characters", ['', ' characters'], [bytes.toLocaleString('en-US')]);
     if (!Number.isInteger(capChars) || capChars <= 0) {
-      return { text: `${size} · on this device`, warning: '', percent: null };
+      return { text: t("${size} · on this device", ['', ' · on this device'], [size]), warning: '', percent: null };
     }
     const percent = Math.round((bytes / capChars) * 100);
     const remaining = Math.max(0, capChars - bytes);
     const warning =
       percent >= 100
-        ? 'Cloud copy is full. New changes stay on this device until space is freed.'
+        ? t('Cloud copy is full. New changes stay on this device until space is freed.')
         : percent >= 90
-          ? `Only ${remaining.toLocaleString('en-US')} characters left before the cloud copy is full.`
+          ? t("Only ${remaining.toLocaleString('en-US')} characters left before the cloud copy is full.", ['Only ', ' characters left before the cloud copy is full.'], [remaining.toLocaleString('en-US')])
           : percent >= 80
-            ? `${percent}% of the cloud copy limit is used.`
+            ? t("${percent}% of the cloud copy limit is used.", ['', '% of the cloud copy limit is used.'], [percent])
             : '';
     return {
-      text: `${size} · ${percent}% of ${capChars.toLocaleString('en-US')}`,
+      text: t("${size} · ${percent}% of ${capChars.toLocaleString('en-US')}", ['', ' · ', '% of ', ''], [size, percent, capChars.toLocaleString('en-US')]),
       warning,
       percent
     };
   };
   const sealedCopyStateNow = sealedCopyState();
   const sealedCopyRow = el('div', { class: 'settings-item settings-stamp' }, [
-    el('strong', { text: 'Sealed copy' }),
+    el('strong', { text: t('Sealed copy') }),
     el('span', { text: sealedCopyStateNow.text }),
     sealedCopyStateNow.warning
       ? el('span', { class: 'settings-warn', role: 'status', text: sealedCopyStateNow.warning })
@@ -7400,23 +8626,23 @@ function openSettings() {
   const accountStamps =
     syncEnabled() || vaultCreatedAt || lastActivityAt
       ? [
-          stampRow('Vault created', () => vaultCreatedAt),
-          stampRow('Last activity', () => lastActivityAt)
+          stampRow(t('Vault created'), () => vaultCreatedAt),
+          stampRow(t('Last activity'), () => lastActivityAt)
         ]
       : [];
 
   const bodyNodes = [
       el('p', {
         class: 'modal-note',
-        text: 'Sync keeps a sealed copy on the server. Your local vault never expires.'
+        text: t('Sync keeps a sealed copy on the server. Your local vault never expires.')
       }),
-      heading('Account'),
+      heading(t('Account')),
       el('div', { class: 'settings-list' }, [
         ...accountStamps,
         (() => {
           const link = el('a', { class: 'settings-item settings-stamp guide-link', href: '/docs/start', target: '_blank', rel: 'noopener' }, [
-            el('strong', { text: 'Guide' }),
-            el('span', { text: 'How the vault, the collected list, the rules and sync work.' })
+            el('strong', { text: t('Guide') }),
+            el('span', { text: t('How the vault, the collected list, the rules and sync work.') })
           ]);
           return link;
         })(),
@@ -7425,15 +8651,15 @@ function openSettings() {
            no cap to compare with. */
         sealedCopyRow
       ]),
-      heading('Appearance'),
+      heading(t('Appearance')),
       el('div', { class: 'settings-list' }, [
         el('label', { class: 'settings-item settings-control settings-choice' }, [
-          el('strong', { text: 'Text size' }),
-          el('span', { text: 'How large bookmark names and addresses read.' }),
+          el('strong', { text: t('Text size') }),
+          el('span', { text: t('How large bookmark names and addresses read.') }),
           sizeSelect
         ]),
         el('label', { class: 'settings-item settings-control settings-choice' }, [
-          el('strong', { text: 'Theme' }),
+          el('strong', { text: t('Theme') }),
           (() => {
             /* Three dots borrowed from the applied palette: they repaint with the theme, so the sentence
                shows which colours it is talking about without adding another control. */
@@ -7443,53 +8669,43 @@ function openSettings() {
               el('i', { class: 'theme-swatch-dot' })
             ]);
             const hint = el('span', { class: 'settings-choice-hint' }, [swatch]);
-            hint.append('The palette this device uses. Saved on this device.');
+            hint.append(t('The palette this device uses. Saved on this device.'));
             return hint;
           })(),
           themeSelect
         ])
       ]),
-      heading('Export'),
+      heading(t('Export')),
       el('div', { class: 'settings-list' }, [
         /* Settings is a page now, not a sheet: closing it after a download threw the reader back to the list for no
            reason, and the file was already on its way. Import still closes it, because the list underneath is the
            thing that changed. */
-        item('Sealed backup', 'Encrypted. Restores with the same phrase.', async () => {
+        item(t('Sealed backup'), t('Encrypted. Restores with the same phrase.'), async () => {
           await exportSealedBackup();
-        }, { action: 'Download' }),
-        item('Plain JSON', 'Unencrypted. Bookmarks, settings and collected links, readable by anyone who has the file.', async () => {
+        }, { action: t('Download') }),
+        item(t('Plain JSON'), t('Unencrypted. Bookmarks, settings and collected links, readable by anyone who has the file.'), async () => {
           await exportPlainFile();
-        }, { action: 'Download' }),
-        item('Browser bookmarks', 'An HTML file any browser can import.', () => {
+        }, { action: t('Download') }),
+        item(t('Browser bookmarks'), t('An HTML file any browser can import.'), () => {
           exportBrowserFile();
-        }, { action: 'Download' })
+        }, { action: t('Download') })
       ]),
-      heading('Import'),
+      heading(t('Import')),
       el('div', { class: 'settings-list' }, [
-        item('A JSON or HTML file', 'Your old sites.json, a plain export, or a browser file.', () => {
+        item(t('A JSON or HTML file'), t('Your old sites.json, a plain export, or a browser file.'), () => {
           handleImport({ onFilePicked: () => modal.close() });
-        }, { action: 'Choose file' })
+        }, { action: t('Choose file') })
       ]),
-      heading('Recorded here', 'activity'),
-      el('p', {
-        class: 'modal-note',
-        text: 'Count changes recorded on this device, newest first — the counts sync, these lines do not. A bookmark’s own sheet shows its lines.'
-      }),
-      activityList(state.document, {
-        limit: 20,
-        showBookmark: true,
-        label: 'Recent count activity'
-      }),
-      heading('Collection'),
+      heading(t('Collection')),
       el('div', { class: 'settings-list' }, collectorPresent ? [
         (() => {
           const strong = el('strong', {
-            text: collector.enabled ? 'Collection: on' : 'Collect links on this device'
+            text: collector.enabled ? t('Collection: on') : t('Collect links on this device')
           });
           const detail = el('span', {
             text: collector.enabled
-              ? 'Counting addresses on this device. Add one to keep it in the vault.'
-              : 'Off by default. Nothing leaves this browser.'
+              ? t('Counting addresses on this device. Add one to keep it in the vault.')
+              : t('Off by default. Nothing leaves this browser.')
           });
           const box = el('input', { type: 'checkbox' });
           box.checked = collector.enabled;
@@ -7501,25 +8717,44 @@ function openSettings() {
 
           box.addEventListener('change', () => {
             setCollectorPrefs({ enabled: box.checked });
-            strong.textContent = box.checked ? 'Collection: on' : 'Collect links on this device';
+            strong.textContent = box.checked ? t('Collection: on') : t('Collect links on this device');
             detail.textContent = box.checked
-              ? 'Counting addresses on this device. Add one to keep it in the vault.'
-              : 'Off by default. Nothing leaves this browser.';
+              ? t('Counting addresses on this device. Add one to keep it in the vault.')
+              : t('Off by default. Nothing leaves this browser.');
             savedTick(row);
           });
           return row;
         })(),
-        collectorToggle('Group by domain', 'Show a site and its hostnames as a nested list instead of one ranking.', collector.grouped, (checked) =>
-          setCollectorPrefs({ grouped: checked })
+        collectorChoice(
+          t('Show collected links as'),
+          [
+            ['pages', t('Domains, subdomains and pages')],
+            ['hosts', t('Domains and subdomains')],
+            ['domains', t('Domains only')]
+          ],
+          collector.level,
+          (value) => setCollectorPrefs({ level: value })
+        ),
+        collectorChoice(
+          t('Keep collected links for'),
+          [
+            ['7', t('A week')],
+            ['30', t('A month')],
+            ['60', t('Two months')],
+            ['365', t('A year')],
+            ['0', t('Until I clear them')]
+          ],
+          String(collector.retentionDays),
+          (value) => setCollectorPrefs({ retentionDays: Number(value) })
         ),
         (() => {
           const paused = pausedNow > Date.now();
           /* One state, one option: "Not paused" and "Resume now" did the same thing, and both were always offered. */
           const options = [
-            ...(paused ? [['-1', 'Resume now']] : [['0', 'Not paused']]),
-            ['15', 'Pause for 15 minutes'],
-            ['60', 'Pause for 1 hour'],
-            ['1440', 'Pause until tomorrow']
+            ...(paused ? [['-1', t('Resume now')]] : [['0', t('Not paused')]]),
+            ['15', t('Pause for 15 minutes')],
+            ['60', t('Pause for 1 hour')],
+            ['1440', t('Pause until tomorrow')]
           ];
           const select = el('select', {}, options.map(([value, text]) => el('option', { value, text })));
           select.value = paused ? '-1' : '0';
@@ -7527,187 +8762,101 @@ function openSettings() {
             const minutes = Number(select.value);
             if (minutes === 0) {
               setPausedUntil(0);
-              announce('Collecting again.');
+              announce(t('Collecting again.'));
             } else if (minutes === -1) {
               setPausedUntil(0);
-              announce('Collecting again.');
+              announce(t('Collecting again.'));
             } else {
               setPausedUntil(Date.now() + minutes * 60_000);
-              announce(`Paused for ${minutes === 1440 ? 'a day' : `${minutes} minutes`}. Nothing new is counted until then.`);
+              announce(t("Paused for ${minutes === 1440 ? 'a day' : `${minutes} minutes`}. Nothing new is counted until then.", ['Paused for ', '. Nothing new is counted until then.'], [minutes === 1440 ? 'a day' : t("${minutes} minutes", ['', ' minutes'], [minutes])]));
             }
             repaintSettings();
           });
           return el('label', { class: 'settings-item settings-control settings-choice' }, [
-            el('strong', { text: paused ? 'Collection paused' : 'Pause collecting' }),
+            el('strong', { text: paused ? t('Collection paused') : t('Pause collecting') }),
             el('span', {
               text: paused
-                ? `Until ${formatClock(pausedNow)}. The list stays; nothing new is added.`
-                : 'A quiet hour for new visits. What is already collected is untouched.'
+                ? t("Until ${formatClock(pausedNow)}. The list stays; nothing new is added.", ['Until ', '. The list stays; nothing new is added.'], [formatClock(pausedNow)])
+                : t('A quiet hour for new visits. What is already collected is untouched.')
             }),
             select
           ]);
         })(),
         item(
-          'Incognito',
-          incognitoNote ?? 'Checking whether this browser allows the extension in Incognito…',
+          t('Private windows'),
+          incognitoAllowed === true
+            ? t('Allowed: a visit in a private window is counted like any other. To stop, turn off “Allow in private windows” in the browser’s extensions page.')
+            : incognitoAllowed === false
+              ? t('Not counted. To count private-window visits, allow this extension in private windows in the browser’s extensions page (brave://extensions → Details), then reload this page.')
+              : incognitoNote ?? t('Checking whether this browser allows the extension in private windows…'),
           () => {
             modal.close();
             announce(
               incognitoAllowed === true
-                ? 'Incognito is allowed for this extension.'
-                : 'Open brave://extensions (or chrome://extensions) and turn on “Allow in Incognito”.'
+                ? t('Private windows are allowed for this extension.')
+                : t('Open brave://extensions (or chrome://extensions) and turn on “Allow in private windows”.')
             );
           }
         ),
         collectorToggle(
-          'Include private windows',
-          incognitoAllowed === false
-            ? 'This browser does not allow the extension in private windows. Turn on “Allow in Incognito” at brave://extensions, then reload this page.'
-            : 'Off by default. Counts a private-window visit like any other.',
-          collector.includeIncognito,
-          (checked) => setCollectorPrefs({ includeIncognito: checked }),
-          { disabled: incognitoAllowed === false }
+          t('Add collected links to the vault automatically'),
+          t('When the vault is open and unlocked, a new visit is saved here straight away instead of waiting in the browser’s buffer.'),
+          collector.autoAdd,
+          (checked) => setCollectorPrefs({ autoAdd: checked })
         )
       ] : [
         /* Nothing is installed here, so nothing about collection is offered: one row says what this browser is
            missing and where it comes from. */
         collectorOutdated
           ? item(
-              'The extension is out of date',
-              'This page speaks a newer version of the bridge than the extension in this browser. Update “Bookmarks — collected links” from the repository’s releases, then reload this page.',
+              t('The extension is out of date'),
+              t('This page speaks a newer version of the bridge than the extension in this browser. New visits are not saved until it is updated. Open the releases page, update “Bookmarks — collected links”, then reload this page.'),
               () => {
                 modal.close();
-                announce('Update the extension from the repository’s releases, then reload this page.');
+                window.open('/docs/releases', '_blank', 'noopener');
               }
             )
           : item(
-              'No extension in this browser',
-              'Install “Bookmarks — collected links” from the repository’s releases, then reload this page. Until then this vault keeps only what you add by hand.',
+              t('No extension in this browser'),
+              t('Install “Bookmarks — collected links” from the repository’s releases, then reload this page. Until then this vault keeps only what you add by hand.'),
               () => {
                 modal.close();
-                announce('The extension is a separate install: download the release zip, unzip it, and load it unpacked.');
+                announce(t('The extension is a separate install: download the release zip, unzip it, and load it unpacked.'));
               }
             ),
       ]),
       ...(collectorPresent ? [
-        heading('History'),
+        heading(t('History')),
         el('div', { class: 'settings-list' }, [
           item(
-            collector.historyImportedAt ? 'History: already brought in' : 'Bring in this profile’s browsing history',
+            collector.historyImportedAt ? t('History: already brought in') : t('Bring in this profile’s browsing history'),
             collector.historyImportedAt
-              ? `Imported once, on ${collector.historyImportedAt.slice(0, 10)}. New visits keep counting from then on.`
-              : 'One time, and one time only: the extension asks for the history permission on its own page first. The addresses land in the collected list, not in the vault.',
+              ? t("Imported once, on ${collector.historyImportedAt.slice(0, 10)}. New visits keep counting from then on.", ['Imported once, on ', '. New visits keep counting from then on.'], [collector.historyImportedAt.slice(0, 10)])
+              : t('One time, and one time only: the extension asks for the history permission on its own page first. The addresses land in the collected list, not in the vault.'),
             () => {
               modal.close();
               void importProfileHistory();
             }
           )
         ]),
-        heading('Recording rules'),
-        el('div', { class: 'settings-list' }, [
-          ...collector.sites.map((rule) => {
-            /* The pane is built once: a row that is removed has to leave the page with its rule, or the list says a
-               rule is there until Settings is closed and opened again. */
-            const row = el('div', { class: 'settings-item settings-rule' }, [
-              el('strong', { text: rule.site }),
-              el('span', {
-                text: rule.level === 'segments'
-                  ? `${RECORD_LABELS.segments} — ${rule.depth === 2 ? 'two parts' : 'one part'}`
-                  : RECORD_LABELS[rule.level] ?? rule.level
-              })
-            ]);
-            row.append(
-              collectorRemove(`Stop recording ${rule.site} differently`, () => {
-                setCollectorPrefs({ sites: collector.sites.filter((entry) => entry.site !== rule.site) });
-                row.remove();
-              })
-            );
-            return row;
-          }),
-          ...collector.exclude.map((rule) => {
-            const row = el('div', { class: 'settings-item settings-rule' }, [
-              el('strong', { text: rule.value }),
-              el('span', { text: `never collect — ${EXCLUDE_LABELS[rule.scope] ?? rule.scope}` })
-            ]);
-            row.append(
-              collectorRemove(`Stop excluding ${rule.value}`, () => {
-                setCollectorPrefs({ exclude: collector.exclude.filter((entry) => entry !== rule) });
-                row.remove();
-              })
-            );
-            return row;
-          }),
-          item('Add a site rule', 'Record one site at a level of its own — a video site as hostnames, everything else page by page.', addSiteRule),
-          item('Exclude a site or a page', 'Never collect a site, a hostname, or one path.', addExclusion)
-        ]),
-        heading('Limits'),
-        el('div', { class: 'settings-list' }, [
-          collectorChoice(
-            'Keep collected links for',
-            [
-              ['7', 'A week'],
-              ['30', 'A month'],
-              ['60', 'Two months'],
-              ['365', 'A year'],
-              ['0', 'Until I clear them']
-            ],
-            String(collector.retentionDays),
-            (value) => setCollectorPrefs({ retentionDays: Number(value) })
-          ),
-          collectorChoice(
-            'Keep at most',
-            [
-              ['500', '500 addresses'],
-              ['2000', '2,000 addresses'],
-              ['5000', '5,000 addresses'],
-              /* The default is 20,000 (the extension's own default); without this option the select opened blank on
-                 a fresh vault, as if the limit had never been set. */
-              ['20000', '20,000 addresses'],
-              ['0', 'No limit']
-            ],
-            String(collector.maxEntries),
-            (value) => setCollectorPrefs({ maxEntries: Number(value) })
-          ),
-          collectorChoice(
-            'New addresses a day',
-            [
-              ['0', 'No limit'],
-              ['50', '50 a day'],
-              ['100', '100 a day'],
-              ['250', '250 a day']
-            ],
-            String(collector.dailyCap),
-            (value) => setCollectorPrefs({ dailyCap: Number(value) })
-          ),
-          collectorChoice(
-            'Show rows seen at least',
-            [
-              ['1', 'Once'],
-              ['2', 'Twice'],
-              ['3', 'Three times']
-            ],
-            String(collector.minVisits),
-            (value) => setCollectorPrefs({ minVisits: Number(value) })
-          )
-        ]),
-        heading('Danger'),
+        heading(t('Danger')),
         el('div', { class: 'settings-list settings-danger' }, [
           item(
-            'Clear collected links',
+            t('Clear collected links'),
             (() => {
               const now = collectedRows().length;
-              return `Delete ${now === 0 ? 'every address' : `all ${now} address${now === 1 ? '' : 'es'}`} the extension counted on this device. Bookmarks are untouched, and this cannot be undone.`;
+              return t('Delete every visit the extension collected on this device. Bookmarks are untouched, and this cannot be undone.');
             })(),
             async () => {
             const sure = await askModal({
-              title: 'Clear what was collected?',
+              title: t('Clear what was collected?'),
               body: [
                 el('p', {
                   class: 'modal-note',
-                  text: 'Every address the extension counted on this device is deleted, along with the day’s counter. Your bookmarks are untouched, and collection keeps running with the settings above.'
+                  text: t('Every visit and address the extension collected on this device is deleted. Your bookmarks are untouched, and collection keeps running with the settings above.')
                 })
               ],
-              confirmLabel: 'Clear',
+              confirmLabel: t('Clear'),
               danger: true
             });
             if (!sure) return;
@@ -7715,50 +8864,50 @@ function openSettings() {
               await collectorBridge.clear();
               modal.close();
               await loadCollected();
-              announce('Collected links cleared.');
+              announce(t('Collected links cleared.'));
             }
           )
         ])
       ] : []),
-      heading('Icons'),
+      heading(t('Icons')),
       el('div', { class: 'settings-list' }, [
         item(
-          'Fetch missing icons',
-          `${missingIcons} without an icon. This sends each of those hostnames to this site's own icon route, which asks the site for its icon; the image is stored inside the sealed vault.`,
+          t('Fetch missing icons'),
+          t("${missingIcons} without an icon. This sends each of those hostnames to this site's own icon route, which asks the site for its icon; the image is stored inside the sealed vault.", ['', ' without an icon. This sends each of those hostnames to this site\'s own icon route, which asks the site for its icon; the image is stored inside the sealed vault.'], [missingIcons]),
           async () => {
             modal.close();
             await fetchMissingIcons({ explicit: true });
           }
         ),
         item(
-          'Remove icons',
+          t('Remove icons'),
           (() => {
             const stored = count - missingIcons;
-            return `Delete ${stored === 0 ? 'every stored icon' : `all ${stored} stored icon${stored === 1 ? '' : 's'}`} and go back to lettered tiles.`;
+            return t("Delete ${stored === 0 ? 'every stored icon' : `all ${stored} stored icon${stored === 1 ? '' : 's'}`} and go back to lettered tiles.", ['Delete ', ' and go back to lettered tiles.'], [stored === 0 ? t('every stored icon') : t("all ${stored} stored icon${stored === 1 ? '' : 's'}", ['all ', ' stored icon', ''], [stored, stored === 1 ? '' : 's'])]);
           })(),
           async () => {
           modal.close();
           const sure = await askModal({
-            title: 'Remove every icon?',
+            title: t('Remove every icon?'),
             body: [
               el('p', {
                 class: 'modal-note',
-                text: 'The icons are deleted from this device and the lettered tiles come back. Bookmarks themselves are untouched.'
+                text: t('The icons are deleted from this device and the lettered tiles come back. Bookmarks themselves are untouched.')
               })
             ],
-            confirmLabel: 'Remove icons',
+            confirmLabel: t('Remove icons'),
             danger: true
           });
           if (sure) await removeAllIcons();
         })
       ]),
-      heading('Copy', 'sync'),
+      heading(t('Copy'), 'sync'),
       el('div', { class: 'settings-list' }, [
         item(
-          `Sync: ${syncEnabled() ? 'on' : 'off'}`,
+          t("Sync: ${syncEnabled() ? 'on' : 'off'}", ['Sync: ', ''], [syncEnabled() ? 'on' : 'off']),
           syncEnabled()
-            ? 'This vault is copied to the server as a sealed blob it cannot read.'
-            : 'Keep this vault on this device only. If the server is invite-only, turning it on asks for a code here.',
+            ? t('This vault is copied to the server as a sealed blob it cannot read.')
+            : t('Keep this vault on this device only. If the server is invite-only, turning it on asks for a code here.'),
           async () => {
             await toggleSyncEnabled();
           }
@@ -7766,28 +8915,28 @@ function openSettings() {
         /* The field that answers an invite-only server, in the section whose switch asked it: a
            question about creating the account has to be on the page, not behind a chip. */
         ...(state.inviteNeeded ? [inviteRow()] : []),
-        item('Sync now', 'Reconcile with the server immediately.', async () => {
+        item(t('Sync now'), t('Reconcile with the server immediately.'), async () => {
           /* Nothing to reconcile, so nothing closes: the answer belongs where the row is, not on the list behind it. */
           if (!syncEnabled()) {
-            announce('Sync is off, so there is nothing to reconcile.');
+            announce(t('Sync is off, so there is nothing to reconcile.'));
             return;
           }
           modal.close();
           await syncNow();
-          announce(syncLabel || 'Synced.');
+          announce(syncLabel || t('Synced.'));
         }),
         item(
-          localServer ? 'This is a local server' : 'Move to a local server…',
+          localServer ? t('This is a local server') : t('Move to a local server…'),
           localServer
-            ? 'The app and the copy it syncs to are both on this machine.'
-            : 'Run the app on this machine and sync browser profiles through it, with no hosted copy.',
+            ? t('The app and the copy it syncs to are both on this machine.')
+            : t('Run the app on this machine and sync browser profiles through it, with no hosted copy.'),
           async () => {
             window.open('/docs/local', '_blank', 'noopener');
           }
         ),
-        item('Connected places', placesDetail(), async () => {
+        item(t('Connected places'), placesDetail(), async () => {
           if (!syncEnabled()) {
-            announce('Sync is off, so this vault is not signed in anywhere.');
+            announce(t('Sync is off, so this vault is not signed in anywhere.'));
             return;
           }
           modal.close();
@@ -7796,42 +8945,42 @@ function openSettings() {
         (() => {
           const accountName = serverAccountName();
           return item(
-            'Account id',
-            accountName ?? 'not signed in',
+            t('Account id'),
+            accountName ?? t('not signed in'),
             async () => {
               if (!accountName) return;
               try {
                 await navigator.clipboard.writeText(accountName);
-                announce('Account id copied. It is the name the server knows this account by; it cannot log in.');
+                announce(t('Account id copied. It is the name the server knows this account by; it cannot log in.'));
               } catch {
-                announce(`Account id: ${accountName}`, { duration: 8000 });
+                announce(t("Account id: ${accountName}", ['Account id: ', ''], [accountName]), { duration: 8000 });
               }
             },
-            { mono: Boolean(accountName), action: accountName ? 'Copy' : '' }
+            { mono: Boolean(accountName), action: accountName ? t('Copy') : '' }
           );
         })(),
         /* After a rotation the app keeps using the phrase's id while the server keeps its old
            id. Show both so the person can match a row in the operator view, which names the
            account by the server id. */
         ...(typeof state.serverId === 'string' && state.serverId !== serverAccountName()
-          ? [item('Server account id', state.serverId, async () => {
+          ? [item(t('Server account id'), state.serverId, async () => {
             try {
               await navigator.clipboard.writeText(state.serverId);
-              announce('Server account id copied. It matches the Account id on an operator row.');
+              announce(t('Server account id copied. It matches the Account id on an operator row.'));
             } catch {
-              announce(`Server account id: ${state.serverId}`, { duration: 8000 });
+              announce(t("Server account id: ${state.serverId}", ['Server account id: ', ''], [state.serverId]), { duration: 8000 });
             }
-          }, { mono: true, action: 'Copy' })]
+          }, { mono: true, action: t('Copy') })]
           : []),
-        item('Usage data', usageDetail(usageTier()), async () => {
+        item(t('Usage data'), usageDetail(usageTier()), async () => {
           await openUsageConsent();
         }, { setting: 'usage' }),
       ]),
-      heading('Danger', 'sync'),
+      heading(t('Danger'), 'sync'),
       el('div', { class: 'settings-list settings-danger' }, [
         item(
-          'Delete cloud copy, keep this device',
-          'Erase the sealed copy, its history and every sign-in on the server, keep this local vault, and turn sync off.',
+          t('Delete cloud copy, keep this device'),
+          t('Erase the sealed copy, its history and every sign-in on the server, keep this local vault, and turn sync off.'),
           () => {
             modal.close();
             deleteAccountSheet({ keepLocal: true });
@@ -7839,10 +8988,10 @@ function openSettings() {
           { danger: true }
         ),
         item(
-          'Delete account',
+          t('Delete account'),
           syncEnabled()
-            ? 'Erase the sealed copy, its history and every sign-in on the server, and clear this device. This cannot be undone.'
-            : 'This vault is not syncing; this clears this device and any copy the server still holds. This cannot be undone.',
+            ? t('Erase the sealed copy, its history and every sign-in on the server, and clear this device. This cannot be undone.')
+            : t('This vault is not syncing; this clears this device and any copy the server still holds. This cannot be undone.'),
           () => {
             modal.close();
             deleteAccountSheet();
@@ -7850,58 +8999,59 @@ function openSettings() {
           { danger: true }
         )
       ]),
-      heading('Build', 'device'),
+      heading(t('Build'), 'device'),
       el('div', { class: 'settings-list' }, [
         /* The build this page is running, as text a person can select and send. It is the one field a report needs
            that the page already knows; the Worker answers it, so a failed answer leaves it unstated rather than
            guessing. */
         item(
-          'App version',
-          runningVersion === '' ? 'Not known yet' : `Version ${runningVersion}`,
+          t('App version'),
+          runningVersion === '' ? t('Not known yet') : t("Version ${runningVersion}", ['Version ', ''], [runningVersion]),
           async () => {
             if (runningVersion === '') {
-              announce('This page does not know its version yet. Try again in a moment.');
+              announce(t('This page does not know its version yet. Try again in a moment.'));
               return;
             }
             try {
               await navigator.clipboard.writeText(runningVersion);
-              announce('Version copied.');
+              announce(t('Version copied.'));
             } catch {
-              announce(`Version ${runningVersion}`, { duration: 8000 });
+              announce(t("Version ${runningVersion}", ['Version ', ''], [runningVersion]), { duration: 8000 });
             }
           },
           { setting: 'version' }
         ),
         item(
-          'Earlier copies',
-          'The last few saves this device kept. Open one to go back to it.',
+          t('Earlier copies'),
+          t('The last few saves this device kept. Open one to go back to it.'),
           async () => {
             modal.close();
             await openEarlierCopies();
           }
         ),
-        item('Lock the vault', 'Forget the key on this device until the phrase is entered again.', async () => {
+        item(t('Lock the vault'), t('Forget the key on this device until the phrase is entered again.'), async () => {
           modal.close();
           await requestLock();
         }),
       ]),
-      heading('Danger', 'device'),
+      heading(t('Danger'), 'device'),
       el('div', { class: 'settings-list settings-danger' }, [
-        item('Clear this device', 'Delete the sealed vault, its history and this device’s local settings from this browser. This cannot be undone.', async () => {
+        item(t('Clear this device'), t('Delete the sealed vault, its history and this device’s local settings from this browser. This cannot be undone.'), async () => {
           modal.close();
           const sure = await askModal({
-            title: 'Clear this device?',
+            title: t('Clear this device?'),
             body: [
               el('p', {
                 class: 'modal-note',
-                text: 'The sealed vault, its local history, the remembered key and the settings this page keeps on this device are deleted from this browser. The bookmark list is not recoverable without a backup or the phrase.'
+                text: t('The sealed vault, its local history, the remembered key and the settings this page keeps on this device are deleted from this browser. The bookmark list is not recoverable without a backup or the phrase.')
               })
             ],
-            confirmLabel: 'Clear this device',
+            confirmLabel: t('Clear this device'),
             danger: true
           });
           if (!sure) return;
           await clearDevice({ vault: store });
+          deviceEpoch += 1;
           /* Another tab still holds the key and would write the vault back to this device. */
           lockSignal.broadcast();
           location.reload();
@@ -7910,7 +9060,7 @@ function openSettings() {
       el('p', {
         class: 'modal-note',
         'data-pane': 'vault',
-        text: 'The vault is sealed in this browser with AES-256-GCM. The server holds the sealed copy, an account record with dates, plan and size, and the list of signed-in devices.'
+        text: t('The vault is sealed in this browser with AES-256-GCM. The server holds the sealed copy, an account record with dates, plan and size, and the list of signed-in devices.')
       }),
   ];
 
@@ -7932,11 +9082,11 @@ function openSettings() {
     'This device': 'device'
   };
   const PLAN = [
-    ['vault', 'Vault'],
-    ['activity', 'Activity'],
-    ['collected', 'Collected links'],
-    ['sync', 'Sync'],
-    ['device', 'This device']
+    ['vault', t('Vault')],
+    ['activity', t('Activity')],
+    ['collected', t('Collected links')],
+    ['sync', t('Sync')],
+    ['device', t('This device')]
   ];
 
   const groups = new Map(PLAN.map(([key, label]) => [key, { label, nodes: [] }]));
@@ -7944,13 +9094,13 @@ function openSettings() {
   /* Export, import and the icon actions are used rarely and two of them cannot be undone. They move behind one
      labelled disclosure, so the everyday sheet ends at the settings a person actually changes. */
   const ADVANCED_HEADINGS = new Set(['Export', 'Import', 'Icons']);
-  const ADVANCED_LABEL = 'Advanced — export, import, icons';
+  const ADVANCED_LABEL = t('Advanced — export, import, icons');
   const headerNodes = [];
   let bucket = null;
 
   for (const node of bodyNodes) {
     if (node.dataset?.pane) bucket = node.dataset.pane;
-    if (node.classList?.contains('settings-heading')) bucket = node.dataset.pane || BY_HEADING[node.textContent] || bucket;
+    if (node.classList?.contains('settings-heading')) bucket = node.dataset.pane || BY_HEADING[node.dataset.heading] || bucket;
     if (bucket === null) headerNodes.push(node);
     else groups.get(bucket).nodes.push(node);
   }
@@ -7960,7 +9110,7 @@ function openSettings() {
   {
     const vault = groups.get('vault');
     const at = vault.nodes.findIndex(
-      (node) => node.classList?.contains('settings-heading') && ADVANCED_HEADINGS.has(node.textContent.trim())
+      (node) => node.classList?.contains('settings-heading') && ADVANCED_HEADINGS.has(node.dataset.heading)
     );
     if (at > 0) {
       const tail = vault.nodes.splice(at);
@@ -7975,21 +9125,21 @@ function openSettings() {
      it has a title, one status line, and its own address (`#/settings/sync`), and the browser's Back keeps meaning
      "leave this page" because a pane replaces the fragment instead of stacking one. */
   const modal = { dialog: settingsBody, close: closeSettings };
-  const nav = el('nav', { class: 'settings-nav', 'aria-label': 'Settings sections' });
+  const nav = el('nav', { class: 'settings-nav', 'aria-label': t('Settings sections') });
   const searchClear = el('button', {
     class: 'settings-search-clear',
     type: 'button',
     text: '×',
-    'aria-label': 'Clear settings search',
+    'aria-label': t('Clear settings search'),
     hidden: true
   });
   const searchField = el('input', {
     type: 'search',
     class: 'settings-search',
-    placeholder: 'Search settings',
+    placeholder: t('Search settings'),
     autocomplete: 'off',
     spellcheck: false,
-    'aria-label': 'Search settings'
+    'aria-label': t('Search settings')
   });
   const searchWrap = el('div', { class: 'settings-search-wrap' }, [
     el('span', { class: 'settings-search-icon', 'aria-hidden': 'true' }, [icon('search')]),
@@ -8006,13 +9156,13 @@ function openSettings() {
      on, how much of the cap is used, or whether the extension is answering. */
   const statusFor = (key) => {
     if (key === 'vault') {
-      const size = `version ${state.version}`;
-      return `${count} ${count === 1 ? 'bookmark' : 'bookmarks'} · ${size} · ${planLabel() || 'local vault'}`;
+      const size = t("version ${state.version}", ['version ', ''], [state.version]);
+      return `${count} ${count === 1 ? t('bookmark') : t('bookmarks')} · ${size} · ${planLabel() || t('local vault')}`;
     }
-    if (key === 'activity') return 'Recorded on this device — these lines do not sync';
+    if (key === 'activity') return t('Recorded on this device — these lines do not sync');
     if (key === 'collected') return collectorStatusText();
-    if (key === 'sync') return syncEnabled() ? syncLabel || 'A sealed copy is on the server' : 'This vault is on this device only';
-    return `Version ${runningVersion === '' ? 'unknown' : runningVersion}`;
+    if (key === 'sync') return syncEnabled() ? syncLabel || t('A sealed copy is on the server') : t('This vault is on this device only');
+    return t("Version ${runningVersion === '' ? 'unknown' : runningVersion}", ['Version ', ''], [runningVersion === '' ? 'unknown' : runningVersion]);
   };
 
   let currentPane = FIRST_PANE;
@@ -8052,8 +9202,8 @@ function openSettings() {
   };
 
   for (const [key, { label, nodes }] of groups) {
-    const back = el('button', { class: 'button button-quiet settings-pane-back', type: 'button', text: 'Settings' });
-    back.setAttribute('aria-label', 'Back to settings sections');
+    const back = el('button', { class: 'button button-quiet settings-pane-back', type: 'button', text: t('Settings') });
+    back.setAttribute('aria-label', t('Back to settings sections'));
     back.addEventListener('click', showList);
 
     const node = el('section', {
@@ -8135,17 +9285,17 @@ function openSettings() {
       text:
         found.length === 0
           ? ''
-          : `${found.length} ${found.length === 1 ? 'setting matches' : 'settings match'} “${searchField.value.trim()}”`
+          : `${found.length} ${found.length === 1 ? t('setting matches') : t('settings match')} “${searchField.value.trim()}”`
     });
 
     const nothing = el('div', { class: 'settings-results-empty' }, [
       el('span', { class: 'settings-results-empty-icon', 'aria-hidden': 'true' }, [icon('search')]),
-      el('strong', { text: `Nothing matches “${searchField.value.trim()}”` }),
-      el('span', { text: 'Try a shorter word, or clear the search to see every setting.' }),
+      el('strong', { text: t("Nothing matches “${searchField.value.trim()}”", ['Nothing matches “', '”'], [searchField.value.trim()]) }),
+      el('span', { text: t('Try a shorter word, or clear the search to see every setting.') }),
       el('button', {
         class: 'button button-quiet settings-results-clear',
         type: 'button',
-        text: 'Clear search',
+        text: t('Clear search'),
         onclick: () => {
           clearSearch();
           searchField.focus();
@@ -8303,14 +9453,14 @@ function repaintSettings() {
  */
 async function requestLock() {
   const sure = await askModal({
-    title: 'Lock the vault?',
+    title: t('Lock the vault?'),
     body: [
       el('p', {
         class: 'modal-note',
-        text: 'This device does not keep the key, so opening this vault again will need its phrase. Nothing is deleted; the list stays exactly as it is.'
+        text: t('This device does not keep the key, so opening this vault again will need its phrase. Nothing is deleted; the list stays exactly as it is.')
       })
     ],
-    confirmLabel: 'Lock',
+    confirmLabel: t('Lock'),
     danger: true
   });
   if (sure) {
@@ -8353,7 +9503,7 @@ async function lockVault({ broadcast = true } = {}) {
   lastActivityAt = null;
   list.replaceChildren();
   clearStatus();
-  showLock('Locked. Enter your phrase to reopen the vault.', { hasVault: true });
+  showLock(t('Locked. Enter your phrase to reopen the vault.'), { hasVault: true });
 
   if (broadcast) lockSignal.broadcast();
 
@@ -8379,8 +9529,8 @@ function registerServiceWorker() {
 
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadController) return;
-    announce('A newer version of this page has taken over.', {
-      action: 'Reload',
+    announce(t('A newer version of this page has taken over.'), {
+      action: t('Reload'),
       /* Long enough to be read when the person comes back to the tab; the action is the only thing it asks for. */
       duration: 60 * 60 * 1000,
       onAction: () => location.reload()
@@ -8406,7 +9556,7 @@ function countPhraseWords(text) {
 function updatePhraseCount() {
   const count = countPhraseWords(phraseInput.value);
   const valid = count === 13 || count === 20;
-  phraseCount.textContent = count === 0 ? '' : valid ? `${count} words` : `${count} / 20 words`;
+  phraseCount.textContent = count === 0 ? '' : valid ? t("${count} words", ['', ' words'], [count]) : t("${count} / 20 words", ['', ' / 20 words'], [count]);
   phraseCount.classList.toggle('is-short', count > 0 && count < 13);
   phraseCount.classList.toggle('is-over', count > 20);
 }
@@ -8585,9 +9735,23 @@ function bindEvents() {
 
   viewToggle.addEventListener('click', switchView);
 
+  insightsButton?.addEventListener('click', () => openInsights());
+  insightsBack?.addEventListener('click', () => {
+    closeInsights();
+    insightsButton?.focus();
+  });
+
   document.addEventListener('keydown', (event) => {
     /* The list's shortcuts are the list's: while settings is the view, `/` and `n` would act on a page nobody can
        see, and Escape means "back to the bookmarks", the same thing the Back button says. */
+    if (insightsPageOpen && !activeModal) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeInsights();
+        insightsButton?.focus();
+      }
+      return;
+    }
     if (settingsPageOpen && !activeModal) {
       if (event.key === 'Escape') {
         event.preventDefault();

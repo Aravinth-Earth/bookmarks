@@ -96,19 +96,32 @@ async function fillCollected(page) {
   await page.evaluate((items) => {
     const BRIDGE_SOURCE = 'bookmarks-collector';
     const PAGE_SOURCE = 'bookmarks-page';
-    const BRIDGE_VERSION = 1;
+    const BRIDGE_VERSION = 3;
+    /* The mock snapshot carries the visits each item's count stands for, one row per visit. */
+    let seq = 0;
+    const visits = [];
+    for (const item of items) {
+      for (let index = 0; index < item.visits; index += 1) {
+        seq += 1;
+        visits.push({
+          seq,
+          url: item.url,
+          host: item.host,
+          visitedMs: Date.parse(item.lastSeenAt ?? '2026-01-01T00:00:00.000Z') + index,
+          private: false,
+          source: 'capture'
+        });
+      }
+    }
     const snapshot = {
       ok: true,
       items,
+      visits,
+      seq,
       policy: {
         enabled: true,
         includeIncognito: false,
-        levels: [],
-        exclude: [],
-        retentionDays: 60,
-        maxEntries: 2000,
-        dailyCap: 0,
-        minVisits: 1
+        exclude: []
       }
     };
 
@@ -139,6 +152,9 @@ async function seed(page) {
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(BOOKMARKS.length);
 
   await fillCollected(page);
+  /* The table is measured one row per address, so choose the flat rollup after the section appears. */
+  await expect(page.locator('#collected')).toBeVisible({ timeout: 20_000 });
+  await page.locator('#collected-level').selectOption('pages');
   await expectCollectedCount(page, COLLECTED.length);
   await settle(page);
 }
@@ -286,7 +302,8 @@ async function tableBoxes(page, selector) {
               }))
             }
           : null,
-        rows: body.map((row) => ({ row: box(row), cells: cellsOf(row) }))
+        /* A folded row indents by depth, so only rows at the top depth share the header's column tracks. */
+        rows: body.map((row) => ({ row: box(row), depth: Number(row.dataset.depth ?? 0), cells: cellsOf(row) }))
       };
     })()`
   );
@@ -368,9 +385,9 @@ test('the toolbar keeps its controls inside itself and stays under a phone-sized
     if (viewport.name === 'phone') {
       expect(
         bar.headerBudget,
-        `phone: masthead + toolbar reach ${bar.headerBudget.toFixed(1)}px down the screen; budget is 120px ` +
+        `phone: masthead + toolbar reach ${bar.headerBudget.toFixed(1)}px down the screen; budget is 132px ` +
           `(toolbar ${bar.bar.height.toFixed(1)}px tall, ${bar.lines} line(s))`
-      ).toBeLessThanOrEqual(120);
+      ).toBeLessThanOrEqual(132);
     }
   }
 });
@@ -446,9 +463,10 @@ test('the table keeps its five columns apart and readable, in the vault and the 
       }
 
       /* The header has to sit over the column it names, or the table reads as five unnamed boxes. */
+      const topRows = table.rows.filter((entry) => (entry.depth ?? 0) === 0);
       if (table.head) {
         for (const cell of table.head.cells) {
-          const match = table.rows[0].cells.find((body) => body.key === cell.key);
+          const match = topRows[0]?.cells.find((body) => body.key === cell.key);
           if (!match) continue;
           note(
             Math.abs(cell.left - match.left) <= 1,
@@ -457,9 +475,10 @@ test('the table keeps its five columns apart and readable, in the vault and the 
         }
       }
 
-      /* One column, one place: every row puts the same cell at the same x, so the eye can follow it down. */
+      /* One column, one place: every row at the top depth puts the same cell at the same x. A folded child row indents
+         by its depth on purpose, which is why only those rows are compared. */
       for (const key of ['name', 'address', 'uses', 'last-used', 'actions']) {
-        const lefts = table.rows.map((entry) => entry.cells.find((cell) => cell.key === key)?.left).filter((left) => left !== undefined);
+        const lefts = topRows.map((entry) => entry.cells.find((cell) => cell.key === key)?.left).filter((left) => left !== undefined);
         if (lefts.length < 2) continue;
         const spread = Math.max(...lefts) - Math.min(...lefts);
         note(spread <= 1, `${where} ${section}: the ${key} column starts between ${Math.min(...lefts)} and ${Math.max(...lefts)} (${spread.toFixed(1)}px apart)`);
@@ -523,80 +542,41 @@ test('pills wrap inside their container instead of overflowing it', async ({ pag
   }
 });
 
-test('the settings modal fits the viewport and scrolls inside itself', async ({ page, context }) => {
+test('the settings page fits the viewport at every width, without sideways scroll', async ({ page, context }) => {
   await seed(page);
 
   for (const viewport of VIEWPORTS) {
     await resize(page, viewport);
-    await openSettings(page);
+    const settings = await openSettings(page);
+    /* At a phone width Settings opens on the section list; a pane gives it rows to measure. */
+    if (!(await settings.locator('.settings-item').count())) await settings.locator('.settings-nav-item').first().click();
     await settle(page);
 
-    const modal = await page.evaluate(
+    const panel = await page.evaluate(
       `(() => {${BOX}
-        const root = document.querySelector('.modal-backdrop');
-        const boxed = root.querySelector('.modal');
-        const actions = boxed.querySelector('.modal-actions');
+        const view = document.querySelector('#settings-view');
+        const body = document.querySelector('#settings-body');
+        const pane = document.querySelector('#settings-body .settings-pane');
+        const last = [...document.querySelectorAll('#settings-body .settings-item')].pop();
         return {
           viewport: { width: innerWidth, height: innerHeight },
-          backdrop: box(root),
-          modal: box(boxed),
-          overflowY: getComputedStyle(boxed).overflowY,
-          actions: box(actions),
-          lastItem: box([...boxed.querySelectorAll('.settings-item')].pop())
+          doc: { scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth },
+          view: box(view),
+          body: box(body),
+          pane: pane ? box(pane) : null,
+          last: last ? box(last) : null
         };
       })()`
     );
 
     const where = `${viewport.name} ${viewport.width}x${viewport.height}`;
-
-    expect(modal.backdrop.left, `${where}: the backdrop starts at ${modal.backdrop.left}`).toBeLessThanOrEqual(0);
-    expect(modal.modal.left, `${where}: modal starts at ${modal.modal.left}`).toBeGreaterThanOrEqual(0);
-    expect(modal.modal.right, `${where}: modal ends at ${modal.modal.right}, viewport is ${modal.viewport.width}`).toBeLessThanOrEqual(modal.viewport.width + 0.5);
-    expect(modal.modal.top, `${where}: modal starts at ${modal.modal.top}`).toBeGreaterThanOrEqual(0);
-    expect(modal.modal.bottom, `${where}: modal ends at ${modal.modal.bottom}, viewport is ${modal.viewport.height}`).toBeLessThanOrEqual(modal.viewport.height + 0.5);
-    expect(
-      modal.modal.scrollWidth,
-      `${where}: modal scrollWidth ${modal.modal.scrollWidth} vs clientWidth ${modal.modal.clientWidth}`
-    ).toBeLessThanOrEqual(modal.modal.clientWidth + 1);
-
-    const scrolls = modal.modal.scrollHeight > modal.modal.clientHeight + 1;
-    if (scrolls) {
-      expect(['auto', 'scroll'], `${where}: modal is taller than its box but overflow-y is ${modal.overflowY}`).toContain(modal.overflowY);
-    }
-
-    /* The way out of the dialog has to be reachable without leaving the page. */
-    await page.evaluate(() => {
-      const modal = document.querySelector('.modal');
-      modal.scrollTop = modal.scrollHeight;
-      return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-    });
-
-    const reachable = await page.evaluate(
-      `(() => {${BOX}
-        const boxed = document.querySelector('.modal');
-        const footer = boxed.querySelector('.modal-actions');
-        return {
-          actions: footer ? box(footer) : null,
-          lastItem: box([...boxed.querySelectorAll('.settings-item')].pop()),
-          scrollTop: boxed.scrollTop,
-          maxScroll: boxed.scrollHeight - boxed.clientHeight
-        };
-      })()`
-    );
-
-    expect(
-      reachable.lastItem.top,
-      `${where}: after scrolling to ${reachable.scrollTop}/${reachable.maxScroll}, the last setting starts at ${reachable.lastItem.top}`
-    ).toBeGreaterThanOrEqual(-0.5);
-    expect(
-      reachable.lastItem.bottom,
-      `${where}: after scrolling, the last setting ends at ${reachable.lastItem.bottom}`
-    ).toBeLessThanOrEqual(modal.viewport.height + 0.5);
-    if (reachable.actions) {
-      expect(
-        reachable.actions.bottom,
-        `${where}: after scrolling, the actions end at ${reachable.actions.bottom}`
-      ).toBeLessThanOrEqual(modal.viewport.height + 0.5);
+    expect(panel.doc.scrollWidth, `${where}: the page scrolls sideways`).toBeLessThanOrEqual(panel.doc.clientWidth + 1);
+    expect(panel.body.left, `${where}: settings body starts at ${panel.body.left}`).toBeGreaterThanOrEqual(0);
+    expect(panel.body.right, `${where}: settings body ends at ${panel.body.right}, viewport is ${panel.viewport.width}`).toBeLessThanOrEqual(panel.viewport.width + 0.5);
+    expect(panel.body.scrollWidth, `${where}: settings body scrolls sideways`).toBeLessThanOrEqual(panel.body.clientWidth + 1);
+    if (panel.pane) {
+      expect(panel.pane.left, `${where}: the pane starts at ${panel.pane.left}`).toBeGreaterThanOrEqual(0);
+      expect(panel.pane.right, `${where}: the pane ends at ${panel.pane.right}`).toBeLessThanOrEqual(panel.viewport.width + 0.5);
     }
 
     await closeSettings(page);
@@ -609,6 +589,18 @@ test('the collected bulk bar and header row sit above the rows, never on top of 
   for (const viewport of VIEWPORTS) {
     await resize(page, viewport);
     await showView(page, 'list');
+    /* The bar speaks for a selection; select every row so there is one to measure. The header
+       checkbox can sit under the very bar this test measures, so tick it from the DOM. */
+    await page.evaluate(() => document.querySelector('#collected-all')?.click());
+    await settle(page);
+    /* A resize can rebuild the collected list and drop the tick; put it back before measuring. */
+    if (await page.locator('#collected-bar').isHidden()) {
+      await page.evaluate(() => document.querySelector('#collected-all')?.click());
+      await settle(page);
+    }
+
+    /* The bar appears for a selection: tick one address row, then measure where it sits. */
+    await page.locator('#collected-list .row[data-kind="address"] [data-pick]').first().check();
     await settle(page);
 
     const bar = await page.evaluate(

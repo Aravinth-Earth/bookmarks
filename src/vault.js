@@ -144,13 +144,11 @@ const UNATTRIBUTED = 'unattributed';
 
 /* The two shapes an account id may have, told apart by length alone: 22 case-sensitive base64url
    characters is the id a phrase hashed to before an account could be created from a key, and 64
-   lowercase hex is the id a public key hashes to now. */
+   lowercase hex is the id a public key hashes to now. The legacy shape still names records that
+   were already written, but no new account may be created under it: the server cannot tie such an
+   id to a credential. */
 const ACCOUNT_ID = /^(?:[A-Za-z0-9_-]{22}|[0-9a-f]{64})$/;
-/* The legacy shape on its own, for the one rule that depends on which of the two an id is: a
-   creation that presents a secret may only name an id the phrase itself produced. */
-const LEGACY_ACCOUNT_ID = /^[A-Za-z0-9_-]{22}$/;
 const COMMITTED_ACCOUNT_ID = /^[0-9a-f]{64}$/;
-const AUTH_SECRET = /^[A-Za-z0-9_-]{43}$/;
 /* An Ed25519 public key is 32 bytes, base64url: the same 43 characters as a secret and a
    different kind of value — it verifies a proof and cannot make one. */
 const PROOF_KEY = /^[A-Za-z0-9_-]{43}$/;
@@ -172,6 +170,19 @@ export const MAX_SMALL_BODY = 4 * 1024;
 export const MAX_ACCOUNT_BODY = 8 * 1024;
 /* A post-quantum proof is a few kilobytes, and rotation carries both the old proof and the new public key. */
 export const MAX_VAULT_BODY = 4 * 1024 * 1024;
+/* One sealed visit chunk: at most fifty visits, the address and the moment only. The sealed body is bounded here so
+   an oversized chunk is refused before it is stored. */
+export const MAX_VISIT_BODY = 128 * 1024;
+const VISIT_CHUNK_MAX_CT = 96_000;
+const VISIT_FEED_LIMIT = 20;
+const VISITS_PREFIX = 'visits:';
+const VISITS_HEAD_KEY = 'visits:head';
+/* Fixed-width sequence keys keep the object store's lexicographic order equal to numeric order, so the feed can
+   start after the caller's cursor instead of listing every chunk ever stored. */
+const VISITS_SEQ_WIDTH = 12;
+function visitChunkKey(seq) {
+  return `${VISITS_PREFIX}${String(seq).padStart(VISITS_SEQ_WIDTH, '0')}`;
+}
 
 /**
  * Read a JSON body up to `max` bytes, refusing it before the parser sees it.
@@ -283,7 +294,8 @@ const ROUTES = {
   '/delete': { methods: ['POST'], json: true },
   '/sessions': { methods: ['GET'] },
   [SESSION_ONE]: { methods: ['DELETE'] },
-  '/vault': { methods: ['GET', 'PUT'], json: true }
+  '/vault': { methods: ['GET', 'PUT'], json: true },
+  '/visits': { methods: ['GET', 'POST'], json: true }
 };
 
 /** The route a path names, or null when nothing answers there. */
@@ -605,6 +617,9 @@ export class Vault {
     if (path === '/vault') {
       return request.method === 'PUT' ? this.writeVault(request) : this.readVault(request);
     }
+    if (path === '/visits') {
+      return request.method === 'POST' ? this.writeVisitChunk(request) : this.readVisitChunks(request);
+    }
 
     return json({ error: 'not_found' }, 404);
   }
@@ -663,12 +678,12 @@ export class Vault {
    * with the phrase's credential and presents that proof with the same body. Only that second
    * request may write the account.
    *
-   * The credential is one of two shapes, and the id's own shape says which. A caller that presents
-   * `proofKey` — the public half of the phrase's Ed25519 key, 43 base64url characters — must name a
-   * 64-hex id, and that id must be the one the key hashes to; the record keeps only the public key,
-   * so there is no reusable secret in this object for a breach to yield. A caller that presents
-   * `authSecret` instead must name the 22-character id a phrase hashes to, and the record stores
-   * the secret, byte-for-byte as before, so a browser that has not been updated keeps working.
+   * Creation takes one credential shape: `proofKey`, the public half of the phrase's Ed25519 key,
+   * 43 base64url characters, with a 64-hex id that the key hashes to. The record keeps only the
+   * public key, so there is no reusable secret in this object for a breach to yield. An id of the
+   * older 22-character shape is refused here: it is a hash of a phrase the server never sees, so
+   * a first claim could attach any caller-chosen secret to it and lock out its owner. Records
+   * already written under that shape keep signing in and reading their vaults.
    *
    * The id check is what makes a first claim safe to trust. Someone who knows only a public id can
    * derive a phrase of their own and sign a challenge, but they cannot make their key hash to an
@@ -734,10 +749,12 @@ export class Vault {
            not this request's business and saying it would turn a refusal into an oracle. */
         return json({ error: 'account_mismatch' }, 400);
       }
-    } else if (!LEGACY_ACCOUNT_ID.test(accountId ?? '') || !AUTH_SECRET.test(authSecret ?? '')) {
-      /* A secret is the credential of the id the phrase itself produced, so it may only be
-         presented against that shape. Anything else is not an account id and a secret, and is not
-         written down. */
+    } else {
+      /* A legacy id is a truncated hash of a phrase the server never sees, so nothing in this
+         request ties the id to the secret presented with it. A first claim verified against that
+         same secret would let anyone who knows the id choose its credential and lock out the
+         phrase's owner. Creation is only possible under a committed id a key hashes to; an account
+         already written under a legacy id still signs in and reads its vault. */
       await logEvent('create_refused', { route: 'signin', reason: 'invalid' });
       return json({ error: 'invalid' }, 400);
     }
@@ -953,10 +970,10 @@ export class Vault {
 
     await this.storage.put('account', {
       accountId,
-      /* One credential and never both. A phrase-derived account holds the public key, so a breach
-         of this object leaves nothing that can sign in; a legacy account holds the secret it
-         always did, because the client that created it still signs with that secret. */
-      ...(usesProofKey ? { proofKey, ...(proofAlg === 'mldsa44' ? { proofAlg } : {}) } : { authSecret }),
+      /* Creation is reachable only with a proof key now, so a new record keeps the public key and
+         nothing that could sign in. Records written before that change still carry their secret. */
+      proofKey,
+      ...(proofAlg === 'mldsa44' ? { proofAlg } : {}),
       plan,
       units,
       via,
@@ -1376,6 +1393,84 @@ export class Vault {
     return json(vault);
   }
 
+  /**
+   * Append one sealed visit chunk.
+   *
+   * A chunk is an immutable row: this route only adds the next one, and there is no route that
+   * edits or deletes one. The server sees an opaque ciphertext and its arrival time, never an
+   * address or a visit.
+   */
+  async writeVisitChunk(request) {
+    const shut = await this.refuseDisabled();
+    if (shut) return shut;
+
+    const auth = await this.authorize(request);
+    if (!auth) return json({ error: 'unauthorized' }, 401);
+
+    const account = await this.storage.get('account');
+    if (!account) return json({ error: 'no_account' }, 404);
+
+    const body = await readJson(request, MAX_VISIT_BODY);
+    if (body.tooLarge) return json({ error: 'too_large' }, 413);
+    if (!body.value || typeof body.value !== 'object') return json({ error: 'invalid' }, 400);
+
+    const { iv, ct } = body.value;
+    if (typeof iv !== 'string' || iv.length !== 16 || !BASE64URL.test(iv)) {
+      return json({ error: 'bad_iv' }, 400);
+    }
+    if (typeof ct !== 'string' || ct.length === 0 || ct.length > VISIT_CHUNK_MAX_CT || !BASE64URL.test(ct)) {
+      return json({ error: 'bad_ct' }, 400);
+    }
+
+    const live = await this.storage.get('account');
+    if (!live) return json({ error: 'no_account' }, 404);
+
+    const stored = await this.storage.get(VISITS_HEAD_KEY);
+    const head = Number.isInteger(stored?.seq) && stored.seq >= 0 ? stored.seq : 0;
+    const seq = head + 1;
+    const at = this.now();
+
+    await this.storage.put(visitChunkKey(seq), { seq, iv, ct, at });
+    await this.storage.put(VISITS_HEAD_KEY, { seq, at });
+    return json({ seq, at }, 201);
+  }
+
+  /**
+   * The sealed visit chunks after a cursor, oldest first, bounded per call. A device keeps the
+   * highest sequence it has folded in and asks from there.
+   */
+  async readVisitChunks(request) {
+    const shut = await this.refuseDisabled();
+    if (shut) return shut;
+
+    const auth = await this.authorize(request);
+    if (!auth) return json({ error: 'unauthorized' }, 401);
+
+    const account = await this.storage.get('account');
+    if (!account) return json({ error: 'no_account' }, 404);
+
+    const asked = Number.parseInt(new URL(request.url).searchParams.get('after') ?? '0', 10);
+    const floor = Number.isInteger(asked) && asked > 0 ? asked : 0;
+
+    const stored = await this.storage.get(VISITS_HEAD_KEY);
+    const head = Number.isInteger(stored?.seq) && stored.seq >= 0 ? stored.seq : 0;
+
+    const chunks = [];
+    for (const [key, value] of await this.storage.list({
+      prefix: VISITS_PREFIX,
+      start: visitChunkKey(floor + 1),
+      limit: VISIT_FEED_LIMIT
+    })) {
+      if (key === VISITS_HEAD_KEY) continue;
+      if (value && Number.isInteger(value.seq) && value.seq > floor && typeof value.iv === 'string' && typeof value.ct === 'string') {
+        chunks.push({ seq: value.seq, iv: value.iv, ct: value.ct, at: value.at });
+      }
+    }
+    chunks.sort((left, right) => left.seq - right.seq);
+
+    return json({ head, chunks: chunks.slice(0, VISIT_FEED_LIMIT) });
+  }
+
   async writeVault(request) {
     const shut = await this.refuseDisabled();
     if (shut) return shut;
@@ -1397,7 +1492,9 @@ export class Vault {
     /* The PBKDF2 count is part of the record now: a device that fetches this blob must derive at the same number, and
        the number cannot be inferred from the ciphertext. Optional, because blobs written before it existed carry none. */
     let count = null;
-    if (iterations !== undefined) {
+    /* A PBKDF2 vault carries its work count. An argon2id vault has none: a client that fills the field with 0
+       means "no PBKDF2 count" and stores nothing, while a count that is present must be one this server will accept. */
+    if (iterations !== undefined && iterations !== 0) {
       if (!Number.isInteger(iterations) || iterations < 210_000 || iterations > 5_000_000) {
         return json({ error: 'bad_iterations' }, 400);
       }

@@ -45,8 +45,8 @@ test('the edit sheet asks the new host for its title when the address changes', 
 test('a name already on the bookmark is offered, not replaced', () => {
   const sheet = editSheet();
 
-  assert.match(sheet, /text:\s*'Use'/, 'there is no Use choice for the offered title');
-  assert.match(sheet, /text:\s*'Keep'/, 'there is no Keep choice for the current name');
+  assert.match(sheet, /text:\s*t\('Use'\)/, 'there is no Use choice for the offered title');
+  assert.match(sheet, /text:\s*t\('Keep'\)/, 'there is no Keep choice for the current name');
   /* The only write of the fetched label into the name field is the empty case. */
   const writes = [...sheet.matchAll(/name\.value\s*=\s*(label|offeredTitle)/g)].map((match) => match[1]);
   assert.deepEqual(writes, ['label', 'offeredTitle'], 'the fetched title is written somewhere other than Use');

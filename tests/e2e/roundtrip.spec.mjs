@@ -7,6 +7,8 @@
  */
 
 import {
+  answerUsageQuestion,
+  revealPhraseForm,
   addBookmark,
   closeSettings,
   collectedRows,
@@ -16,6 +18,7 @@ import {
   expectCollectedCount,
   openSettings,
   settingsItem,
+  showCollectedAs,
   test,
   vaultRows,
   visit
@@ -27,11 +30,12 @@ test('a vault, a collected page, a backup, a wiped device, and the same vault ba
   await addBookmark(page, { url: 'https://e2e.local/hand-added', name: 'Hand added' });
 
   await enableCollection(page);
+  await showCollectedAs(page, 'pages');
   await visit(context, '/journey');
   await visit(context, '/journey');
   await expectCollectedCount(page, 1);
   await page.locator('#view-toggle').click();
-  await page.locator('#collected-list [data-action=collect]').first().click();
+  await page.locator('#collected-list .row[data-kind="address"] [data-action=collect]').first().click();
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(2);
 
   /* Export: the sealed backup is a download, so it is captured rather than found in a folder. */
@@ -47,18 +51,29 @@ test('a vault, a collected page, a backup, a wiped device, and the same vault ba
 
   /* Wipe the device, which is what someone would do before handing a laptop on. */
   const clearModal = await openSettings(page);
-  await (await settingsItem(clearModal, /clear this device/i)).click();
+  /* The Sync pane's Delete account description also mentions clearing the device, so name the row itself. */
+  await clearModal.locator('.settings-nav-item').filter({ hasText: /^This device$/i }).click();
+  await clearModal
+    .locator('.settings-pane .settings-item')
+    .filter({ hasText: /Clear this device/i })
+    .click();
   await page.locator('#modal-root').getByRole('button', { name: /^clear/i }).click();
   await expect(page.locator('#lock-view')).toBeVisible({ timeout: 30_000 });
 
-  /* Restore: the phrase first, then the file. */
-  await page.locator('#phrase').fill(phrase);
+  /* Restore on the cleared device: choose the backup first, then type the phrase that sealed it. */
   const chooser = page.waitForEvent('filechooser');
-  await page.locator('#restore-button').click();
+  await page.locator('#welcome-restore').click();
   await (await chooser).setFiles(backup);
+  await expect(page.locator('#restore-pending')).toBeVisible();
+  await page.locator('#phrase').fill(phrase);
+  await page.locator('#restore-pending-go').click();
 
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await answerUsageQuestion(page);
   const after = await vaultRows(page);
   expect(after.map((row) => row.name).sort()).toEqual(['Hand added', 'journey']);
-  expect(after.find((row) => row.name === 'journey').uses).toBe(2);
+  /* The visits are the extension's, restored from its own buffer: the count arrives as the section re-reads. */
+  await expect
+    .poll(async () => (await vaultRows(page)).find((row) => row.name === 'journey')?.uses, { timeout: 30_000 })
+    .toBe(2);
 });

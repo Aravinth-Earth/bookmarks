@@ -18,7 +18,6 @@ const document = () => ({
   bookmarks: [{ id: 'a', url: 'https://a.example/', hostname: 'a.example', name: 'A', icon: ICON, updatedAt: '2026-01-01T00:00:00.000Z' }],
   collectedIcons: { 'news.example': ICON },
   iconTries: { abc: 1 },
-  activity: [{ id: 'x', at: '2026-01-01T00:00:00.000Z', cause: 'click' }],
   prefs: { sync: true }
 });
 
@@ -28,7 +27,6 @@ test('a sealed copy carries the list, not the device', () => {
   assert.equal(sealed.bookmarks[0].icon, null);
   assert.deepEqual(sealed.collectedIcons, {});
   assert.deepEqual(sealed.iconTries, {});
-  assert.deepEqual(sealed.activity, []);
   assert.equal(sealed.bookmarks[0].name, 'A', 'the list itself crosses');
   assert.equal(sealed.prefs.sync, true, 'and so do the preferences that travel with it');
   assert.equal(document().bookmarks[0].icon, ICON, 'the document on screen is untouched');

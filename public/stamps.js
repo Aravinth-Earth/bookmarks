@@ -7,10 +7,10 @@
  * sessions on one day apart. The zone's short name is stated once, beside the hour, so a reader
  * who is travelling knows which clock the hour belongs to.
  *
- * The day and month are written in one fixed locale, `en-IN`, because every other word on this
-   page is English: a browser set to another language would otherwise print the same row in a
-   script the rest of the page is not in. The zone stays the reader's own. The tests name both so
-   the expected string does not move with the machine.
+ * The day and month are written in the page's own locale (`en-IN` or `ta-IN`): a browser set to
+   another language would otherwise print the same row in a script the rest of the page is not
+   in. The zone stays the reader's own. The tests name both so the expected string does not move
+   with the machine.
  *
  * The shorter forms below follow the same rule for the places that have only a column to spare:
  * a day for "Last used", a clock for the toolbar, and both for one activity line. None of them
@@ -20,7 +20,12 @@
  */
 
 /** What a line shows when the account has no such moment: a dash, never an empty line. */
+import { locale } from './i18n.js';
+
 export const MISSING_STAMP = '—';
+
+/* Dates follow the page's language; English visitors keep the exact `en-IN` wording. */
+const dateLocale = locale === 'ta' ? 'ta-IN' : 'en-IN';
 
 /* The one reader of a stamp, so a millisecond number and an ISO string from the vault mean the
    same thing here. Zero, a non-number and a string that is not a date are all absent. */
@@ -48,7 +53,7 @@ function zoneOption(timeZone) {
  * `year: true` adds the year for a sentence that names a saved copy, where a day alone cannot
  * tell this year's copy from last year's.
  */
-export function formatShortDate(stamp, { locale = 'en-IN', timeZone = undefined, year = false } = {}) {
+export function formatShortDate(stamp, { locale = dateLocale, timeZone = undefined, year = false } = {}) {
   const when = momentOf(stamp);
   if (!when) return MISSING_STAMP;
 
@@ -61,7 +66,7 @@ export function formatShortDate(stamp, { locale = 'en-IN', timeZone = undefined,
 }
 
 /** A clock for the toolbar: `02:03`, 24-hour and as narrow as the two numbers allow. */
-export function formatClock(stamp, { locale = 'en-IN', timeZone = undefined } = {}) {
+export function formatClock(stamp, { locale = dateLocale, timeZone = undefined } = {}) {
   const when = momentOf(stamp);
   if (!when) return MISSING_STAMP;
 
@@ -74,7 +79,7 @@ export function formatClock(stamp, { locale = 'en-IN', timeZone = undefined } = 
 }
 
 /** A day and its clock for one activity line: `2 Dec, 02:03`. */
-export function formatDayTime(stamp, { locale = 'en-IN', timeZone = undefined, year = false, seconds = false } = {}) {
+export function formatDayTime(stamp, { locale = dateLocale, timeZone = undefined, year = false, seconds = false } = {}) {
   const when = momentOf(stamp);
   if (!when) return MISSING_STAMP;
 
@@ -96,7 +101,7 @@ export function formatDayTime(stamp, { locale = 'en-IN', timeZone = undefined, y
  * A stamp of zero and a stamp that is not a number are absent: the account record writes these
  * once it exists, so a caller that never saw one is reading a vault that was never told.
  */
-export function formatStamp(stamp, { locale = 'en-IN', timeZone = undefined } = {}) {
+export function formatStamp(stamp, { locale = dateLocale, timeZone = undefined } = {}) {
   if (typeof stamp !== 'number' || !Number.isFinite(stamp) || stamp <= 0) return MISSING_STAMP;
 
   const when = new Date(stamp);

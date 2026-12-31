@@ -23,33 +23,40 @@ all; sync only ever moves the sealed blob.
 
 ## Collected links (an optional extension)
 
-Beside the vault there is an optional companion extension, in `extension/`. Installed, it counts the addresses this
-browser opens and lists them under the vault's own list as a second section, where the ones worth keeping can be
-added. It is a separate, opt-in install: the vault works exactly as it does without it.
+Beside the vault there is an optional companion extension, in `extension/`. Installed, it records each page this
+browser opens with the moment it happened and lists them under the vault's own list as a second section, where the
+ones worth keeping can be added. It is a separate, opt-in install: the vault works exactly as it does without it.
 
-Nothing collected is in the vault until it is added. The list lives in the extension's own local storage, is never
-synced, and cannot reach the sealed blob on its own — so it is local only whether or not sync is on. A plain JSON
-export from Settings includes the collected list beside the vault when the extension is installed; importing that
-file puts the rows back in the collected list, not the vault. Turning it on, how long and how many rows are kept,
-what each site is recorded as, and what is never collected are all decided in Settings → Collected links inside the
-vault, sealed with the vault and pushed to the extension.
+Nothing collected is in the vault until it is added, unless automatic add is turned on. The visit log lives in the
+extension's own local storage (IndexedDB), is never synced by the extension, and cannot reach the sealed blob on its
+own. A plain JSON export from Settings includes the collected visits beside the bookmarks when the extension is
+installed; importing that file puts the rows back in the collected log, not the vault. Collection on or off, the
+retention window, private windows and automatic add are decided in Settings → Collected links inside the vault,
+sealed with the vault and pushed to the extension.
 
-A visit is counted against the hostname — a domain and each of its subdomains are their own row, and the page is
-not recorded — so a site whose addresses multiply (a video, a post) does not grow the list. A site can ask for a
-narrower slice instead (one row per profile or per repository) from Settings, and a site can ask for pages back.
-Rules apply from the moment they are saved.
+Every visit is stored as one row: the full address and the UTC moment it loaded — nothing else. No count, no site, no
+time bucket is ever stored; every one of them is computed when the list is read. The list folds the visits in three
+levels — domains only, domains with their subdomains, or domains with subdomains and every page under them — and
+changing the fold rewrites no row. The extension trims the buffer after the retention window (a year by default;
+"until I clear them" keeps them), drops the oldest past a 10-million-row safety cap, and never touches the vault's own
+log. An insights view counts the same visits by site, hour, day and profile.
 
 The extension asks for `tabs` (the permission a browser describes as reading your browsing history), `storage`,
-`alarms`, and `history`; and makes no network request at all. `tabs` and `alarms` count a page load and apply the
-retention window. `history` is spent on one action a person presses — **Bring in this profile's history** — and is
-never read at install, on a timer, or in the background. `npm run check` fails if any of that stops being true.
+`alarms`, `unlimitedStorage`, and `history`; and makes no network request at all. `tabs` records a page load and
+`alarms` applies the retention window every six hours. `history` is spent on one action a person presses — **Bring in
+this profile's history** — and is never read at install, on a timer, or in the background. `npm run check` fails
+if any of that stops being true.
 
-The tabs already open when the extension is installed, or when collection is switched on, are counted once into the
-local list. The vault holds nothing until a row is added; adding a row the vault already holds merges this device's
-count into the existing bookmark, and the local row stays, so later visits keep arriving.
+The tabs already open when the extension is installed, or when collection is switched on, are recorded once into
+the local list. The vault holds nothing until a row is added; adding a row the vault already holds keeps the visit
+log as the one place its count is counted from, so later visits keep arriving.
 
 Install steps for both browser families — Chromium-based desktop browsers and Firefox desktop — are maintained at
-<https://bookmarks.332321.xyz/docs/releases>. A release carries both parcels, built from `extension/` by
+<https://bookmarks.332321.xyz/docs/releases>. When the page is newer than the installed extension, a persistent notice
+above the list says so: visits captured in that gap are not saved as visits in the vault until the extension is updated
+and the page reloaded. While that is true the page still reads the older extension's count rows into the earlier-visit
+slots, lists each address with its count so it can be added by hand, and promotes them when automatic add is on; none
+of those counts ever become invented visit times. A release carries both parcels, built from `extension/` by
 `npm run package:extension` and `npm run package:extension:firefox`; `docs/firefox-extension.md` covers the Firefox
 manifest difference. The invitation itself — one message, one code, and the first day's list — is operator material
 and lives outside this repository, in `local/`.
@@ -189,27 +196,33 @@ refused, used or expired code each reads as its own sentence, and the code is no
 account that already exists is never asked for one — the code is for the creation that opens the
 account, and a reinstall or a second device signs in instead.
 
-Each device counts its own opens, and a merge adds the counts up per device rather than keeping the
-larger number. Two browsers on one phrase settle on one total, and a second merge does not raise it.
-A bookmark's own sheet says how much of its count was counted here and how much on the other
-devices — the row shows the sum, the sheet explains it.
+A bookmark is a marker — its address, name, category, pin or colour — and stores no count at all. Every count the
+vault shows is computed from the visit log: the extension's rows in this browser, the rows this page wrote when it
+was opened, and the pre-visit aggregate rows (one per address, an address and a count) kept as "earlier visits".
+An older vault document that still carried its counts on the record (`uses`, `clickCount`, `openCount`) opens
+through a migration sheet: it names what will move, asks for a sealed or plain backup carrying the whole browser
+profile, verifies the saved file against the vault and collected history, then writes the counts as per-source
+earlier-visit rows and folds any old visit database, checking the write before saving the cleaned document. The
+record becomes a marker and the counts show beside new visits; a failed step leaves the vault and the old rows as
+they were and offers Try again or Start fresh from the backup. A server copy written by an older build is kept the
+same way and shows a one-time notice telling the person to update any browser still signed in to the vault. A
+bookmark's own sheet says how many visits its address has and when it was last seen, derived from those rows.
 
-A short activity log lives inside the same sealed vault: one line when a count changes — opened
-from this list, opened in the browser, merged from another device, restored from a backup, or
-imported. A line names when it happened, which device saw it, the address, the cause, and the
-total before and after; where one device's slot moved, it names that device too. The log is a
-ring: at most 100 lines, nothing older than 90 days, and no more than 24,000 characters of log
-JSON — about 80 lines with a full address, fewer when the rest of the vault is large. On save the
-oldest lines are dropped first if the whole document would not fit the hosted copy (1,000,000
-sealed characters), so a full log plus a nearly full vault still fits; bookmarks are never cut.
-It is merged by line id, so syncing the same copy twice adds nothing, and it never leaves the
-vault — no extra request and no server field. A bookmark's sheet shows its own lines; Settings →
-Activity shows the latest across the vault. A device that has not synced cannot show another
-device's line, and the log cannot explain a fall that happened before it existed. Because the log
-is part of the vault, any change to it is a vault change like any other.
+With sync on, visits travel too, and only as sealed chunks. The page groups unsent visits into chunks of at most
+fifty (`{url, visitedMs, profileId}` each), seals each chunk under the vault key with the account id as associated
+data, and appends it to the account object; another device reads chunks after its cursor and folds them into its own
+visit log. Earlier-count rows travel the same sealed pipe in their own marked chunks: two profiles' counts for one
+address add, a repeated copy of one source keeps the larger number, and a count written before sources existed is
+never added on top of the slots it covers. A chunk is immutable once stored: the server gives it a sequence number
+and keeps it, and never sees an address, a visit or a count — only the ciphertext, its length and when it arrived.
+The log itself stays on the device that wrote it; turning sync off leaves it exactly as it is.
 
-Restoring a sealed backup merges it with the vault this device already holds, so a backup taken
-before a visit cannot erase that visit. A device that holds no vault simply gets the backup.
+Both backups carry the collected history of the browser profile beside the vault: the page's visit log, its earlier
+counted rows and the extension's buffer. The sealed format seals that history in its own box under the same
+phrase-derived key, with its own associated data; the plain format writes it beside the document, readable like the
+rest of the file. Restoring either one merges the history into this device's stores as well as merging the vault, so
+a row already held is not doubled and a backup taken before a visit cannot erase that visit. A device that holds no
+vault simply gets the backup.
 
 Creation is invite-only and bounded: one Registry object caps how many accounts may exist, and a
 code is what lets one more be created. The cap falls back to 50 in `src/registry.js` when no deploy
@@ -317,7 +330,7 @@ counters are a brake on one source spending the service, not a quota.
 |---|---|---|
 | Sign-in | `/account`, `/challenge`, `/login`, `/delete` | 10 per minute |
 | Fetch | `/icon`, `/title` | 30 per ten seconds |
-| Vault | `/vault`, `/sessions`, `/sessions/<id>`, `/logout` | 60 per minute |
+| Vault | `/vault`, `/visits`, `/sessions`, `/sessions/<id>`, `/logout` | 60 per minute |
 
 Sign-in and fetch are the two classes that write storage or contact another host; the vault
 class is the app's own traffic and is the most permissive of the three.
@@ -421,6 +434,8 @@ Inside the account object (one per account id):
 |---|---|
 | `account` | The account id; one credential — the public proof key for a phrase-derived account, or the auth secret for a legacy one; plan; units; how the slot was granted; `createdAt`, `lastSeenAt`, `paidUntil`; the operator's size override when one was set. |
 | `vault` | The current sealed blob and the version it is bound to. |
+| `visits:<seq>` | One sealed visit chunk: at most fifty visits, sealed in the browser, with its sequence number and arrival time. |
+| `visits:head` | The latest visit-chunk sequence number and the time it arrived. |
 | `session:<hash>` | One record per signed-in place, keyed by SHA-256 of its token: the random public session id, the client kind (phone, computer or unknown), `createdAt`, `lastSeenAt`, `expiresAt`. The token itself is never stored. |
 | `nonce`, `create-nonce` | The one live challenge for a sign-in or a creation, with its expiry. Single-use, at most sixty seconds old. |
 | `source:<digest>` | One entry per place that got a proof wrong: a digest keyed to the account, the failure count and its window. The address is never stored. |
@@ -461,8 +476,8 @@ Beyond those objects:
   learn that this Worker asked about it, at that moment.
 
 What never reaches the server: the phrase, the vault key, a bookmark's name, URL, tags, notes,
-icon, colour, count or timestamps, the activity log, a session token, and the plaintext of any
-sealed blob or of any invite code.
+icon, colour or timestamps, the address or time of a visit in the clear, a session token, and the
+plaintext of any sealed blob, visit chunk or invite code.
 
 ## Secrets
 

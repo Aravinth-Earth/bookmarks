@@ -11,12 +11,15 @@
 
 import {
   addBookmark,
+  answerUsageQuestion,
   createVault,
   expect,
   expectSynced,
   launch,
   openSettings,
   openVault,
+  enterPhrase,
+  revealPhraseForm,
   settingsItem,
   syncNow,
   test,
@@ -27,8 +30,7 @@ import {
 async function loadOnSecondDevice(phrase) {
   const device = await launch();
   const page = await openVault(await device.context.newPage());
-  await page.locator('#phrase').fill(phrase);
-  await page.locator('#unlock-button').click();
+  await enterPhrase(page, phrase);
 
   const prompt = page.getByRole('dialog', { name: 'This vault is on the server' });
   const offered = await prompt
@@ -38,6 +40,7 @@ async function loadOnSecondDevice(phrase) {
 
   if (offered) {
     await prompt.getByRole('button', { name: 'Load from server' }).click();
+    await answerUsageQuestion(page);
     await expectSynced(page, { attempts: 1 });
   } else {
     /* The existence question can meet the shared sign-in limiter. The same account is reached
@@ -61,6 +64,12 @@ test('a place is signed out from the list, and the survivor keeps syncing', asyn
     await expect
       .poll(async () => (await vaultRows(other.page)).map((row) => row.name), { timeout: 60_000 })
       .toContain('Kept');
+
+    /* The other device's slow poll would sign it back in the moment its token is refused; mark its page hidden
+       so the poll stays quiet until the revoked token is checked by hand below. */
+    await other.page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    });
 
     /* ---- this device sees both places and ends the other one ---- */
     let modal = await openSettings(page);
@@ -104,6 +113,9 @@ test('a place is signed out from the list, and the survivor keeps syncing', asyn
       timeout: 30_000
     });
     await expect(other.page.getByRole('dialog', { name: 'Connected places' })).toHaveCount(0);
+    await other.page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    });
 
     /* ---- the survivor keeps syncing, with the same account and vault ---- */
     await addBookmark(page, { url: 'https://e2e.local/after', name: 'After' });

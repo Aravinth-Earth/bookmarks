@@ -5,6 +5,9 @@ how much space each holds, how it was admitted, first setup, last sign-in, the
 number of live places, and whether the account is disabled. It lives in `admin/` of this repository and
 deploys as its own Worker, separate from the public app.
 
+Workers Builds builds the operator Worker from this folder (root `admin`) in the same repository
+as the public app.
+
 The Worker must never expose vault content. A row is identified by the first six hex characters
 of the SHA-256 of the account id; no bookmark, name, URL, icon, key, auth secret, session token
 or sealed blob is read out, held, logged or rendered. The JSON summary never carries a full

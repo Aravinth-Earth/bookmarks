@@ -35,7 +35,7 @@ const PHRASE = WORDLIST.slice(0, 13).join(' ');
 const ACCOUNT = await deriveAccount(PHRASE);
 /* The only handle a notification may name: the account, as the digest prefix its lines carry. */
 const REF = await (async () => {
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ACCOUNT.accountId));
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ACCOUNT.serverId));
   return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('').slice(0, 12);
 })();
 const SOURCE = '203.0.113.7';
@@ -71,7 +71,7 @@ function storage() {
 
 /** One account object, with a clock the test moves. */
 function vaultObject() {
-  const ctx = { storage: storage(), id: { name: ACCOUNT.accountId } };
+  const ctx = { storage: storage(), id: { name: ACCOUNT.serverId } };
   const env = {
     REGISTRY: {
       idFromName: (name) => ({ name }),
@@ -111,16 +111,18 @@ async function read(response) {
 
 async function provision(harness) {
   const challenge = await read(
-    await harness.vault.fetch(vaultRequest('/account', { accountId: ACCOUNT.accountId, authSecret: ACCOUNT.authSecret }))
+    await harness.vault.fetch(
+      vaultRequest('/account', { accountId: ACCOUNT.serverId, proofKey: ACCOUNT.proofKeyText })
+    )
   );
   assert.equal(challenge.status, 428);
 
-  const proof = await proveAuth(ACCOUNT.authSecret, ACCOUNT.accountId, challenge.body.nonce);
+  const proof = await proveAuth(ACCOUNT.proofKey, ACCOUNT.serverId, challenge.body.nonce);
   const created = await read(
     await harness.vault.fetch(
       vaultRequest('/account', {
-        accountId: ACCOUNT.accountId,
-        authSecret: ACCOUNT.authSecret,
+        accountId: ACCOUNT.serverId,
+        proofKey: ACCOUNT.proofKeyText,
         proof
       })
     )
@@ -128,11 +130,12 @@ async function provision(harness) {
   assert.equal(created.status, 201);
 }
 
-/** A challenge and one wrong proof against it: a sign-in that is refused. */
+/** A challenge and one wrong proof against it: a sign-in that is refused. The proof is shaped
+    like the record's Ed25519 signature, so the attempt is counted against its source. */
 async function failedLogin(harness) {
   const challenge = await read(await harness.vault.fetch(vaultRequest('/challenge')));
   assert.equal(challenge.status, 200);
-  return read(await harness.vault.fetch(vaultRequest('/login', { proof: 'x'.repeat(43) })));
+  return read(await harness.vault.fetch(vaultRequest('/login', { proof: 'A'.repeat(86) })));
 }
 
 /** Run `run`, collecting every event line with the moment the clock held when it was written. */
@@ -217,7 +220,7 @@ test('a sustained failure set raises one notification, and the rest of the set r
     for (let attempt = 0; attempt < 20; attempt += 1) {
       harness.advance(30_000);
       const refused = await read(
-        await harness.vault.fetch(vaultRequest('/login', { proof: 'x'.repeat(43) }))
+        await harness.vault.fetch(vaultRequest('/login', { proof: 'A'.repeat(86) }))
       );
       assert.equal(refused.status, 429, `attempt ${attempt + 1} while locked`);
     }
@@ -239,7 +242,8 @@ test('a sustained failure set raises one notification, and the rest of the set r
   assert.equal(raised[0].group, REF, 'grouped by the account digest, never by a source');
   assert.equal(raised[0].count, RULE.threshold);
   for (const line of events) {
-    assert.equal(JSON.stringify(line).includes(ACCOUNT.accountId), false, 'no account id is named');
+    assert.equal(JSON.stringify(line).includes(ACCOUNT.serverId), false, 'no account id is named');
+    assert.equal(JSON.stringify(line).includes(ACCOUNT.accountId), false, 'no legacy account id is named');
     assert.equal(JSON.stringify(line).includes(SOURCE), false, 'no address is named');
   }
 });

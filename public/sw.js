@@ -13,7 +13,7 @@
  * The API is never cached: a stale vault read would be worse than no answer at all.
  */
 
-const CACHE_NAME = 'bookmarks-10c5a4932d';
+const CACHE_NAME = 'bookmarks-d6d572210b';
 const SHELL = [
   '/',
   '/index.html',
@@ -25,6 +25,8 @@ const SHELL = [
   '/icon-512.png',
   '/manifest.webmanifest',
   '/theme.js',
+  '/i18n.js',
+  '/locales/ta.json',
   '/app.js',
   '/crypto.js',
   '/device-store.js',
@@ -34,18 +36,18 @@ const SHELL = [
   '/vault.js',
   '/bookmarks.js',
   '/import-export.js',
+  '/backup.js',
   '/tiles.js',
   '/stamps.js',
   '/sync.js',
   '/icons.js',
   '/icon-local.js',
   '/icon-store.js',
-  '/activity-local.js',
-  '/local-log.js',
   '/settings-route.js',
   '/sealed-copy.js',
   '/wordlist.js',
   '/wordlist-large.js',
+  '/vendor/chart.umd.min.js',
   '/vendor/noble/argon2.js',
   '/vendor/noble/blake2.js',
   '/vendor/noble/_blake.js',
@@ -54,6 +56,9 @@ const SHELL = [
   '/vendor/noble/utils.js',
   '/vendor/pq/mldsa.js',
   '/collected.js',
+  '/visits.js',
+  '/visit-store.js',
+  '/visit-sync.js',
   '/unlock-count.js',
   '/usage.js',
   '/collector.js',

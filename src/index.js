@@ -12,10 +12,11 @@
 
 import { aboutPage } from './about.js';
 import { docsPage } from './docs.js';
+import { localeFor, localisePage } from './i18n.js';
 import { legalPage } from './legal.js';
 import { logEvent } from './events.js';
 import { cachedVerdict, rememberVerdict } from './dns-cache.js';
-import { MAX_ACCOUNT_BODY, MAX_SMALL_BODY, MAX_VAULT_BODY } from './vault.js';
+import { MAX_ACCOUNT_BODY, MAX_SMALL_BODY, MAX_VAULT_BODY, MAX_VISIT_BODY } from './vault.js';
 
 /* The app is the whole of its own origin: the page sits at `/`, so there is no prefix to strip and
    no path to redirect. The path it was first served under is an unknown path here now, and the
@@ -387,6 +388,7 @@ const ROUTE_CLASS = {
   '/sessions': 'vault',
   '/status': 'signin',
   '/vault': 'vault',
+  '/visits': 'vault',
   '/usage': 'usage',
   [ICON_PATH]: 'fetch',
   [TITLE_PATH]: 'fetch'
@@ -1611,6 +1613,8 @@ async function handleApi(request, env, url) {
        as the backstop, because a caller can omit the length or lie about it. */
     const cap = forward === '/vault'
       ? MAX_VAULT_BODY
+      : forward === '/visits'
+        ? MAX_VISIT_BODY
       : forward === '/account'
           ? MAX_ACCOUNT_BODY
           : MAX_SMALL_BODY;
@@ -1640,6 +1644,9 @@ async function handleApi(request, env, url) {
 
       const stub = env.VAULTS.get(env.VAULTS.idFromName(accountId));
       const target = new URL(`https://vault${forward}`, 'https://vault');
+      /* The visit feed reads its cursor from the query, and `forward` is only the path: carrying the caller's
+         search here keeps `?after=` intact. */
+      target.search = url.search;
       return forwardTo(stub, target, request, await sourceDigest(request, accountId), {
         local: isLocalServer(env, url)
       });
@@ -1697,11 +1704,14 @@ export default {
     if (url.pathname === '/about' || url.pathname === '/about/') {
       const page = aboutPage(url.pathname);
       if (page) {
+        const language = localeFor(request, url);
         const headers = securityHeaders(new Headers({ 'content-type': 'text/html; charset=utf-8' }));
         headers.set('cache-control', 'public, max-age=300');
+        headers.set('vary', 'accept-language');
+        headers.set('content-language', language);
         headers.set('x-robots-tag', 'index, follow');
         headers.set('link', `<https://bookmarks.332321.xyz${page.canonical}>; rel="canonical"`);
-        return new Response(page.html, { status: 200, headers });
+        return new Response(localisePage(page.html, language), { status: 200, headers });
       }
     }
 
@@ -1709,11 +1719,14 @@ export default {
     if (url.pathname === '/legal' || url.pathname === '/legal/' || /^\/legal\/[a-z-]+\/?$/.test(url.pathname)) {
       const page = legalPage(url.pathname);
       if (page) {
+        const language = localeFor(request, url);
         const headers = securityHeaders(new Headers({ 'content-type': 'text/html; charset=utf-8' }));
         headers.set('cache-control', 'public, max-age=300');
+        headers.set('vary', 'accept-language');
+        headers.set('content-language', language);
         headers.set('x-robots-tag', 'index, follow');
         headers.set('link', `<https://bookmarks.332321.xyz${page.canonical}>; rel="canonical"`);
-        return new Response(page.html, { status: 200, headers });
+        return new Response(localisePage(page.html, language), { status: 200, headers });
       }
     }
 
@@ -1722,12 +1735,28 @@ export default {
     if (url.pathname === '/docs' || url.pathname === '/docs/' || /^\/docs\/[a-z-]+$/.test(url.pathname)) {
       const page = docsPage(url.pathname);
       if (page) {
+        const language = localeFor(request, url);
         const headers = securityHeaders(new Headers({ 'content-type': 'text/html; charset=utf-8' }));
         headers.set('cache-control', 'public, max-age=300');
+        headers.set('vary', 'accept-language');
+        headers.set('content-language', language);
         /* The app is noindex; the guide is the part that may be found. */
         headers.set('x-robots-tag', 'index, follow');
         headers.set('link', `<https://bookmarks.332321.xyz${page.canonical}>; rel="canonical"`);
-        return new Response(page.html, { status: 200, headers });
+        return new Response(localisePage(page.html, language), { status: 200, headers });
+      }
+    }
+
+    /* The extension's privacy policy is a static page, but it carries words like every other
+       page on this origin, so it passes through the same language step while staying an asset. */
+    if (url.pathname === '/privacy/') {
+      const asset = await env.ASSETS.fetch(new Request(new URL('/privacy/', url.origin), request));
+      if (asset.ok) {
+        const language = localeFor(request, url);
+        const headers = securityHeaders(assetHeaders(asset));
+        headers.set('vary', 'accept-language');
+        headers.set('content-language', language);
+        return new Response(localisePage(await asset.text(), language), { status: 200, headers });
       }
     }
 

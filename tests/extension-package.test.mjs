@@ -126,6 +126,22 @@ test('the development build adds the loopback bridge without changing the source
   assert.equal(dev.version, source.version, 'the development copy is the same build');
 });
 
+test('the development build for Firefox carries the event page, the add-on id and the local bridge', () => {
+  const outDir = mkdtempSync(join(tmpdir(), 'bookmarks-extension-dev-ff-'));
+  buildDevExtension({ outDir, browser: 'firefox', localOrigin: 'http://127.0.0.1:8791' });
+
+  const dev = JSON.parse(readFileSync(join(outDir, 'manifest.json'), 'utf8'));
+  const worker = readFileSync(join(outDir, 'background.js'), 'utf8');
+  const matches = dev.content_scripts.flatMap((script) => script.matches ?? []);
+
+  assert.deepEqual(dev.background.scripts, ['background.js'], 'Firefox runs the worker as an event page');
+  assert.equal(dev.background.service_worker, undefined);
+  assert.equal(dev.browser_specific_settings.gecko.id, 'bookmarks-collected-links@332321.xyz');
+  assert.ok(matches.includes('http://127.0.0.1/*'), 'the development copy carries the local vault');
+  assert.ok((dev.host_permissions ?? []).includes('http://127.0.0.1/*'));
+  assert.ok(worker.includes('"http://127.0.0.1:8791/"'), 'the toolbar opens the local server');
+});
+
 test('two builds of the same checkout are the same bytes', () => {
   const first = buildExtensionZip({ outDir: mkdtempSync(join(tmpdir(), 'bookmarks-parcel-a-')) });
   const second = buildExtensionZip({ outDir: mkdtempSync(join(tmpdir(), 'bookmarks-parcel-b-')) });

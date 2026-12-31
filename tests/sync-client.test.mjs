@@ -260,6 +260,11 @@ test('every request that carries a body declares it is JSON', async () => {
   const pushed = JSON.parse(calls.find((call) => call.path.endsWith('/vault')).body);
   assert.equal(pushed.iterations, 600_000);
 
+  /* An argon2id vault carries no PBKDF2 count: a zero (or missing) count is not sent at all. */
+  await client.push(1, { iv: 'a'.repeat(16), ct: 'b'.repeat(8), iterations: 0 });
+  const zeroed = JSON.parse(calls.filter((call) => call.path.endsWith('/vault')).pop().body);
+  assert.equal(zeroed.iterations, undefined, 'a zero count is left off the wire');
+
   const carrying = calls.filter((call) => call.body !== undefined);
   assert.ok(carrying.length >= 4, 'creation twice, sign-in and a save each send a body');
   for (const call of carrying) {

@@ -13,10 +13,13 @@
 import {
   addBookmark,
   closeSettings,
+  answerUsageQuestion,
   createVault,
   expect,
   launch,
   openVault,
+  enterPhrase,
+  revealPhraseForm,
   test,
   turnOnSyncPatiently
 } from './fixtures.mjs';
@@ -36,7 +39,7 @@ test('an old-shape server copy opens on a device that holds nothing', async ({ p
     const cryptoModule = await import('/crypto.js');
     const model = await import('/bookmarks.js');
 
-    const { accountId, vaultKey } = await cryptoModule.deriveAccount(secret);
+    const { accountId, vaultKey } = await cryptoModule.deriveAccount(secret, { kdf: 'argon2id' });
     let document = model.createDocument();
     document = model.addBookmark(document, {
       url: 'https://e2e.local/legacy',
@@ -50,6 +53,7 @@ test('an old-shape server copy opens on a device that holds nothing', async ({ p
   const second = await launch();
   try {
     const other = await openVault(await second.context.newPage());
+    await revealPhraseForm(other);
 
     /* The account is real and the sign-in is real; the copy comes from the old shape. */
     await other.route('**/api/a/*/vault', (route) => {
@@ -61,17 +65,19 @@ test('an old-shape server copy opens on a device that holds nothing', async ({ p
           version: 7,
           iv: legacy.iv,
           ct: legacy.ct,
+          /* The seal is the old shape (the account id alone); the key count is still this vault's. */
+          kdf: 'argon2id',
           updatedAt: Date.now()
         })
       });
     });
 
-    await other.locator('#phrase').fill(phrase);
-    await other.locator('#unlock-button').click();
+    await enterPhrase(other, phrase);
 
     const prompt = other.getByRole('dialog', { name: 'This vault is on the server' });
     await expect(prompt).toBeVisible({ timeout: 30_000 });
     await prompt.getByRole('button', { name: 'Load from server' }).click();
+    await answerUsageQuestion(other);
 
     await expect(other.locator('#vault-status')).toContainText(/Synced/i, { timeout: 60_000 });
     await expect

@@ -10,27 +10,31 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  MAX_BOOKMARKS,
   addBookmark,
   createDocument,
   deleteBookmark,
   mergeDocuments,
-  recordClick,
   updateBookmark
 } from '../public/bookmarks.js';
 import {
   MAX_IMPORT_BYTES,
   MAX_IMPORT_SKEW_MS,
   PLAIN_FORMAT,
+  PROFILE_PLAIN_FORMAT,
+  PROFILE_SEALED_FORMAT,
   SEALED_FORMAT,
   exportBrowserBookmarks,
   exportPlain,
+  exportPlainProfile,
   exportSealed,
+  exportSealedProfile,
   importBrowserBookmarks,
   importPlain,
   linkHref,
   mergeInto,
+  normalizeHistory,
   parseSealed,
+  parseSealedBackup,
   sanitizeDocument
 } from '../public/import-export.js';
 
@@ -60,7 +64,7 @@ const LEGACY = [
   { url: 'javascript:alert(1)', name: 'Nope', click_count: 1 }
 ];
 
-test('the retired sites.json imports, with its dates, colours and click counts', () => {
+test('the retired sites.json imports, with its dates and colours', () => {
   const { document, statistics } = importPlain(LEGACY, now);
 
   assert.equal(statistics.imported, 3);
@@ -71,7 +75,6 @@ test('the retired sites.json imports, with its dates, colours and click counts',
   const example = document.bookmarks.find((bookmark) => bookmark.hostname === 'example.com');
   assert.equal(example.url, 'https://example.com/');
   assert.equal(example.name, 'Example');
-  assert.equal(example.clickCount, 42);
   assert.equal(example.color, '#4a90e2');
   assert.equal(example.createdAt, new Date(T1).toISOString());
   assert.equal(example.updatedAt, new Date(T2).toISOString());
@@ -149,55 +152,8 @@ test('merging an import matches by URL and applies the same rules as a sync', ()
 
   const example = document.bookmarks.find((bookmark) => bookmark.hostname === 'example.com');
   assert.equal(example.name, 'Existing');
-  assert.equal(example.clickCount, 5);
 
   assert.ok(document.bookmarks.some((bookmark) => bookmark.hostname === 'new.example.org'));
-});
-
-test('a file over the ceiling reports the ceiling, not a fault in its entries', () => {
-  const rows = Array.from({ length: MAX_BOOKMARKS + 7 }, (_, index) => ({
-    url: `https://over-${index}.example/`,
-    name: `Over ${index}`
-  }));
-
-  const { statistics, document } = importPlain(rows, now);
-
-  assert.equal(document.bookmarks.length, MAX_BOOKMARKS);
-  assert.equal(statistics.overCap, 7, 'the seven past the ceiling are counted as not fitting');
-  assert.equal(statistics.skipped, 0, 'none of them is called unreadable');
-  assert.equal(statistics.seen, MAX_BOOKMARKS + 7, 'the file is counted at what it held');
-});
-
-test('a merge stops at the limit and reports what it left out', () => {
-  const full = {
-    schema: 1,
-    tombstones: [],
-    prefs: { iconOnly: false },
-    bookmarks: Array.from({ length: MAX_BOOKMARKS }, (_, index) => ({
-      id: `id-${index}`,
-      url: `https://site-${index}.example/`,
-      hostname: `site-${index}.example`,
-      origin: `https://site-${index}.example`,
-      name: '',
-      clickCount: 0,
-      pinned: false,
-      hideLabel: false,
-      icon: null,
-      color: null,
-      createdAt: new Date(NOW).toISOString(),
-      updatedAt: new Date(NOW).toISOString(),
-      lastClickedAt: null
-    }))
-  };
-  const incoming = importPlain([{ url: 'one-more.example' }], now).document;
-
-  const { document, statistics } = mergeInto(full, incoming, now);
-  assert.equal(statistics.added, 0);
-  /* Nothing was wrong with the entry: the vault has no room. The dialog says the two apart, so the counters are
-     separate too. */
-  assert.equal(statistics.skipped, 0);
-  assert.equal(statistics.overCap, 1);
-  assert.equal(document.bookmarks.length, MAX_BOOKMARKS);
 });
 
 test('a browser bookmark file imports, decoding entities and keeping the added date', () => {
@@ -369,8 +325,6 @@ test('a plain export brought back into an empty vault is the vault it was taken 
       url: 'https://example.com/deep',
       name: 'Example',
       search: 'Hidden Title',
-      clickCount: 7,
-      uses: { 'device-one': 4 },
       hideLabel: true
     },
     at(T0)
@@ -383,7 +337,6 @@ test('a plain export brought back into an empty vault is the vault it was taken 
     { pinned: true, icon: 'data:image/png;base64,AAAA', color: '#ff0000' },
     at(T1)
   );
-  document = recordClick(document, clickedId, at(T2), { device: 'device-one' });
 
   const gone = addBookmark(document, { url: 'https://gone.example/', name: 'Gone' }, at(T0));
   document = deleteBookmark(gone.document, gone.bookmark.id, at(T3));
@@ -395,7 +348,6 @@ test('a plain export brought back into an empty vault is the vault it was taken 
   assert.equal(exported.pinned, true);
   assert.equal(exported.icon, 'data:image/png;base64,AAAA');
   assert.equal(exported.color, '#ff0000');
-  assert.equal(exported.lastClickedAt, new Date(T2).toISOString());
   assert.equal(document.tombstones.length, 1);
   assert.equal(document.prefs.iconOnly, true);
 
@@ -407,16 +359,6 @@ test('a plain export brought back into an empty vault is the vault it was taken 
   assert.deepEqual(back.tombstones, document.tombstones, 'the deletion crosses with it');
   assert.deepEqual(back.prefs, document.prefs, 'the view it was taken from crosses too');
 
-  /* A count that arrives from a file still leaves one line, and the line the file carried for
-     the record it describes is still filed under that record. */
-  assert.ok(
-    back.activity.some((event) => event.bookmarkId === clickedId && event.cause === 'click'),
-    'the click the file recorded is still filed under the bookmark'
-  );
-  assert.ok(
-    back.activity.some((event) => event.bookmarkId === clickedId && event.cause === 'import'),
-    'the count that arrived from the file left a line'
-  );
 });
 
 test('a file that repeats an id still gives each record its own', () => {
@@ -443,7 +385,7 @@ test('a file stamped past this device clock arrives at the import time, and stay
   const envelope = (record) =>
     JSON.stringify(
       exportPlain(
-        { schema: 1, bookmarks: [record], tombstones: [], activity: [], prefs: { iconOnly: false } },
+        { schema: 1, bookmarks: [record], tombstones: [], prefs: { iconOnly: false } },
         now
       )
     );
@@ -454,15 +396,12 @@ test('a file stamped past this device clock arrives at the import time, and stay
     origin: 'https://future.example',
     name: 'Future',
     search: '',
-    clickCount: 0,
-    uses: {},
     pinned: false,
     hideLabel: false,
     icon: null,
     color: null,
     createdAt: iso(NOW),
     updatedAt: iso(NOW),
-    lastClickedAt: null,
     ...overrides
   });
 
@@ -471,23 +410,20 @@ test('a file stamped past this device clock arrives at the import time, and stay
     envelope(
       record({
         createdAt: iso(NOW + 60_000),
-        updatedAt: iso(NOW + 60_000),
-        lastClickedAt: iso(NOW + 60_000)
+        updatedAt: iso(NOW + 60_000)
       })
     ),
     now
   ).document;
   assert.ok(60_000 < MAX_IMPORT_SKEW_MS, 'a minute is inside the allowance');
   assert.equal(near.bookmarks[0].updatedAt, iso(NOW + 60_000));
-  assert.equal(near.bookmarks[0].lastClickedAt, iso(NOW + 60_000));
 
   /* A stamp past the allowance is a mistake rather than a time, and is read as the arrival. */
   const far = importPlain(
     envelope(
       record({
         createdAt: '+033658-09-27T01:46:40.000Z',
-        updatedAt: iso(Date.UTC(9999, 0, 1)),
-        lastClickedAt: iso(Date.UTC(9999, 0, 1))
+        updatedAt: iso(Date.UTC(9999, 0, 1))
       })
     ),
     now
@@ -495,7 +431,6 @@ test('a file stamped past this device clock arrives at the import time, and stay
   const landed = far.bookmarks[0];
   assert.equal(landed.createdAt, iso(NOW), 'a creation past the clock reads as the import');
   assert.equal(landed.updatedAt, iso(NOW), 'an edit past the clock reads as the import');
-  assert.equal(landed.lastClickedAt, iso(NOW));
 
   /* The deletion, then the copy another device still holds. The record must not come back. */
   const deleted = deleteBookmark(far, landed.id, () => NOW + 60_000);
@@ -523,7 +458,6 @@ function documentWithRefusedUrls() {
   return {
     ...createDocument(),
     prefs: { iconOnly: true, view: 'pills', updatedAt: T1 },
-    activity: [],
     bookmarks: [
       record('kept', 'https://example.com/x', 'Example'),
       record('script', 'javascript:alert(1)', 'Script'),
@@ -544,7 +478,6 @@ test('a document is sanitised to its http and https entries, and the rest are co
   /* Everything that is not a bookmark list crosses untouched. */
   assert.equal(document.schema, createDocument().schema);
   assert.deepEqual(document.prefs, { iconOnly: true, view: 'pills', updatedAt: T1 });
-  assert.deepEqual(document.activity, []);
 });
 
 test('a browser export writes only the entries that pass the URL rule', () => {
@@ -632,19 +565,16 @@ test('a folder in a browser file names no bookmark, and a repeated title keeps i
   assert.equal(document.bookmarks.some((bookmark) => /Folder|Deeper/.test(bookmark.name)), false);
 });
 
-test('a repeat that arrives after the ceiling is still a repeat', () => {
-  /* 600 distinct addresses, then 20 of the first repeated: the vault fills at 500, so the repeats arrive while it has
-     no room. They were counted only as "does not fit", and the dialog said the file held no repeats. */
+test('a file larger than the old ceiling imports every distinct address, and repeats are counted once', () => {
   const entries = [];
   for (let index = 0; index < 600; index += 1) entries.push({ url: `https://site${index}.example/page`, name: `Site ${index}` });
   for (let index = 0; index < 20; index += 1) entries.push({ url: `https://site${index}.example/page`, name: `Site ${index} again` });
 
   const { document, statistics } = importPlain(entries, now);
-  assert.equal(document.bookmarks.length, MAX_BOOKMARKS);
-  assert.equal(statistics.imported, MAX_BOOKMARKS);
+  assert.equal(document.bookmarks.length, 600);
+  assert.equal(statistics.imported, 600);
   assert.equal(statistics.duplicates, 20, 'the file repeats twenty addresses');
   assert.equal(statistics.repeats.length, 20);
-  assert.equal(statistics.overCap, 100, 'and a hundred distinct addresses do not fit');
 });
 
 test('a category round-trips through a plain export and import', () => {
@@ -723,4 +653,117 @@ test('a browser bookmark file imports with no category', () => {
   const { document } = importBrowserBookmarks(html, now);
 
   assert.equal(document.bookmarks[0].category, '', 'browser exports stay uncategorised');
+});
+
+test('a profile plain backup carries the vault and the collected history together', () => {
+  const document = exportPlain(createDocument(), now).document;
+  const history = {
+    visits: [
+      { url: 'https://a.example/', visitedMs: 1_700_000_000_000, profileId: 'p1' },
+      { url: 'https://a.example/', visitedMs: 1_700_000_000_000, profileId: 'p1' },
+      { url: 'https://b.example/', visitedMs: 1_700_000_001_000, profileId: 'p1' },
+      { url: 'javascript:alert(1)', visitedMs: 1_700_000_002_000 }
+    ],
+    earlier: [
+      { url: 'https://old.example/', visits: 8, firstSeenAt: '2024-01-01T00:00:00Z', lastSeenAt: '2025-01-01T00:00:00Z' },
+      { url: 'https://old.example/', visits: 12, firstSeenAt: '2024-06-01T00:00:00Z', lastSeenAt: '2025-06-01T00:00:00Z' },
+      { url: 'https://zero.example/', visits: 0 }
+    ]
+  };
+
+  const envelope = exportPlainProfile(document, history, now);
+  assert.equal(envelope.format, PROFILE_PLAIN_FORMAT);
+  assert.equal(envelope.history.visits.length, 2, 'the repeated visit is kept once and the bad URL is dropped');
+  assert.deepEqual(envelope.history.earlier, [
+    {
+      url: 'https://old.example/',
+      source: 'legacy',
+      visits: 12,
+      firstSeenAt: '2024-01-01T00:00:00.000Z',
+      lastSeenAt: '2025-06-01T00:00:00.000Z'
+    }
+  ]);
+
+  const back = importPlain(JSON.stringify(envelope), now);
+  assert.equal(back.document.bookmarks.length, 0);
+  assert.equal(back.collected.length, 0, 'a profile backup does not use the old flat collected list');
+  assert.deepEqual(back.history, envelope.history, 'the history round-trips unchanged');
+});
+
+test('a profile plain backup refuses a nested envelope, like the older wrapper', () => {
+  const envelope = exportPlainProfile(exportPlain(createDocument(), now).document, { visits: [], earlier: [] }, now);
+  const nested = { format: PROFILE_PLAIN_FORMAT, document: envelope, history: { visits: [], earlier: [] } };
+  assert.throws(() => importPlain(nested, now), /wrapped more than once/);
+});
+
+test('a profile sealed backup keeps both boxes and still parses the vault half', () => {
+  const sealed = { iv: 'aXY', ct: 'Y3Q', at: 4, kdf: 'argon2id', iterations: 210000 };
+  const box = { iv: 'boxiv', ct: 'boxct' };
+  const envelope = exportSealedProfile(sealed, box, now);
+  assert.equal(envelope.format, PROFILE_SEALED_FORMAT);
+  assert.deepEqual(envelope.vault, { iv: 'aXY', ct: 'Y3Q', at: 4, kdf: 'argon2id', iterations: 210000 });
+  assert.deepEqual(envelope.history, box);
+
+  const parsed = parseSealedBackup(JSON.stringify(envelope));
+  assert.equal(parsed.format, PROFILE_SEALED_FORMAT);
+  assert.deepEqual(parsed.sealed, sealed);
+  assert.deepEqual(parsed.historyBox, box);
+  assert.deepEqual(parseSealed(envelope), sealed, 'the vault-only reader still finds the sealed vault');
+
+  const legacy = parseSealedBackup(exportSealed(sealed, now));
+  assert.equal(legacy.format, SEALED_FORMAT);
+  assert.equal(legacy.historyBox, null, 'an older backup has no collected history');
+
+  assert.throws(() => exportSealedProfile(sealed, null, now), /no collected history/);
+  assert.throws(
+    () => parseSealedBackup({ ...envelope, history: undefined }),
+    /no collected history/,
+    'a newer backup without its history box is refused rather than silently restored as vault-only'
+  );
+});
+
+test('normalizeHistory keeps only usable rows and sorts them', () => {
+  const history = normalizeHistory({
+    visits: [
+      { url: 'https://b.example/', visitedMs: 2, profileId: 'p' },
+      { url: 'https://a.example/', visitedMs: 2, profileId: 'p' },
+      { url: 'https://a.example/', visitedMs: -1 },
+      { url: 'not a url', visitedMs: 3 }
+    ],
+    earlier: [{ url: 'https://b.example/', visits: 2 }, { url: 'https://a.example/', visits: 1 }]
+  });
+  assert.deepEqual(history.visits.map((visit) => visit.url), ['https://a.example/', 'https://b.example/']);
+  assert.deepEqual(history.earlier.map((row) => row.url), ['https://a.example/', 'https://b.example/']);
+  const withExtension = normalizeHistory({
+    extension: {
+      visits: [{ url: 'https://ext.example/', visitedMs: 5 }, { url: 'javascript:alert(1)', visitedMs: 6 }],
+      earlier: [{ url: 'https://ext-old.example/', visits: 3 }]
+    }
+  });
+  assert.deepEqual(withExtension.extension.visits, [{ url: 'https://ext.example/', visitedMs: 5 }]);
+  assert.equal(withExtension.extension.earlier[0].url, 'https://ext-old.example/');
+  assert.equal(withExtension.extension.earlier[0].source, 'legacy');
+
+  /* Two sources for one address are two rows (their totals add); a repeated source keeps the larger number. */
+  const slots = normalizeHistory({
+    earlier: [
+      { url: 'https://slot.example/', source: 'uses:one', visits: 5, firstSeenAt: '2025-01-01T00:00:00Z' },
+      { url: 'https://slot.example/', source: 'uses:two', visits: 3, firstSeenAt: '2024-01-01T00:00:00Z' },
+      { url: 'https://slot.example/', source: 'uses:one', visits: 7, firstSeenAt: '2025-06-01T00:00:00Z' }
+    ]
+  });
+  assert.deepEqual(
+    slots.earlier.map((row) => [row.source, row.visits]),
+    [
+      ['uses:one', 7],
+      ['uses:two', 3]
+    ],
+    'sources stay separate and a repeated source keeps its larger total'
+  );
+  assert.equal(slots.earlier[0].firstSeenAt, '2025-01-01T00:00:00.000Z');
+  assert.deepEqual(
+    normalizeHistory(null),
+    { visits: [], earlier: [], extension: { visits: [], earlier: [] } },
+    'no history is an empty history'
+  );
 });

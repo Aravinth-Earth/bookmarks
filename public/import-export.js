@@ -12,26 +12,24 @@
  */
 
 import {
-  MAX_BOOKMARKS,
   SCHEMA,
   TOMBSTONE_DAYS,
-  activityEvent,
   addBookmark,
-  appendActivity,
-  changedSlot,
   createDocument,
-  fitActivity,
+  fitDocument,
   mergeBookmark,
   mergeCollectedIcons,
   mergeIconTries,
-  normaliseActivity,
-  normaliseUses,
-  normalizeUrl,
-  useCount
+  normalizeUrl
 } from './bookmarks.js';
 
 export const PLAIN_FORMAT = 'bookmarks-plain/1';
 export const SEALED_FORMAT = 'bookmarks-sealed/1';
+/* A profile backup carries both halves of this browser profile: the vault, and the collected history that lives
+   beside it (the visit log, its earlier-count rows and the extension's buffer). The document keeps its old envelope
+   field; the history sits in `history`, sealed in the sealed format. */
+export const PROFILE_PLAIN_FORMAT = 'bookmarks-plain/2';
+export const PROFILE_SEALED_FORMAT = 'bookmarks-sealed/2';
 
 /* The key-derivation function a vault was sealed under. It names an algorithm, not a secret: a
    restore has to know which one before it can derive anything, and the work factor alone cannot
@@ -41,7 +39,7 @@ const KDFS = new Set(['argon2id', 'pbkdf2']);
 
 /* An import is a file a person chose, not a stream: the whole text has to be in memory anyway,
    so it is refused before it is parsed or scanned. Eight mebibytes is far beyond a real bookmark
-   file (the vault holds at most 500 records) and small enough that a hostile one cannot freeze
+   file (a few hundred records at most in practice) and small enough that a hostile one cannot freeze
    the tab. A JavaScript string's length counts UTF-16 units, each at least one byte in UTF-8, so
    the character check is never looser than the byte check the caller makes before reading. */
 export const MAX_IMPORT_BYTES = 8 * 1024 * 1024;
@@ -112,13 +110,6 @@ function legacySearch(entry) {
   return typeof entry?.actual_name === 'string' ? entry.actual_name.trim() : '';
 }
 
-function legacyClicks(entry) {
-  /* A file from this app spells the field `clickCount`; the retired app spelled it `click_count`.
-     Reading only one of them turned an exported seven into an imported zero. */
-  const value = entry?.click_count ?? entry?.clickCount;
-  return Number.isInteger(value) && value >= 0 ? value : 0;
-}
-
 function legacyColor(entry) {
   /* The same split as the count above: a file from this app spells it `color`, the retired app
      spelled it `button_color`, and reading one name lost the colour written under the other. */
@@ -183,20 +174,14 @@ function legacyTombstones(value, stamp) {
 /**
  * Add one imported record to a working document, keeping the source's dates rather than now's.
  *
- * `addBookmark` does the validation, the duplicate check and the limit, and then the record is
+ * `addBookmark` does the validation and the duplicate check, and then the record is
  * replaced with the same one carrying the original timestamps. Reusing that path is what keeps
  * an import from accepting something an add would refuse.
- *
- * A file that came from this app carries the per-device slots, so they cross with the record:
- * an import that kept only `clickCount` would look like a count that fell, especially on a
- * device that had no other copy. A file with counts leaves one line each, in the same sealed
- * document, because a count arrived here from outside the vault.
  */
-function addImported(document, entry, now, { device, cause, id }) {
+function addImported(document, entry, now, { id }) {
   const at = typeof now === 'function' ? now() : now;
   const createdMs = importedMillis(entry.createdAt, at, at);
   const updatedMs = importedMillis(entry.updatedAt, at, createdMs);
-  const clickedMs = importedMillis(entry.lastClickedAt, at, null);
 
   const { document: added, bookmark } = addBookmark(
     document,
@@ -205,13 +190,10 @@ function addImported(document, entry, now, { device, cause, id }) {
       name: entry.name,
       search: entry.search,
       category: entry.category,
-      clickCount: entry.clickCount,
       color: entry.color,
       pinned: entry.pinned,
       icon: entry.icon,
-      hideLabel: entry.hideLabel,
-      uses: entry.uses,
-      openCount: entry.openCount
+      hideLabel: entry.hideLabel
     },
     () => createdMs
   );
@@ -219,47 +201,118 @@ function addImported(document, entry, now, { device, cause, id }) {
   const record = {
     ...bookmark,
     id: id ?? bookmark.id,
+    /* The counts an older file carried ride on the record so the page's own reader can keep them as earlier-count
+       rows; a new export has none of these keys. */
+    ...(entry.clickCount === undefined ? {} : { clickCount: entry.clickCount }),
+    ...(entry.uses === undefined ? {} : { uses: entry.uses }),
+    ...(entry.openCount === undefined ? {} : { openCount: entry.openCount }),
+    ...(entry.lastClickedAt === undefined ? {} : { lastClickedAt: entry.lastClickedAt }),
     /* A record cannot be created after it was last edited; a file that says so is read with the
        later of the two dates as the earlier one. */
     createdAt: new Date(Math.min(createdMs, updatedMs)).toISOString(),
-    updatedAt: new Date(updatedMs).toISOString(),
-    lastClickedAt: clickedMs === null ? null : new Date(clickedMs).toISOString()
+    updatedAt: new Date(updatedMs).toISOString()
   };
 
   const bookmarks = [...added.bookmarks];
   bookmarks[bookmarks.length - 1] = record;
-  let next = { ...added, bookmarks };
-
-  if (useCount(record) > 0) {
-    next = appendActivity(
-      next,
-      [
-        activityEvent(
-          {
-            device,
-            bookmarkId: record.id,
-            url: record.url,
-            cause,
-            before: 0,
-            after: useCount(record),
-            slot: importedSlot(record)
-          },
-          now
-        )
-      ],
-      now
-    );
-  }
-
-  return { document: next, bookmark: record };
+  return { document: { ...added, bookmarks }, bookmark: record };
 }
 
-/** The one device slot a freshly imported record carries, when it carries exactly one. */
-function importedSlot(record) {
-  const uses = normaliseUses(record.uses);
-  const devices = Object.keys(uses);
-  if (devices.length !== 1) return null;
-  return { device: devices[0], before: 0, after: uses[devices[0]] };
+/**
+ * The collected history a profile backup carries.
+ *
+ * It has two sides that stay apart because they are put back in different places: this page's own visit log and
+ * earlier-count rows, and the extension's buffer. Both are read through the same rules as the live stores: an address
+ * that cannot be kept is left out, a visit is identified by its profile, address and moment so exporting the same
+ * history twice does not double it, and an earlier-count row keeps the larger total and the wider date range when a
+ * file names the same address twice. The result is sorted so two descriptions of the same history compare equal.
+ */
+function historyUrl(value) {
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  try {
+    return normalizeUrl(value).url;
+  } catch {
+    return null;
+  }
+}
+
+function historyStamp(value) {
+  if (typeof value !== 'string' || value === '') return null;
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? null : new Date(at).toISOString();
+}
+
+function normalizeHistoryVisits(raw) {
+  const visits = new Map();
+  for (const rawVisit of Array.isArray(raw) ? raw : []) {
+    if (!rawVisit || typeof rawVisit !== 'object') continue;
+    const url = historyUrl(rawVisit.url);
+    const visitedMs = Number.isFinite(rawVisit.visitedMs) ? Math.trunc(rawVisit.visitedMs) : null;
+    if (url === null || visitedMs === null || visitedMs < 0) continue;
+    const profileId = typeof rawVisit.profileId === 'string' ? rawVisit.profileId : '';
+    const key = `${profileId}|${url}|${visitedMs}`;
+    if (!visits.has(key)) {
+      visits.set(key, { url, visitedMs, ...(profileId === '' ? {} : { profileId }) });
+    }
+  }
+  return [...visits.values()].sort(
+    (left, right) =>
+      left.visitedMs - right.visitedMs ||
+      left.url.localeCompare(right.url) ||
+      (left.profileId ?? '').localeCompare(right.profileId ?? '')
+  );
+}
+
+function normalizeHistoryEarlier(raw) {
+  const earlier = new Map();
+  for (const rawRow of Array.isArray(raw) ? raw : []) {
+    if (!rawRow || typeof rawRow !== 'object') continue;
+    const url = historyUrl(rawRow.url);
+    const count = Number.isInteger(rawRow.visits) && rawRow.visits > 0 ? rawRow.visits : 0;
+    if (url === null || count === 0) continue;
+    /* The source names whose count this is: one device's old count and another's share a row only when the source
+       matches, so two profiles sum and a repeated copy of one profile's count keeps the larger number. */
+    const source = typeof rawRow.source === 'string' && rawRow.source !== '' ? rawRow.source : 'legacy';
+    const key = `${url}\u0000${source}`;
+    const row = {
+      url,
+      source,
+      visits: count,
+      firstSeenAt: historyStamp(rawRow.firstSeenAt),
+      lastSeenAt: historyStamp(rawRow.lastSeenAt)
+    };
+    const before = earlier.get(key);
+    if (!before) {
+      earlier.set(key, row);
+      continue;
+    }
+    earlier.set(key, {
+      url,
+      source,
+      visits: Math.max(before.visits, row.visits),
+      firstSeenAt: [before.firstSeenAt, row.firstSeenAt].filter(Boolean).sort()[0] ?? null,
+      lastSeenAt: [before.lastSeenAt, row.lastSeenAt].filter(Boolean).sort().pop() ?? null
+    });
+  }
+  return [...earlier.values()].sort(
+    (left, right) => left.url.localeCompare(right.url) || left.source.localeCompare(right.source)
+  );
+}
+
+/** The earlier-count rows of a set of inputs, validated and merged per address and source. */
+export function normalizeEarlierRows(raw) {
+  return normalizeHistoryEarlier(raw);
+}
+
+export function normalizeHistory(raw) {
+  return {
+    visits: normalizeHistoryVisits(raw?.visits),
+    earlier: normalizeHistoryEarlier(raw?.earlier),
+    extension: {
+      visits: normalizeHistoryVisits(raw?.extension?.visits),
+      earlier: normalizeHistoryEarlier(raw?.extension?.earlier)
+    }
+  };
 }
 
 /**
@@ -274,11 +327,10 @@ function importedSlot(record) {
  * @returns {{document: object, statistics: {imported: number, skipped: number, duplicates: number}}}
  */
 export function importPlain(payload, now = Date.now, options = {}) {
-  const settings = { device: options.device ?? 'unsettled', cause: options.cause ?? 'import' };
-  let carried = [];
   let prefs = null;
   let tombstones = [];
   let collected = [];
+  let history = normalizeHistory(null);
 
   let body = typeof payload === 'string' ? importText(payload) : payload;
 
@@ -287,7 +339,15 @@ export function importPlain(payload, now = Date.now, options = {}) {
        are restored by the extension, so they travel back with the result instead of becoming records here. */
     if (Array.isArray(body.collected)) collected = body.collected;
     body = typeof body.document === 'string' ? importText(body.document) : body.document;
-    if (body?.format === PLAIN_FORMAT) {
+    if (body?.format === PLAIN_FORMAT || body?.format === PROFILE_PLAIN_FORMAT) {
+      throw fail('INVALID_IMPORT', 'that file is wrapped more than once');
+    }
+  } else if (body?.format === PROFILE_PLAIN_FORMAT) {
+    /* A profile backup keeps the collected history beside the document in its own section: the page's visit log,
+       its earlier-count rows and whatever the extension's buffer held when the file was written. */
+    history = normalizeHistory(body.history);
+    body = typeof body.document === 'string' ? importText(body.document) : body.document;
+    if (body?.format === PLAIN_FORMAT || body?.format === PROFILE_PLAIN_FORMAT) {
       throw fail('INVALID_IMPORT', 'that file is wrapped more than once');
     }
   }
@@ -297,9 +357,6 @@ export function importPlain(payload, now = Date.now, options = {}) {
     entries = body;
   } else if (body?.schema === SCHEMA) {
     entries = body.bookmarks;
-    /* An export made by this app carries its own log. It is kept only for the bookmarks this
-       file really imports, so a line cannot outlive the record it describes. */
-    carried = normaliseActivity(body.activity, now);
     /* The rest of the document crosses too: the deletions it holds, and the view it was taken
        from. A restore that dropped them brought deleted bookmarks back on the next merge and
        opened on a list the person had already arranged. */
@@ -357,7 +414,6 @@ export function importPlain(payload, now = Date.now, options = {}) {
 
     try {
       const result = addImported(document, legacyEntry(entry), now, {
-        ...settings,
         id: keptId(entry.id, usedIds)
       });
       usedIds.add(result.bookmark.id);
@@ -373,45 +429,42 @@ export function importPlain(payload, now = Date.now, options = {}) {
           url: typeof entry.url === 'string' ? entry.url.trim() : '',
           name: legacyName(entry)
         });
-      } else if (error.code === 'LIMIT') {
-        /* A good record the vault has no room for. Counted apart, because telling the reader it "could not be read"
-           sends them looking for a fault in a file that has none. A repeat that happens to arrive after the ceiling is
-           still a repeat: "no repeats inside the file" was false for exactly this case. */
-        if (repeated) {
-          statistics.duplicates += 1;
-          statistics.repeats.push({
-            url: typeof entry.url === 'string' ? entry.url.trim() : '',
-            name: legacyName(entry)
-          });
-        } else {
-          statistics.overCap += 1;
-        }
       } else {
         statistics.skipped += 1;
       }
     }
   }
 
-  const carriedIds = new Set(remappedIds.keys());
   const present = new Set(document.bookmarks.map((bookmark) => bookmark.id));
-  document = fitActivity({
+  document = fitDocument({
     ...document,
     /* A tombstone that names a record this file also carries is dropped: the record being here
        is the later word, and no file gets to delete what it brings. */
     tombstones: tombstones.filter((tombstone) => !present.has(tombstone.id)),
-    prefs: prefs ?? document.prefs,
-    activity: normaliseActivity(
-      [
-        ...(document.activity ?? []),
-        ...carried
-          .filter((event) => carriedIds.has(event.bookmarkId))
-          .map((event) => ({ ...event, bookmarkId: remappedIds.get(event.bookmarkId) }))
-      ],
-      now
-    )
+    prefs: prefs ?? document.prefs
   });
 
-  return { document, statistics, collected };
+  return { document, statistics, collected, history };
+}
+
+/**
+ * Counts an older file kept on each record: `clickCount` plus a slot per device, and the old single `openCount`.
+ *
+ * They are read only so the page can keep them as earlier-count rows; nothing writes them back onto a bookmark.
+ */
+function legacyClickCount(entry) {
+  const count = entry?.clickCount ?? entry?.click_count;
+  return Number.isInteger(count) && count >= 0 ? count : undefined;
+}
+
+function legacyUses(entry) {
+  const source = entry?.uses;
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return undefined;
+  const uses = {};
+  for (const [device, count] of Object.entries(source)) {
+    if (typeof device === 'string' && device !== '' && Number.isInteger(count) && count >= 0) uses[device] = count;
+  }
+  return Object.keys(uses).length > 0 ? uses : undefined;
 }
 
 function legacyEntry(entry) {
@@ -433,16 +486,16 @@ function legacyEntry(entry) {
     /* Only plain files exported from this app carry a category; older shapes and browser exports
        carry none, and browser imports stay uncategorised for now. */
     category: typeof entry?.category === 'string' ? entry.category : '',
-    clickCount: legacyClicks(entry),
     color: legacyColor(entry),
     pinned: entry.pinned === true,
     icon: legacyIcon(entry),
     hideLabel,
-    /* Present only in a file this app exported; older shapes have neither. Both are validated
-       by `addBookmark`, so a malformed slot is skipped like any other malformed record. */
-    uses: entry.uses,
-    openCount: entry.openCount,
-    lastClickedAt: entry.lastClickedAt,
+    /* Older records carried their counts; they cross the import so the page can keep them as earlier-count rows
+       (a total, never a visit) and then strip them from the record. */
+    clickCount: legacyClickCount(entry),
+    uses: legacyUses(entry),
+    openCount: Number.isInteger(entry?.openCount) && entry.openCount > 0 ? entry.openCount : undefined,
+    lastClickedAt: typeof entry?.lastClickedAt === 'string' ? entry.lastClickedAt : undefined,
     createdAt: entry.created_date ?? entry.createdAt,
     updatedAt: entry.last_updated ?? entry.updatedAt
   };
@@ -459,14 +512,10 @@ function legacyEntry(entry) {
  * under the local id, so the file's own line for that record is dropped rather than left
  * pointing at an id this vault does not hold.
  */
-export function mergeInto(existing, incoming, now = Date.now, options = {}) {
-  const device = options.device ?? 'unsettled';
-  const cause = options.cause ?? 'import';
+export function mergeInto(existing, incoming, now = Date.now) {
   const byUrl = new Map(existing.bookmarks.map((bookmark) => [bookmark.url, bookmark]));
   const bookmarks = [...existing.bookmarks];
   const statistics = { added: 0, updated: 0, skipped: 0, overCap: 0 };
-  const addedIds = new Set();
-  const events = [];
 
   for (const record of incoming.bookmarks) {
     const current = byUrl.get(record.url);
@@ -484,62 +533,13 @@ export function mergeInto(existing, incoming, now = Date.now, options = {}) {
         origin: current.origin
       };
       bookmarks[at] = merged;
-
-      const before = useCount(current);
-      const after = useCount(merged);
-      if (after > before) {
-        events.push(
-          activityEvent(
-            {
-              device,
-              bookmarkId: merged.id,
-              url: merged.url,
-              cause,
-              before,
-              after,
-              slot: changedSlot(current, merged, device)
-            },
-            now
-          )
-        );
-      }
       statistics.updated += 1;
       continue;
     }
 
-    if (bookmarks.length >= MAX_BOOKMARKS) {
-      statistics.overCap += 1;
-      continue;
-    }
     bookmarks.push(record);
     byUrl.set(record.url, record);
-    addedIds.add(record.id);
     statistics.added += 1;
-  }
-
-  const carried = normaliseActivity(incoming.activity, now).filter((event) =>
-    addedIds.has(event.bookmarkId)
-  );
-
-  /* A record added from a file that carried no log still arrived with a count; it gets the line
-     the import would have written. */
-  for (const record of bookmarks) {
-    if (!addedIds.has(record.id) || useCount(record) === 0) continue;
-    if (carried.some((event) => event.bookmarkId === record.id)) continue;
-    events.push(
-      activityEvent(
-        {
-          device,
-          bookmarkId: record.id,
-          url: record.url,
-          cause,
-          before: 0,
-          after: useCount(record),
-          slot: importedSlot(record)
-        },
-        now
-      )
-    );
   }
 
   /* `...existing` carries the local icon maps over as they are; a file that travelled from another
@@ -548,13 +548,9 @@ export function mergeInto(existing, incoming, now = Date.now, options = {}) {
   const collectedIcons = mergeCollectedIcons(existing, incoming);
 
   return {
-    document: fitActivity({
+    document: fitDocument({
       ...existing,
       bookmarks,
-      activity: normaliseActivity(
-        [...events, ...carried, ...(Array.isArray(existing.activity) ? existing.activity : [])],
-        now
-      ),
       ...(Object.keys(iconTries).length > 0 ? { iconTries } : {}),
       ...(Object.keys(collectedIcons).length > 0 ? { collectedIcons } : {})
     }),
@@ -718,6 +714,16 @@ export function exportPlain(document, now = Date.now, collected = undefined) {
   return envelope;
 }
 
+/** The whole profile in plain text: the vault document and the collected history this browser profile holds. */
+export function exportPlainProfile(document, history, now = Date.now) {
+  return {
+    format: PROFILE_PLAIN_FORMAT,
+    exported_at: new Date(now()).toISOString(),
+    document,
+    history: normalizeHistory(history)
+  };
+}
+
 /** A bookmark file any browser can import. */
 export function exportBrowserBookmarks(document) {
   const lines = [
@@ -754,7 +760,7 @@ export function exportBrowserBookmarks(document) {
  * `at` is the version the vault was sealed at. It is part of the associated data, so a backup
  * that dropped it could not be opened again; it names a counter, not a person or a device.
  */
-export function exportSealed(sealed, now = Date.now) {
+function sealedVaultPart(sealed) {
   if (!sealed || typeof sealed.iv !== 'string' || typeof sealed.ct !== 'string') {
     throw fail('INVALID_VAULT', 'there is no sealed vault to export');
   }
@@ -766,23 +772,44 @@ export function exportSealed(sealed, now = Date.now) {
   /* The work factor rides with the box: a backup restored on a device that has never seen this vault needs it before it
      can derive anything, and the count a box was sealed at is part of how it opens. */
   if (Number.isInteger(sealed.iterations)) vault.iterations = sealed.iterations;
+  return vault;
+}
+
+export function exportSealed(sealed, now = Date.now) {
   return {
     format: SEALED_FORMAT,
     exported_at: new Date(now()).toISOString(),
-    vault
+    vault: sealedVaultPart(sealed)
+  };
+}
+
+/**
+ * The whole profile, sealed: the vault box plus the collected history sealed under the same phrase-derived key with
+ * its own associated data. The history never shares the vault's associated data, so a box for one profile's log
+ * cannot be replayed as the vault, and the envelope still carries no account id.
+ */
+export function exportSealedProfile(sealed, historyBox, now = Date.now) {
+  if (!historyBox || typeof historyBox.iv !== 'string' || typeof historyBox.ct !== 'string') {
+    throw fail('INVALID_VAULT', 'that backup carries no collected history');
+  }
+  return {
+    format: PROFILE_SEALED_FORMAT,
+    exported_at: new Date(now()).toISOString(),
+    vault: sealedVaultPart(sealed),
+    history: { iv: historyBox.iv, ct: historyBox.ct }
   };
 }
 
 /** Read a backup envelope, or throw. The caller still has to open it with the phrase. */
-export function parseSealed(payload) {
+export function parseSealedBackup(payload) {
   if (typeof payload === 'string') {
     try {
-      return parseSealed(JSON.parse(payload));
+      return parseSealedBackup(JSON.parse(payload));
     } catch {
       throw fail('INVALID_VAULT', 'that backup is not JSON');
     }
   }
-  if (payload?.format !== SEALED_FORMAT) {
+  if (payload?.format !== SEALED_FORMAT && payload?.format !== PROFILE_SEALED_FORMAT) {
     throw fail('INVALID_VAULT', 'that file is not a sealed backup');
   }
   const vault = payload.vault;
@@ -795,7 +822,20 @@ export function parseSealed(payload) {
   if (Number.isInteger(vault.at)) sealed.at = vault.at;
   if (KDFS.has(vault.kdf)) sealed.kdf = vault.kdf;
   if (Number.isInteger(vault.iterations) && vault.iterations > 0) sealed.iterations = vault.iterations;
-  return sealed;
+  let historyBox = null;
+  if (payload.format === PROFILE_SEALED_FORMAT) {
+    const box = payload.history;
+    if (!box || typeof box.iv !== 'string' || typeof box.ct !== 'string') {
+      throw fail('INVALID_VAULT', 'that backup carries no collected history');
+    }
+    historyBox = { iv: box.iv, ct: box.ct };
+  }
+  return { format: payload.format, sealed, historyBox };
+}
+
+/** Read a sealed envelope and keep only the vault half, for callers that never restore the collected history. */
+export function parseSealed(payload) {
+  return parseSealedBackup(payload).sealed;
 }
 
 /** Re-exported so a caller does not need to reach into the model for the one URL rule. */

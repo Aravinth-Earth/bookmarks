@@ -13,7 +13,10 @@
 import {
   addBookmark,
   closeSettings,
+  answerUsageQuestion,
   createVault,
+  enterPhrase,
+  revealPhraseForm,
   expect,
   expectSynced,
   launch,
@@ -41,14 +44,13 @@ async function syncedVault(page) {
 async function askOnDevice(phrase) {
   const device = await launch();
   const other = await openVault(await device.context.newPage());
-  await other.locator('#phrase').fill(phrase);
-  await other.locator('#unlock-button').click();
+  await enterPhrase(other, phrase);
 
   const prompt = other.getByRole('dialog', { name: 'This vault is on the server' });
   await expect(prompt, 'a device that holds nothing is asked about the server copy').toBeVisible({
     timeout: 30_000
   });
-  await expect(prompt, 'the question says what loading does').toContainText(/Loading brings its bookmarks/i);
+  await expect(prompt, 'the question says what loading does').toContainText(/sealed copy from the server/i);
   return { device, page: other, prompt };
 }
 
@@ -59,6 +61,7 @@ test('loading the server copy brings the bookmarks across and turns sync on', as
   const { device, page: other, prompt } = await askOnDevice(phrase);
   try {
     await prompt.getByRole('button', { name: 'Load from server' }).click();
+    await answerUsageQuestion(other);
 
     /* The click starts a sync with no control left to press. If the limiter answered it, press
        Sync now once the server's window has passed; the row assertion below is unchanged. */
@@ -85,6 +88,7 @@ test('starting empty leaves this device alone, with sync still off', async ({ pa
   const { device, page: other, prompt } = await askOnDevice(phrase);
   try {
     await prompt.getByRole('button', { name: 'Start empty' }).click();
+    await answerUsageQuestion(other);
 
     /* No bookmarks, and nothing was turned on behind the answer. */
     await expect.poll(async () => (await vaultRows(other)).length, { timeout: 15_000 }).toBe(0);
@@ -108,20 +112,20 @@ test('a server that cannot answer says so instead of opening silently empty', as
   const device = await launch();
   try {
     const other = await openVault(await device.context.newPage());
+    await revealPhraseForm(other);
 
     /* The existence check is the one request that could be refused by the limiter or lost to an
        outage. It is answered with a refusal here, which is the shape the client treats as "could
        not ask" — the branch that must not leave an empty list unexplained. */
     await other.route('**/api/a/*/challenge', (route) =>
       route.fulfill({
-        status: 429,
+        status: 500,
         contentType: 'application/json',
-        body: JSON.stringify({ error: 'rate_limited' })
+        body: JSON.stringify({ error: 'server_error' })
       })
     );
 
-    await other.locator('#phrase').fill(phrase);
-    await other.locator('#unlock-button').click();
+    await enterPhrase(other, phrase);
 
     await expect(other.locator('#status'), 'the device says it could not ask').toContainText(
       /Could not ask the server about this vault/i,

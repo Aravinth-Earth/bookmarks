@@ -1,6 +1,7 @@
 /**
  * An account that was created the old way — a 22-character id and an auth secret, no public key —
- * still signs in, still reads its vault, and can still be created.
+ * still signs in and still reads its vault. It can no longer be created: the server cannot tie
+ * that id to a credential a caller presents.
  *
  * These tests are the guard on the phrase id's second job. The id is the input to the vault key's
  * salt and the associated data of every sealed blob, so it has to keep being exactly what it was.
@@ -217,45 +218,49 @@ test('a vault sealed for that record still opens with its phrase and its id', as
   await assert.rejects(openVault(key, stored, OTHER_ID, 1));
 });
 
-test('a legacy-shaped id is still created through its auth secret, and stores no key', async () => {
+test('a legacy id can no longer be claimed by a caller who only knows the id', async () => {
   const harness = object();
 
+  /* The original attack: the victim's id is known, the secret is the caller's own. The old branch
+     checked two shapes and wrote the caller's secret, so the phrase's owner could never claim it. */
   const blind = await read(
+    await harness.vault.fetch(
+      request('/account', { body: { accountId: LEGACY_ID, authSecret: STRANGER.authSecret } })
+    )
+  );
+  assert.equal(blind.status, 400);
+  assert.equal(blind.body.error, 'invalid');
+  assert.equal(await harness.storage.get('account'), undefined, 'nothing is written');
+  assert.equal(
+    await harness.storage.get('create-nonce'),
+    undefined,
+    'no challenge is minted for a claim that cannot succeed'
+  );
+
+  /* An alternate representation: a caller who gets a nonce from /challenge and signs it still
+     has no proof that the secret belongs to this id. The refusal happens before the proof. */
+  const challenge = await read(await harness.vault.fetch(request('/challenge')));
+  const proof = prove(STRANGER.authSecret, LEGACY_ID, challenge.body.nonce);
+  const claimed = await read(
+    await harness.vault.fetch(
+      request('/account', {
+        body: { accountId: LEGACY_ID, authSecret: STRANGER.authSecret, proof }
+      })
+    )
+  );
+  assert.equal(claimed.status, 400);
+  assert.equal(claimed.body.error, 'invalid');
+  assert.equal(await harness.storage.get('account'), undefined, 'the proof writes nothing');
+
+  /* Even the phrase's own secret cannot create a legacy account now: creation requires a key that
+     commits to the id. An existing record, seeded in the first test here, still signs in. */
+  const phrase = await read(
     await harness.vault.fetch(
       request('/account', { body: { accountId: LEGACY_ID, authSecret: account.authSecret } })
     )
   );
-  assert.equal(blind.status, 428);
-  assert.equal(blind.body.error, 'proof_required');
-  assert.equal(typeof blind.body.nonce, 'string');
-  assert.equal(await harness.storage.get('account'), undefined, 'nothing is written yet');
-
-  const proof = prove(account.authSecret, LEGACY_ID, blind.body.nonce);
-  const created = await read(
-    await harness.vault.fetch(
-      request('/account', {
-        body: { accountId: LEGACY_ID, authSecret: account.authSecret, proof }
-      })
-    )
-  );
-  assert.equal(created.status, 201);
-  assert.equal(created.body.created, true);
-
-  const record = await harness.storage.get('account');
-  assert.equal(record.accountId, LEGACY_ID);
-  assert.equal(record.authSecret, account.authSecret, 'the secret is what the record keeps');
-  assert.equal('proofKey' in record, false, 'and it keeps no key alongside it');
-
-  /* The account it just created signs in, so the secret it stored is the one it will check. */
-  const challenge = await read(await harness.vault.fetch(request('/challenge')));
-  const signedIn = await read(
-    await harness.vault.fetch(
-      request('/login', {
-        body: { proof: prove(account.authSecret, LEGACY_ID, challenge.body.nonce) }
-      })
-    )
-  );
-  assert.equal(signedIn.status, 200);
+  assert.equal(phrase.status, 400);
+  assert.equal(await harness.storage.get('account'), undefined);
 });
 
 test('a legacy-shaped id cannot be created with a proof key', async () => {

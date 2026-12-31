@@ -26,7 +26,7 @@ temporary developer load of the Firefox parcel.
   anywhere. Only the address and a count: no titles, no page text, no referrer.
 - One row per address, folded at read time into a site, a host or a page — so changing how a site is recorded
   never loses a count.
-- The vault decides: collection on or off, a record level per site, exclusions for a site, a hostname or one
+- The vault decides: collection on or off, a record level per site, a retention window, a hostname or one
   path, retention, a row limit, a daily cap, a visit floor, private windows. Every change is sealed into the
   vault and pushed to the extension, so a reinstall picks up what the vault already decided.
 - A six-hourly tidy that applies the retention and the row limit, and a toolbar badge that says when the vault

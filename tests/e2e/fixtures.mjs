@@ -40,7 +40,7 @@ async function localInvite(page) {
   return (await response.json()).code;
 }
 
-export async function turnOnSync(page, phrase) {
+export async function turnOnSync(page, phrase, { invite: fillInvite = true } = {}) {
   const modal = await openSettings(page);
   await (await settingsItem(modal, /^Sync: off/)).click();
 
@@ -56,7 +56,9 @@ export async function turnOnSync(page, phrase) {
   }
 
   /* Creation is invite-only. The local harness mints one through its E2E-only route; a remote
-     target can supply E2E_INVITE or it must already have an account. */
+     target can supply E2E_INVITE or it must already have an account. A test that examines the
+     question itself passes `invite: false` and leaves the field as the app drew it. */
+  if (!fillInvite) return;
   const invite = page.locator('#invite-code');
   const askedInvite = await invite
     .waitFor({ state: 'visible', timeout: 5000 })
@@ -115,8 +117,8 @@ async function settledStatus(page, timeout = 25_000) {
  * Only the throttle is waited out. A full server, a wrong phrase and a server that wants a code
  * are answers rather than delays, and retrying them would be the suite arguing with the page.
  */
-export async function turnOnSyncPatiently(page, phrase) {
-  await turnOnSync(page, phrase);
+export async function turnOnSyncPatiently(page, phrase, options = {}) {
+  await turnOnSync(page, phrase, options);
   await settleSync(page);
 }
 
@@ -291,7 +293,59 @@ export async function openVault(page) {
   return page;
 }
 
+/**
+ * The first-run usage question opens a beat after a vault does, over the whole page.
+ *
+ * The suite has no opinion on it, and a test that presses anything while it is up waits on a click
+ * the backdrop never lets through — the test then fails on a timeout that names no defect. Answer it
+ * once per profile; the decision is stored, so a later unlock does not ask again.
+ */
+export async function answerUsageQuestion(page) {
+  /* The decision is stored on this device: once one unlock has answered it (or a test set it), no later unlock
+     asks again and this returns at once rather than waiting out the dialog's delay. */
+  const decided = await page
+    .evaluate(() => localStorage.getItem('bookmarks-usage-consent') !== null)
+    .catch(() => false);
+  if (decided) return;
+
+  const keep = page.locator('#modal-root').getByRole('button', { name: 'Keep private' });
+  const shown = await keep
+    .waitFor({ state: 'visible', timeout: 5_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (shown) await keep.click();
+}
+
 /** Make a vault and return the phrase it was sealed with, which the screen shows once. */
+
+/**
+ * Answer every first-run question a new vault or a fresh unlock asks: the usage opt-in and, when the companion
+ * extension is present, its collection onboarding. A test that is about something else calls this so no question
+ * sits over the page it is about to press.
+ */
+export async function dismissFirstRun(page) {
+  await answerUsageQuestion(page);
+  for (const [name, decline] of [
+    ['Set up collection', /skip for now/i],
+    ['Bring in this browser’s history?', /not now/i],
+    ['Save future visits in this vault?', /not now/i]
+  ]) {
+    const dialog = page.getByRole('dialog', { name });
+    /* A short wait: when the question is not asked the helper must not hold the page for seconds, because the
+       caller may be reading a status sentence that fades. */
+    const offered = await dialog
+      .waitFor({ state: 'visible', timeout: 350 })
+      .then(() => true)
+      .catch(() => false);
+    if (offered) await dialog.getByRole('button', { name: decline }).click();
+  }
+}
+
+/** A new vault or a fresh unlock asks the first-run usage question a moment later; tests that do not test it answer it. */
+async function dismissUsage(page) {
+  await dismissFirstRun(page);
+}
+
 export async function createVault(page) {
   /* A device with nothing on it gets the welcome door; a device showing the unlock form gets the quiet button.
      Both open the same create sheet, so press whichever this device actually offers. */
@@ -310,7 +364,41 @@ export async function createVault(page) {
   await page.locator('#modal-root').getByRole('button', { name: /create vault/i }).click();
 
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await dismissUsage(page);
   return phrase;
+}
+
+/**
+ * Reveal the phrase form on a device that holds nothing, then leave it on screen.
+ *
+ * A reloaded client settles after paint: its first lock-screen decision can arrive after a press
+ * and put the welcome back. Press again until the form has stayed up for a moment.
+ */
+export async function revealPhraseForm(page) {
+  const welcome = page.locator('#lock-welcome');
+  const phrase = page.locator('#phrase');
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if (await welcome.isVisible()) await page.getByRole('button', { name: 'I have a phrase' }).click();
+    await page.waitForTimeout(350);
+    if (await phrase.isVisible()) {
+      await expect(welcome).toBeHidden();
+      return;
+    }
+  }
+  await expect(phrase).toBeVisible();
+}
+
+/**
+ * Type the phrase on a device that holds nothing and press Unlock. The app may answer with the
+ * server-copy question rather than the vault, so this stops after the press; the first-run usage
+ * question is answered here so it cannot sit over the prompt that comes next.
+ */
+export async function enterPhrase(page, phrase) {
+  await revealPhraseForm(page);
+  await page.locator('#phrase').fill(phrase);
+  await page.locator('#unlock-button').click();
+  /* An unlock asks the usage question only; collection onboarding belongs to creating a vault or the setup link. */
+  await answerUsageQuestion(page);
 }
 
 export async function unlockVault(page, phrase) {
@@ -318,6 +406,7 @@ export async function unlockVault(page, phrase) {
   await page.locator('#phrase').fill(phrase);
   await page.locator('#unlock-button').click();
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await answerUsageQuestion(page);
 }
 
 /**
@@ -329,6 +418,10 @@ export async function unlockVault(page, phrase) {
 export async function lockVault(page) {
   const modal = await openSettings(page);
   await (await settingsItem(modal, /lock the vault/i)).click();
+  /* Locking forgets the remembered key, so it asks once before doing it. */
+  const confirm = page.locator('#modal-root').getByRole('button', { name: /^Lock$/ });
+  const asked = await confirm.waitFor({ state: 'visible', timeout: 2000 }).then(() => true).catch(() => false);
+  if (asked) await confirm.click();
   await expect(page.locator('#lock-view')).toBeVisible({ timeout: 30_000 });
 }
 
@@ -349,23 +442,52 @@ export async function addBookmark(page, { url, name = '' }) {
 /* ------------------------------------------------------------------ settings */
 
 export async function openSettings(page) {
-  await page.locator('#settings-button').click();
-  const modal = page.locator('#modal-root');
-  await expect(modal.locator('.settings-list').first()).toBeVisible();
-  return modal;
+  const view = page.locator('#settings-view');
+  if (!(await view.isVisible())) await page.locator('#settings-button').click();
+  await expect(view).toBeVisible();
+  const body = page.locator('#settings-body');
+  await expect(body.locator('.settings-nav-item').first()).toBeVisible();
+  /* The whole settings page, so a caller may read its heading as well as its rows. */
+  return view;
 }
 
 /**
- * One row of the settings sheet. Every section of the sheet is open at once, so the row is simply found.
+ * One row of the settings page, found wherever it lives.
+ *
+ * Settings is a page of panes. The helper walks the pane buttons until the row named is rendered, opens
+ * the advanced disclosure when the row is inside one, and returns the row locator so the caller can
+ * press or read it.
  */
-export async function settingsItem(modal, label) {
-  return modal.locator('.settings-item').filter({ hasText: label }).first();
+export async function settingsItem(body, label) {
+  const page = body.page();
+  const nav = body.locator('.settings-nav-item');
+  const count = await nav.count();
+  for (let index = 0; index < count; index += 1) {
+    await nav.nth(index).click();
+    const pane = body.locator('.settings-pane');
+    await expect(pane).toBeVisible();
+    const details = pane.locator('details.settings-more');
+    for (let at = 0; at < await details.count(); at += 1) {
+      const open = await details.nth(at).getAttribute('open');
+      if (open === null) await details.nth(at).locator('summary').click();
+    }
+    const matches = pane.locator('.settings-item').filter({ hasText: label });
+    if ((await matches.count()) > 0) return matches.first();
+  }
+  return body.locator('.settings-item').filter({ hasText: label }).first();
 }
 
-/** Settings closes and reopens itself after a change, so this is the way back out. */
+/** Settings is a page now: Back leaves it, and the bookmarks return. */
 export async function closeSettings(page) {
-  await page.keyboard.press('Escape');
-  await expect(page.locator('#modal-root .settings-list')).toHaveCount(0);
+  const view = page.locator('#settings-view');
+  for (let press = 0; press < 2 && (await view.isVisible()); press += 1) {
+    const back = page.locator('#settings-back');
+    if (await back.isVisible()) await back.click();
+    else await page.keyboard.press('Escape');
+    if (!(await view.isVisible())) break;
+    if (press === 1) await page.keyboard.press('Escape');
+  }
+  await expect(view).toBeHidden();
 }
 
 /** Collection is off until the vault says otherwise, and the vault says it here. */
@@ -378,6 +500,13 @@ export async function enableCollection(page) {
 export async function chooseSetting(page, label, value) {
   const modal = await openSettings(page);
   await (await settingsItem(modal, label)).locator('select').selectOption(value);
+  await closeSettings(page);
+}
+
+/** Choose the rollup the collected section shows: grouped, domains, hosts or addresses. */
+export async function showCollectedAs(page, value) {
+  const modal = await openSettings(page);
+  await (await settingsItem(modal, /show collected links as/i)).locator('select').selectOption(value);
   await closeSettings(page);
 }
 
@@ -425,7 +554,10 @@ export async function visit(context, pathname) {
 
 /** Wait until the section agrees with the condition, because it fills from a message rather than a reload. */
 export async function expectCollectedCount(page, count) {
-  await expect(page.locator('#collected-list .row:not(.row-head)')).toHaveCount(count, { timeout: 30_000 });
+  /* Leaf rows only: the fold puts a site and a host row above the pages, and those parent rows are headings. */
+  await expect(page.locator('#collected-list .row:not(.row-head):not([data-parent="true"])')).toHaveCount(count, {
+    timeout: 30_000
+  });
 }
 
 export const test = base.extend({
@@ -436,7 +568,10 @@ export const test = base.extend({
     await browser.close();
   },
   page: async ({ context }, use) => {
-    const page = await openVault(await context.newPage());
+    const page = await context.newPage();
+    /* A selector that never resolves should fail its own step, not run the test to its wall-clock limit. */
+    page.setDefaultTimeout(20_000);
+    await openVault(page);
     await use(page);
   }
 });

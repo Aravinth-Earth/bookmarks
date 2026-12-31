@@ -60,7 +60,7 @@
                     <button id="welcome-open" class="button button-quiet" type="button">I have a phrase</button>
                     <button id="welcome-restore" class="button button-quiet" type="button">Restore a sealed backup</button>
                 </div>
-                <p class="field-hint lock-guide"><a href="/docs/start">Read the guide</a> — what the vault keeps, and what it does not. <a href="/usage/">How usage is counted</a>.</p>
+                <p class="field-hint lock-guide" data-i18n-html><a href="/docs/start">Read the guide</a> — what the vault keeps, and what it does not. <a href="/usage/">How usage is counted</a>.</p>
             </div>
 
             <form id="lock-form" class="lock-form" novalidate>
@@ -180,6 +180,11 @@
                     <span class="button-label">Lock</span>
                 </button>
 
+                <button id="insights-button" class="button button-quiet" type="button" aria-label="Insights" title="Insights — computed on this device">
+                    <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 19V5M4 19h16M8 16v-5M12 16V8M16 16v-3M20 16V6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                    <span class="button-label">Insights</span>
+                </button>
+
                 <button id="settings-button" class="button button-quiet" type="button" aria-label="Settings">
                     <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 8h9M19 8h1M4 16h3M13 16h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="15" cy="8" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="16" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
                     <span class="button-label">Settings</span>
@@ -196,12 +201,28 @@
                 </span>
                 <div class="sync-refusal-copy">
                     <p id="sync-refusal-title" class="sync-refusal-title">No room for a new account</p>
-                    <p class="sync-refusal-text">
+                    <p class="sync-refusal-text" data-i18n-html>
                         This server has a fixed number of vault spaces and all of them are in use, so it cannot create a new account.
                         Write to <a href="mailto:aravinth@332321.xyz?subject=Bookmarks%20account%20request">aravinth@332321.xyz</a> to ask for one; this vault keeps working on this device.
                     </p>
                 </div>
                 <button id="sync-refusal-dismiss" class="button button-quiet sync-refusal-dismiss" type="button">Dismiss</button>
+            </section>
+
+            <section id="collector-outdated" class="sync-refusal" role="alert" aria-labelledby="collector-outdated-title" hidden>
+                <span class="sync-refusal-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" focusable="false">
+                        <path d="M12 3.6 2.9 20.4h18.2L12 3.6Z"/>
+                        <path d="M12 9.5v4.4M12 17.4v.1"/>
+                    </svg>
+                </span>
+                <div class="sync-refusal-copy">
+                    <p id="collector-outdated-title" class="sync-refusal-title">The browser extension is out of date</p>
+                    <p class="sync-refusal-text" data-i18n-html>
+                        New visits are not being saved as visits in this vault while the extension in this browser is older than this page.
+                        <a href="/docs/releases" target="_blank" rel="noopener">Update the extension from the releases page</a>, then reload this page.
+                    </p>
+                </div>
             </section>
 
             <form id="add-form" class="add" novalidate hidden>
@@ -243,18 +264,6 @@
                         <div id="add-category-options" class="category-combo-list" role="listbox" aria-label="Categories" hidden></div>
                     </div>
                 </div>
-                <label class="field field-start">
-                    <span class="field-label">Initial uses <em>optional</em></span>
-                    <input
-                        id="add-start"
-                        type="number"
-                        min="0"
-                        step="1"
-                        inputmode="numeric"
-                        placeholder="0"
-                        autocomplete="off"
-                        title="The number of uses to start from, for a list carried in from elsewhere">
-                </label>
                 <div class="add-actions">
                     <button class="button button-primary add-button" type="submit">Add</button>
                     <button id="add-cancel" class="button button-quiet" type="button">Cancel</button>
@@ -265,53 +274,38 @@
             <button id="icon-suggestion" class="button button-quiet icon-suggestion" type="button" hidden></button>
 
             <p id="view-hint" class="view-hint" hidden>
-                <span id="view-hint-pills">This view opens pages. To edit or delete, switch the view to <strong>List</strong>.</span>
-                <span id="view-hint-manual" hidden>Drag a row to reorder, or press Alt+↑/↓ on a focused row. This order stays on this device.</span>
+                <span id="view-hint-pills" data-i18n-html>This view opens pages. To edit or delete, switch the view to <strong>List</strong>.</span>
+                <span id="view-hint-manual" hidden data-i18n-html>Drag a row to reorder, or press Alt+↑/↓ on a focused row. This order stays on this device.</span>
             </p>
 
             <ul id="list" class="list" aria-label="Bookmarks"></ul>
 
             <p id="empty" class="empty" hidden></p>
 
-            <details id="rules" class="rules" aria-labelledby="rules-title" hidden>
-                <summary id="rules-title" class="collected-title">
-                    Rules
-                    <span class="view-hint">What is counted, and what is not.</span>
-                </summary>
-                <div class="rules-body">
-                    <div class="rules-actions">
-                        <button id="rule-add" class="button button-quiet" type="button">Record a site differently</button>
-                        <button id="rule-exclude" class="button button-quiet" type="button">Never collect a site</button>
-                    </div>
-                    <div id="rules-list" class="settings-list"></div>
-                </div>
-            </details>
-
             <section id="collected" class="collected" aria-labelledby="collected-title" hidden>
                 <h2 id="collected-title" class="collected-title">
                     Collected on this device
                     <span id="collected-count" class="collected-count"></span>
                 </h2>
-                <p class="view-hint">Kept by the browser extension. Nothing here is in your vault until you add it; the <strong>⋯</strong> menu on a row can stop its site or remove it.</p>
+                <p class="view-hint" id="collected-hint" data-i18n-html>Kept by the browser extension: one row per visit with its address and time. Visits stay in this browser until you add them. The <strong>⋯</strong> menu on a row can remove it.</p>
+                <label class="collected-scope collected-level">
+                    <span class="collected-scope-label">Show</span>
+                    <select id="collected-level">
+                        <option value="pages">Domains, subdomains and pages</option>
+                        <option value="hosts">Domains and subdomains</option>
+                        <option value="domains">Domains only</option>
+                    </select>
+                </label>
 
                 <div id="collected-bar" class="collected-bar" role="group" aria-label="Selected collected links" hidden>
                     <span id="collected-bar-count" class="collected-bar-count"></span>
                     <button id="collected-add" class="button button-primary" type="button">Add to vault</button>
                     <button id="collected-dismiss" class="button button-quiet" type="button">Dismiss</button>
-                    <span class="collected-rule">
-                        <label class="collected-scope">
-                            <span class="collected-scope-label">Never collect</span>
-                            <select id="collected-scope">
-                                <option value="site">Site and subdomains</option>
-                                <option value="host">This hostname</option>
-                                <option value="path">This path</option>
-                            </select>
-                        </label>
-                        <button id="collected-exclude" class="button button-quiet" type="button">Exclude</button>
-                    </span>
                 </div>
 
                 <ul id="collected-list" class="list collected-list" data-view="pills" aria-label="Collected links"></ul>
+                <p id="collected-legacy" class="view-hint" hidden></p>
+                <ul id="collected-legacy-rows" class="legacy-rows" aria-label="Earlier collected addresses" hidden></ul>
             </section>
         </section>
 
@@ -325,6 +319,18 @@
             </div>
             <div id="settings-body" class="settings-page-body"></div>
         </section>
+
+        <section id="insights-view" class="insights-page" hidden aria-label="Insights">
+            <div class="insights-page-head">
+                <button id="insights-back" class="button button-quiet settings-page-back" type="button">
+                    <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <span class="button-label">Back</span>
+                </button>
+                <h1 class="settings-page-title">Insights</h1>
+                <span class="view-hint">Computed on this device from your visits</span>
+            </div>
+            <div id="insights-body" class="insights-page-body"></div>
+        </section>
     </main>
 
     <div id="modal-root"></div>
@@ -332,6 +338,7 @@
     <p id="status" class="status" role="status" aria-live="polite"></p>
 
     <script src="/e.js" defer></script>
+    <script src="/vendor/chart.umd.min.js" defer></script>
     <script type="module" src="/app.js"></script>
 </body>
 </html>

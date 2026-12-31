@@ -268,7 +268,8 @@ test('a no-store response is still served and still decodes', async () => {
 test('nothing in the page asks a bookmarked site for its icon', () => {
   /* A direct request to the bookmark's own host would tell that site this browser exists, that
      this device visits it, and that the vault holds it — the one thing the proxy exists to
-     prevent. So every request the page makes is same-origin, to /api/. */
+     prevent. So every request the page makes is same-origin: the API at /api/ or the static
+     locale catalogue at /locales/. */
   const offenders = [];
   let inspected = 0;
 
@@ -280,7 +281,7 @@ test('nothing in the page asks a bookmarked site for its icon', () => {
       const callee = match[2];
       const rest = text.slice(match.index + match[0].length).trimStart();
       const bare = rest.replace(/^['"`]/, '');
-      const sameOrigin = /^\/api\//.test(bare) || /^\$\{(API|TITLE_API)\}/.test(bare);
+      const sameOrigin = /^\/api\//.test(bare) || /^\/locales\//.test(bare) || /^\$\{(API|TITLE_API)\}/.test(bare);
       /* The sync client's own fetch is handed a base that defaults to `/api`, on this origin; it
          is never the host of a bookmark. */
       const clientBase = callee === 'this.fetch' && /^\$\{this\.base\}/.test(bare);

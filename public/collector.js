@@ -13,13 +13,21 @@
 
 export const BRIDGE_SOURCE = 'bookmarks-collector';
 export const PAGE_SOURCE = 'bookmarks-page';
-export const BRIDGE_VERSION = 2;
+export const BRIDGE_VERSION = 3;
+/* The previous bridge version, still spoken only to read an installed extension's count rows while it is being
+   updated. Nothing is written through it; the page asks for a snapshot and accepts one that carries `items`. */
+export const LEGACY_BRIDGE_VERSION = 2;
 
 /* Long enough for a waking service worker, short enough that a page with no extension does not sit waiting. */
 export const REPLY_TIMEOUT_MS = 1200;
 
 /** A reply as the rest of the page reads it: a snapshot, a count, or nothing. */
 export function isSnapshot(reply) {
+  return Boolean(reply) && reply.ok === true && Array.isArray(reply.visits) && Boolean(reply.policy);
+}
+
+/** A snapshot from the previous bridge version: address rows with counts and no per-visit times. */
+export function isLegacySnapshot(reply) {
   return Boolean(reply) && reply.ok === true && Array.isArray(reply.items) && Boolean(reply.policy);
 }
 
@@ -46,6 +54,21 @@ export function createBridge({ window: host = window, timeout = REPLY_TIMEOUT_MS
 
     const data = event.data;
     if (!data || data.source !== BRIDGE_SOURCE) return;
+    if (data.version === LEGACY_BRIDGE_VERSION) {
+      /* An extension from before this page still answers the older request. Its snapshot is read for the count
+         rows it has; the page keeps saying the extension is out of date, because it cannot send it a policy. */
+      outdated = true;
+      if (data.id !== undefined && waiting.has(data.id)) {
+        const settle = waiting.get(data.id);
+        waiting.delete(data.id);
+        settle(data.reply ?? null);
+        return;
+      }
+      if (data.changed !== undefined) {
+        for (const listener of listeners) listener(data.changed);
+      }
+      return;
+    }
     if (data.version !== BRIDGE_VERSION) {
       outdated = true;
       return;
@@ -92,20 +115,24 @@ export function createBridge({ window: host = window, timeout = REPLY_TIMEOUT_MS
       });
 
       host.postMessage({ source: PAGE_SOURCE, version: BRIDGE_VERSION, id, type, payload }, host.location.origin);
+      /* A read-only request also goes out in the older shape: an extension that has not updated yet ignores the
+         version-3 message and answers this one. Nothing that writes a policy is sent twice. */
+      if (type === 'request' || type === 'hello') {
+        host.postMessage({ source: PAGE_SOURCE, version: LEGACY_BRIDGE_VERSION, id, type, payload }, host.location.origin);
+      }
     });
   }
 
   return {
     hello: () => send('hello'),
     request: () => send('request'),
-    promote: (urls) => send('promote', urls),
     dismiss: (urls) => send('dismiss', urls),
-    exclude: (entries, { keep = false } = {}) => send('exclude', { entries, keep }),
     clear: () => send('clear'),
     setPolicy: (policy) => send('policy', policy),
     importHistory: (options) => send('import-history', options),
     backup: () => send('backup'),
     restore: (items) => send('restore', items),
+    ack: (keys) => send('ack', keys),
     incognito: () => send('incognito'),
 
     /** Whether the last thing the extension said came from another version of the bridge. */

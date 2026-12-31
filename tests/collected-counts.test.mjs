@@ -36,32 +36,3 @@ test('a bookmark takes the browser count for its address, and never a smaller on
     'a lower total is ignored'
   );
 });
-
-test('a click the extension counted is one visit, not two', async () => {
-  const { openCounts } = await import('../public/collected.js');
-  const { recordOpenHere, recordClick, useCount } = await import('../public/bookmarks.js');
-
-  const base = {
-    schema: 1,
-    bookmarks: [{ id: 'a', url: 'https://a.example/', name: 'A', hostname: 'a.example', uses: { mine: 2 }, clickCount: 0, updatedAt: '2026-01-01T00:00:00.000Z' }],
-    prefs: {},
-    tombstones: [],
-    activity: []
-  };
-
-  /* The click in the vault: written as this device's open, because the extension counts the same page load. */
-  const clicked = recordOpenHere(base, 'a', 'mine');
-  assert.equal(useCount(clicked.bookmarks[0]), 3, 'one click is one use');
-
-  /* The extension now reports the load in its total; aligning the device slot to it must change nothing. */
-  assert.deepEqual(openCounts([{ url: 'https://a.example/', visits: 3 }], clicked.bookmarks, 'mine'), []);
-
-  /* A load outside the vault raises the slot by exactly that load. */
-  assert.deepEqual(openCounts([{ url: 'https://a.example/', visits: 4 }], clicked.bookmarks, 'mine'), [
-    { id: 'a', openCount: 4 }
-  ]);
-
-  /* With no collector there is no extension count, so the click keeps counting itself. */
-  const plain = recordClick(base, 'a', undefined, { device: 'mine' });
-  assert.equal(useCount(plain.bookmarks[0]), 3);
-});
