@@ -81,7 +81,7 @@ test('an imported bookmark with no visit in the log reads zero', async ({ page }
   /* A search for the row's own name still finds it. */
   await showList(page);
   await page.locator('#search').fill('never');
-  await expect(page.locator('#list .row-name')).toHaveText('Never');
+  await expect(page.locator('#list .row[data-kind="page"] .row-name')).toHaveText('/never');
 });
 
 test('adding a bookmark by hand records one visit when none exists, and a second add is refused', async ({ page }) => {
@@ -96,7 +96,9 @@ test('adding a bookmark by hand records one visit when none exists, and a second
   const sheet = page.getByRole('dialog', { name: 'Edit bookmark' });
   await sheet.getByRole('textbox', { name: 'Name', exact: true }).fill('Manual two');
   await sheet.getByRole('button', { name: 'Save' }).click();
-  await expect.poll(async () => (await rows(page))[0].name).toBe('Manual two');
+  /* The bookmark's own name still labels its actions; the row label is the page path, the same as in Collected. */
+  await expect(page.getByRole('button', { name: 'Edit Manual two' })).toBeVisible();
+  expect((await rows(page))[0].name).toBe('/manual');
   expect((await rows(page))[0].visits).toBe(1);
 });
 
@@ -109,9 +111,9 @@ test('opening a bookmark writes exactly one visit, and opening again writes a se
   const before = (await rows(page))[0].visits;
   expect(before).toBe(1);
 
-  await openRow(context, page, 'Opened');
+  await openRow(context, page, '/opened');
   await expect.poll(async () => (await rows(page))[0].visits, { timeout: 10_000 }).toBe(before + 1);
-  await openRow(context, page, 'Opened');
+  await openRow(context, page, '/opened');
   await expect.poll(async () => (await rows(page))[0].visits, { timeout: 10_000 }).toBe(before + 2);
 });
 
@@ -121,7 +123,7 @@ test('visits survive a reload and a lock, and the count is derived after unlock'
   await showList(page);
   await addBookmark(page, { url: 'https://offline.example/kept', name: 'Kept' });
   await expect.poll(async () => (await rows(page)).length).toBe(1);
-  await openRow(context, page, 'Kept');
+  await openRow(context, page, '/kept');
   await expect.poll(async () => (await rows(page))[0].visits, { timeout: 10_000 }).toBe(2);
 
   await lockVault(page);
@@ -143,16 +145,16 @@ test('most used and recently used order the list from the derived counts', async
   await addBookmark(page, { url: 'https://offline.example/three', name: 'Three' });
   await expect.poll(async () => (await rows(page)).length).toBe(3);
   /* Each was added once, giving one visit each. Open "Two" twice more. */
-  await openRow(context, page, 'Two');
-  await expect.poll(async () => (await rows(page)).find((row) => row.name === 'Two')?.visits, { timeout: 10_000 }).toBe(2);
+  await openRow(context, page, '/two');
+  await expect.poll(async () => (await rows(page)).find((row) => row.name === '/two')?.visits, { timeout: 10_000 }).toBe(2);
   await page.waitForTimeout(20);
-  await openRow(context, page, 'Two');
-  await expect.poll(async () => (await rows(page)).find((row) => row.name === 'Two')?.visits, { timeout: 10_000 }).toBe(3);
+  await openRow(context, page, '/two');
+  await expect.poll(async () => (await rows(page)).find((row) => row.name === '/two')?.visits, { timeout: 10_000 }).toBe(3);
 
   await page.locator('#sort').selectOption('clicks');
-  await expect.poll(async () => (await rows(page))[0].name).toBe('Two');
+  await expect.poll(async () => (await rows(page))[0].name).toBe('/two');
   await page.locator('#sort').selectOption('lastClicked');
-  await expect.poll(async () => (await rows(page))[0].name).toBe('Two');
+  await expect.poll(async () => (await rows(page))[0].name).toBe('/two');
 });
 
 test('a seeded visit log is folded at read time and malformed rows are ignored', async ({ page }) => {
@@ -176,7 +178,7 @@ test('a seeded visit log is folded at read time and malformed rows are ignored',
   /* Three seeded visits under one profile plus the one written when the bookmark was added: four. */
   await expect.poll(async () => (await rows(page))[0].visits, { timeout: 15_000 }).toBe(4);
   /* No row was invented for the malformed records. */
-  expect((await rows(page)).map((row) => row.name)).toContain('Seeded');
+  expect((await rows(page)).map((row) => row.name)).toContain('/seeded');
 });
 
 test('the insights page renders offline, shows an empty state without visits, and returns to the vault', async ({ page }) => {
@@ -293,7 +295,7 @@ test('an old vault document keeps its stored counts as earlier visits, and the n
   await expect(page.locator('#collected-legacy')).toContainText(/no per-visit time/i);
 
   /* One new visit makes it 803. */
-  await openRow(context, page, 'Old');
+  await openRow(context, page, '/old');
   await expect.poll(async () => (await rows(page))[0].visits, { timeout: 10_000 }).toBe(803);
 
   /* Reopening the same old copy does not add the 802 again; the new visit is still counted once. */
@@ -429,7 +431,7 @@ test('an old document adds a click count and a legacy open count, once each, wit
   await showList(page);
   await expect.poll(async () => (await rows(page)).length).toBe(3);
   const byName = async () => Object.fromEntries((await rows(page)).map((row) => [row.name, row.visits]));
-  await expect.poll(byName).toEqual({ Sum: 7, Slots: 6, 'Zero uses': 5 });
+  await expect.poll(byName).toEqual({ '/sum': 7, '/slots': 6, '/zero-uses': 5 });
   await expect(page.locator('#collected-legacy')).toContainText(/18 visits across 3 addresses/i);
 
   /* Reopening the same document does not write the slots twice or strip them into an aggregate. */
@@ -437,7 +439,7 @@ test('an old document adds a click count and a legacy open count, once each, wit
   await expect(page.locator('#lock-view')).toBeVisible();
   await unlockVault(page, phrase);
   await showList(page);
-  await expect.poll(byName).toEqual({ Sum: 7, Slots: 6, 'Zero uses': 5 });
+  await expect.poll(byName).toEqual({ '/sum': 7, '/slots': 6, '/zero-uses': 5 });
 });
 
 test('an extension on an older bridge version raises a persistent notice that visits are not saved', async ({ page }) => {
@@ -518,16 +520,17 @@ test("an older extension's count rows become earlier counts, can be added by han
      offered unchanged with its count. */
   await expect(page.locator('#collector-outdated')).toBeVisible({ timeout: 20_000 });
   await expect(page.locator('#collected-legacy')).toContainText(/4 visits across 1 address/i, { timeout: 20_000 });
-  const legacyRows = page.locator('#collected-legacy-rows .legacy-row');
-  await expect(legacyRows).toHaveCount(1);
-  await expect(legacyRows.first().locator('.clicks')).toHaveText('4');
+  /* Earlier counts now ride in the same page rows as every visit: one row for the address, count 4, Add in list view. */
+  const legacyRow = page.locator('#collected-list .row[data-kind="page"][data-url="https://offline.example/old-buffer"]');
+  await expect(legacyRow).toHaveCount(1);
+  await expect(legacyRow.locator('.clicks')).toHaveText('4');
 
-  /* Adding it by hand writes the bookmark with its earlier count, and its row leaves the earlier list. */
-  await legacyRows.first().getByRole('button', { name: /add/i }).click();
+  /* Adding it by hand writes the bookmark with its earlier count, and its row leaves the collected list. */
+  await legacyRow.locator('[data-action="collect"]').click();
   await expect
     .poll(async () => (await rows(page)).find((row) => row.address.includes('old-buffer'))?.visits, { timeout: 15_000 })
     .toBe(4);
-  await expect(legacyRows).toHaveCount(0);
+  await expect(legacyRow).toHaveCount(0);
 
   /* A current extension answers: the banner clears, and the vault's own auto-add switch is available to turn on. */
   await page.evaluate(() => {
@@ -556,7 +559,7 @@ test("an older extension's count rows become earlier counts, can be added by han
   await expect
     .poll(async () => (await rows(page)).find((row) => row.address.includes('auto-buffer'))?.visits, { timeout: 20_000 })
     .toBe(3);
-  await expect(legacyRows).toHaveCount(0);
+  await expect(page.locator('#collected-list .row[data-kind="page"]')).toHaveCount(0);
   await expect(page.locator('#collected-legacy')).toContainText(/7 visits across 2 addresses/i);
 
   /* Repeated polls merge by source and never add the counts twice. */

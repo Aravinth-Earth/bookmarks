@@ -131,7 +131,7 @@ test('a plain export imported into a fresh vault restores the bookmarks without 
   await showList(second);
   await importText(second, { text: file.text, choice: 'Replace' });
   await expect(second.locator('#status')).toContainText(/imported 1 bookmark/i, { timeout: 20_000 });
-  await expect.poll(async () => (await rows(second)).map((row) => row.name)).toEqual(['One']);
+  await expect.poll(async () => (await rows(second)).map((row) => row.name)).toEqual(['/one']);
 
   /* Importing the same file again merges and does not double the list. */
   await importText(second, { text: file.text, choice: 'Merge' });
@@ -153,7 +153,7 @@ test('importing a plain file into a filled vault asks Replace or Merge', async (
   ]);
   await importText(page, { text: payload, choice: 'Merge' });
   await expect(page.locator('#status')).toContainText(/imported/i, { timeout: 15_000 });
-  await expect.poll(async () => (await rows(page)).map((row) => row.name).sort()).toEqual(['Incoming', 'Kept']);
+  await expect.poll(async () => (await rows(page)).map((row) => row.name).sort()).toEqual(['/incoming', '/kept']);
 });
 
 test('an invalid JSON file is refused with a sentence and the vault is unchanged', async ({ page }) => {
@@ -165,7 +165,7 @@ test('an invalid JSON file is refused with a sentence and the vault is unchanged
 
   await importText(page, { text: 'this is not json {' });
   await expect(page.locator('#status')).toContainText(/not a file|json|unreadable|import/i, { timeout: 15_000 });
-  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['Stay']);
+  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['/stay']);
 });
 
 test('unsafe URLs in a file are skipped and reported, and safe ones import', async ({ page }) => {
@@ -179,7 +179,7 @@ test('unsafe URLs in a file are skipped and reported, and safe ones import', asy
   ]);
   await importText(page, { text: payload });
   await expect(page.locator('#status')).toContainText(/imported/i, { timeout: 15_000 });
-  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['Safe']);
+  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['/safe']);
   await expect(page.locator('a.row-link[href^="javascript:"]')).toHaveCount(0);
 });
 
@@ -201,9 +201,13 @@ test('a legacy sites.json array imports its dates, colours and names', async ({ 
   ]);
   await importText(page, { text: legacy });
   await expect(page.locator('#status')).toContainText(/imported 1 bookmark/i, { timeout: 15_000 });
-  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['Legacy']);
+  /* A bookmark at the site root is the site row itself, so the tree adds no page row under it. */
+  await expect(page.locator('#list .row[data-kind="site"]')).toHaveCount(1);
+  expect(await rows(page)).toHaveLength(0);
   /* The count an old file carried is kept as earlier visits, never as stored counts on the record. */
-  await expect.poll(async () => (await rows(page))[0].visits).toBe(42);
+  await expect
+    .poll(async () => Number(await page.locator('#list .row[data-kind="site"] .clicks').first().textContent()))
+    .toBe(42);
 });
 
 test('a browser bookmarks HTML file imports, decoding entities and keeping the added date', async ({ page }) => {
@@ -219,10 +223,10 @@ test('a browser bookmarks HTML file imports, decoding entities and keeping the a
   await importText(page, { name: 'bookmarks.html', mimeType: 'text/html', text: html });
   await expect(page.locator('#status')).toContainText(/imported/i, { timeout: 15_000 });
   await expect.poll(async () => (await rows(page)).map((row) => row.name).sort()).toEqual([
-    'News & Views',
-    "Tools 'n' things"
+    '/news?a=1&b=2',
+    '/tools'
   ]);
-  const news = (await rows(page)).find((row) => row.name === 'News & Views');
+  const news = (await rows(page)).find((row) => row.name === '/news?a=1&b=2');
   expect(news.address).toBe('offline.example/news?a=1&b=2');
 });
 
@@ -257,7 +261,7 @@ test('a sealed backup downloads encrypted, restores on a new device with the phr
   await second.locator('#phrase').fill(phrase);
   await second.locator('#restore-pending-go').click({ force: true });
   await expect(second.locator('#app-view')).toBeVisible({ timeout: 60_000 });
-  await expect.poll(async () => (await rows(second)).map((row) => row.name)).toEqual(['Backup A']);
+  await expect.poll(async () => (await rows(second)).map((row) => row.name)).toEqual(['/backup-a']);
 
   /* That device now adds its own bookmark; restoring the earlier backup merges with it rather than erasing. */
   await showList(second);
@@ -277,7 +281,7 @@ test('a sealed backup downloads encrypted, restores on a new device with the phr
   await second.locator('#phrase').fill(phrase);
   await second.locator('#restore-pending-go').click();
   await expect(second.locator('#app-view')).toBeVisible({ timeout: 60_000 });
-  await expect.poll(async () => (await rows(second)).map((row) => row.name).sort()).toEqual(['After backup', 'Backup A']);
+  await expect.poll(async () => (await rows(second)).map((row) => row.name).sort()).toEqual(['/after-backup', '/backup-a']);
   await other.close();
 });
 
@@ -373,7 +377,7 @@ test('an oversized file is refused before it is read', async ({ page }) => {
   await chooser.setFiles({ name: 'huge.json', mimeType: 'application/json', buffer: Buffer.from(huge, 'utf8') });
 
   await expect(page.locator('#status')).toContainText(/too large/i, { timeout: 15_000 });
-  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['Small']);
+  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['/small']);
 });
 
 test('an imported file from an older build keeps its stored counts as earlier visits', async ({ page }) => {
@@ -420,21 +424,21 @@ test('an imported file from an older build keeps its stored counts as earlier vi
   await expect(page.locator('#status')).toContainText(/imported 2 bookmarks/i, { timeout: 15_000 });
   await expect.poll(async () => (await rows(page)).length).toBe(2);
 
-  const counted = (await rows(page)).find((row) => row.name === 'Counted');
+  const counted = (await rows(page)).find((row) => row.name === '/counted');
   expect(counted.visits).toBe(800);
-  expect((await rows(page)).find((row) => row.name === 'Open count').visits).toBe(7);
+  expect((await rows(page)).find((row) => row.name === '/open-count').visits).toBe(7);
 
   /* One visit after the import reads 801, and a second import of the same file does not add the old counts again. */
   const [opened] = await Promise.all([
     page.context().waitForEvent('page'),
-    page.locator('#list .row:not(.row-head)').filter({ hasText: 'Counted' }).locator('.row-link').click()
+    page.locator('#list .row[data-kind="page"][data-url="https://offline.example/counted"] .row-link').click()
   ]);
   await opened.close().catch(() => {});
-  await expect.poll(async () => (await rows(page)).find((row) => row.name === 'Counted')?.visits, { timeout: 10_000 }).toBe(801);
+  await expect.poll(async () => (await rows(page)).find((row) => row.name === '/counted')?.visits, { timeout: 10_000 }).toBe(801);
 
   await importText(page, { text: payload, choice: 'Merge' });
   await expect(page.locator('#status')).toContainText(/imported 2 bookmarks/i, { timeout: 15_000 });
-  await expect.poll(async () => (await rows(page)).find((row) => row.name === 'Counted')?.visits).toBe(801);
+  await expect.poll(async () => (await rows(page)).find((row) => row.name === '/counted')?.visits).toBe(801);
 });
 
 test('a version 3 earlier-count row becomes the legacy aggregate, and an old file neither doubles nor lowers it', async ({

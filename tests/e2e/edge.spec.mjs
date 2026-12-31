@@ -31,8 +31,8 @@ test('a page that is not a web address is never collected', async ({ page, conte
   await visit(context, '/real-page');
   await expectCollectedCount(page, 1);
 
-  /* The pages fold nests a site row and a host row above the address row; the address is the leaf. */
-  const urls = (await collectedRows(page)).filter((row) => row.depth === 2).map((row) => row.url);
+  /* The pages fold puts the site row first, then the page row itself (no duplicate host row). */
+  const urls = (await collectedRows(page)).filter((row) => row.kind === 'page').map((row) => row.url);
   expect(urls).toEqual(['https://e2e.local/real-page']);
 });
 
@@ -45,10 +45,10 @@ test('the search box narrows the collected list as well as the vault', async ({ 
   await visit(context, '/beta');
   await expectCollectedCount(page, 2);
 
-  /* The address row is the match; its parents still nest above it, so the leaf is what is counted. */
+  /* The page row is the match; its site row still sits above it. */
   await page.locator('#search').fill('alpha');
-  await expect(page.locator('#collected-list .row[data-kind="address"]')).toHaveCount(1);
-  await expect(page.locator('#collected-list .row[data-kind="address"] .row-host')).toContainText('/alpha');
+  await expect(page.locator('#collected-list .row[data-kind="page"]')).toHaveCount(1);
+  await expect(page.locator('#collected-list .row[data-kind="page"] .row-host')).toContainText('/alpha');
 
   await page.locator('#search').fill('nothing-matches');
   await expect(page.locator('#collected')).toBeHidden();
@@ -71,8 +71,8 @@ test('without the extension the vault works and no section appears', async () =>
     await createVault(page);
 
     await addBookmark(page, { url: 'https://e2e.local/alone', name: 'Alone' });
-    await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
-    expect((await vaultRows(page)).map((row) => row.name)).toEqual(['Alone']);
+    await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
+    expect((await vaultRows(page)).filter((row) => row.kind === 'page').map((row) => row.name)).toEqual(['/alone']);
 
     await expect(page.locator('#collected')).toBeHidden();
   } finally {

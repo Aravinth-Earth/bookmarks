@@ -84,7 +84,7 @@ test('a plain backup carries the vault, the visit log and the earlier counts, an
   await showList(page);
   await addBookmark(page, { url: 'https://offline.example/backed', name: 'Backed' });
   await expect.poll(async () => (await rows(page)).length).toBe(1);
-  await openRowAndWait(context, page, 'Backed');
+  await openRowAndWait(context, page, '/backed');
   await expect.poll(async () => (await rows(page))[0].visits, { timeout: 15_000 }).toBe(2);
 
   await seedEarlierRow(page, {
@@ -119,13 +119,13 @@ test('a plain backup carries the vault, the visit log and the earlier counts, an
   await importFile(second, { name: file.name, text: file.text, choice: 'Merge' });
   await expect(second.locator('#status')).toContainText(/imported 1 bookmark/i, { timeout: 20_000 });
   await showList(second);
-  await expect.poll(async () => (await rows(second)).find((row) => row.name === 'Backed')?.visits).toBe(2);
+  await expect.poll(async () => (await rows(second)).find((row) => row.name === '/backed')?.visits).toBe(2);
   await expect(second.locator('#collected-legacy')).toContainText(/7 visits across 1 address/i);
 
   /* Importing the same file again does not double the visits or raise the earlier count. */
   await importFile(second, { name: file.name, text: file.text, choice: 'Merge' });
   await expect(second.locator('#status')).toContainText(/already here/i, { timeout: 20_000 });
-  expect((await rows(second)).find((row) => row.name === 'Backed')?.visits).toBe(2);
+  expect((await rows(second)).find((row) => row.name === '/backed')?.visits).toBe(2);
   await expect(second.locator('#collected-legacy')).toContainText(/7 visits across 1 address/i);
   await other.close();
 });
@@ -140,7 +140,7 @@ test('a sealed backup carries the collected history in its own sealed box and re
   await showList(page);
   await addBookmark(page, { url: 'https://offline.example/sealed-history', name: 'Sealed history' });
   await expect.poll(async () => (await rows(page)).length).toBe(1);
-  await openRowAndWait(context, page, 'Sealed history');
+  await openRowAndWait(context, page, '/sealed-history');
   await expect.poll(async () => (await rows(page))[0].visits, { timeout: 15_000 }).toBe(2);
   await seedEarlierRow(page, { url: 'https://offline.example/old-count', visits: 9 });
 
@@ -166,7 +166,7 @@ test('a sealed backup carries the collected history in its own sealed box and re
   await second.locator('#restore-pending-go').click({ force: true });
   await expect(second.locator('#app-view')).toBeVisible({ timeout: 60_000 });
   await showList(second);
-  await expect.poll(async () => (await rows(second)).find((row) => row.name === 'Sealed history')?.visits).toBe(2);
+  await expect.poll(async () => (await rows(second)).find((row) => row.name === '/sealed-history')?.visits).toBe(2);
   await expect(second.locator('#collected-legacy')).toContainText(/9 visits across 1 address/i);
   await other.close();
 });
@@ -222,11 +222,11 @@ test('a backup with extension rows restores them into the page stores when no ex
   await importFile(page, { name: 'ext.json', text: JSON.stringify(payload), choice: 'Merge' });
   await expect(page.locator('#status')).toContainText(/imported 1 bookmark/i, { timeout: 20_000 });
   await showList(page);
-  await expect.poll(async () => (await rows(page)).find((row) => row.name === 'Ext visit')?.visits).toBe(1);
+  await expect.poll(async () => (await rows(page)).find((row) => row.name === '/ext-visit')?.visits).toBe(1);
   await expect(page.locator('#collected-legacy')).toContainText(/4 visits across 1 address/i);
 
   await importFile(page, { name: 'ext.json', text: JSON.stringify(payload), choice: 'Merge' });
   await expect(page.locator('#status')).toContainText(/already here/i, { timeout: 20_000 });
-  expect((await rows(page)).find((row) => row.name === 'Ext visit')?.visits).toBe(1);
+  expect((await rows(page)).find((row) => row.name === '/ext-visit')?.visits).toBe(1);
   await expect(page.locator('#collected-legacy')).toContainText(/4 visits across 1 address/i);
 });

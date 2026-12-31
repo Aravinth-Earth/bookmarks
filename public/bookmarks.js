@@ -11,6 +11,8 @@
  * their own, kept beside the document, and every count a view shows is counted from them.
  */
 
+import { siteOf } from './collected.js';
+
 export const SCHEMA = 1;
 export const MAX_URL_LENGTH = 2048;
 export const MAX_NAME_LENGTH = 120;
@@ -184,6 +186,121 @@ export function listCategories(bookmarks) {
         left.label.localeCompare(right.label, undefined, { sensitivity: 'base' }) ||
         compareCodePoints(left.key, right.key)
     );
+}
+
+/**
+ * The one category a set of raw values agrees on: the normalised category held by most, counted by
+ * grouping key. A tie goes to the alphabetically smallest key (`''` sorts first, so an uncategorised
+ * tie stays uncategorised). The returned spelling is the most-used normalised spelling for that key;
+ * a tie in spelling keeps the one that sorts first, so the same input always yields the same label.
+ */
+export function majorityCategory(values) {
+  const list = Array.isArray(values) ? values : [];
+  if (list.length === 0) return '';
+
+  const groups = new Map();
+  for (const value of list) {
+    const key = categoryKey(value);
+    const variant = normaliseCategory(value);
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, count: 0, variants: new Map() };
+      groups.set(key, group);
+    }
+    group.count += 1;
+    group.variants.set(variant, (group.variants.get(variant) ?? 0) + 1);
+  }
+
+  let winner = null;
+  for (const group of groups.values()) {
+    if (
+      !winner ||
+      group.count > winner.count ||
+      (group.count === winner.count && group.key.localeCompare(winner.key) < 0)
+    ) {
+      winner = group;
+    }
+  }
+
+  if (!winner || winner.key === '') return '';
+  return [...winner.variants.entries()].sort(compareCategoryVariants)[0][0];
+}
+
+/**
+ * The majority category for each registrable site present in `bookmarks`, keyed by site. Bookmarks
+ * with no parseable hostname (and so no site) are ignored — a category can only belong to a domain.
+ */
+export function siteCategoryMap(bookmarks) {
+  const bySite = new Map();
+  for (const bookmark of Array.isArray(bookmarks) ? bookmarks : []) {
+    const site = siteOf(bookmark?.hostname);
+    if (site === '') continue;
+    let list = bySite.get(site);
+    if (!list) {
+      list = [];
+      bySite.set(site, list);
+    }
+    list.push(bookmark?.category);
+  }
+
+  const out = new Map();
+  for (const [site, values] of bySite.entries()) out.set(site, majorityCategory(values));
+  return out;
+}
+
+/**
+ * Bring every bookmark into its site's category: one domain, one category.
+ *
+ * On upgrade a site may hold bookmarks in several categories; the domain takes the majority (ties
+ * break to the alphabetically smallest key) and every bookmark of that site is rewritten to it.
+ * If every bookmark already carries its site's majority byte-identically the document is returned
+ * as-is, so a clean vault is never rewritten. A bookmark with no site is left alone.
+ */
+export function withSiteCategoriesApplied(document, now = Date.now) {
+  assertDocument(document, 'the document');
+  const categories = siteCategoryMap(document.bookmarks);
+
+  let changed = false;
+  const bookmarks = document.bookmarks.map((bookmark) => {
+    const site = siteOf(bookmark?.hostname);
+    if (site === '') return bookmark;
+    const majority = categories.get(site) ?? '';
+    if (bookmark.category === majority) return bookmark;
+    changed = true;
+    const next = { ...bookmark, category: majority };
+    if ('updatedAt' in bookmark) next.updatedAt = iso(now);
+    return next;
+  });
+
+  if (!changed) return { document, changed: false };
+  return { document: { ...document, bookmarks }, changed: true };
+}
+
+/**
+ * Set one category on every bookmark of a registrable site.
+ *
+ * The category is normalised and length-checked like any other edit, so a too-long label is refused
+ * the same way. Only bookmarks whose site matches change; if none do the document is returned as-is.
+ */
+export function setSiteCategory(document, site, category, now = Date.now) {
+  assertDocument(document, 'the document');
+  const nextCategory = normaliseCategory(category);
+  if (nextCategory.length > MAX_CATEGORY_LENGTH) {
+    throw fail('INVALID_CATEGORY', `a category is at most ${MAX_CATEGORY_LENGTH} characters`);
+  }
+
+  let changed = false;
+  const bookmarks = document.bookmarks.map((bookmark) => {
+    if (siteOf(bookmark?.hostname) !== site) return bookmark;
+    if (bookmark.category === nextCategory) return bookmark;
+    changed = true;
+    const next = { ...bookmark, category: nextCategory };
+    if ('updatedAt' in bookmark) next.updatedAt = iso(now);
+    return next;
+  });
+
+  if (!changed) return document;
+  return { ...document, bookmarks };
 }
 
 function isIso(value) {

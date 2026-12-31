@@ -16,6 +16,9 @@
 export const ICON_TRIES_KEY = 'bookmarks-icon-tries';
 export const VIEW_KEY = 'bookmarks-view';
 export const SIZE_KEY = 'bookmarks-font-size';
+/* How both lists are folded (domains, subdomains, pages) is one reading of this device's data, not
+   vault data: it changes no row, travels with no sync, and is read before the vault is open. */
+export const GROUP_KEY = 'bookmarks-group';
 /* The manual order is this device's own reading of its list, like the view: the array names ids and
    never travels with the vault. `MANUAL_SORT_KEY` remembers that this device chose that mode, so a
    synced preference from another device does not put it back. */
@@ -42,7 +45,7 @@ export const ICON_CACHE_VERSION = 2;
  * profile copied before this version ran. They stay on the list so a leftover is removed with the
  * rest, and `forgetLegacyIconMaps` deletes both when a vault is opened.
  */
-export const DEVICE_KEYS = [ICON_TRIES_KEY, VIEW_KEY, SIZE_KEY, MANUAL_ORDER_KEY, MANUAL_SORT_KEY, THEME_KEY, PAUSE_KEY, COLLECTED_ICON_KEY, DETACHED_KEY, ICON_CACHE_VERSION_KEY];
+export const DEVICE_KEYS = [ICON_TRIES_KEY, VIEW_KEY, SIZE_KEY, GROUP_KEY, MANUAL_ORDER_KEY, MANUAL_SORT_KEY, THEME_KEY, PAUSE_KEY, COLLECTED_ICON_KEY, DETACHED_KEY, ICON_CACHE_VERSION_KEY];
 
 /**
  * This browser profile's own name, made once and kept.

@@ -503,11 +503,11 @@ export async function chooseSetting(page, label, value) {
   await closeSettings(page);
 }
 
-/** Choose the rollup the collected section shows: grouped, domains, hosts or addresses. */
+/** Choose the fold every list on the page uses: domains, hosts or pages (the toolbar's Group control). */
 export async function showCollectedAs(page, value) {
-  const modal = await openSettings(page);
-  await (await settingsItem(modal, /show collected links as/i)).locator('select').selectOption(value);
-  await closeSettings(page);
+  const select = page.locator('#group-level');
+  const map = { grouped: 'pages', addresses: 'pages', pages: 'pages', hosts: 'hosts', domains: 'domains' };
+  await select.selectOption(map[value] ?? value);
 }
 
 export async function toggleSetting(page, label) {
@@ -522,9 +522,10 @@ export async function collectedRows(page) {
   const rows = page.locator('#collected-list .row:not(.row-head)');
   return rows.evaluateAll((nodes) =>
     nodes.map((node) => ({
+      kind: node.dataset.kind ?? '',
       url: node.dataset.url,
       host: node.dataset.host,
-      visits: Number(node.dataset.visits),
+      visits: Number(node.dataset.visits ?? 0),
       depth: Number(node.dataset.depth),
       name: node.querySelector('.row-name')?.textContent ?? '',
       address: node.querySelector('.row-host')?.textContent ?? ''
@@ -537,6 +538,8 @@ export async function vaultRows(page) {
     .locator('#list .row:not(.row-head)')
     .evaluateAll((nodes) =>
       nodes.map((node) => ({
+        kind: node.dataset.kind ?? '',
+        depth: Number(node.dataset.depth ?? 0),
         name: node.querySelector('.row-name')?.textContent ?? '',
         address: node.querySelector('.row-host')?.textContent ?? '',
         uses: Number(node.querySelector('.clicks')?.textContent ?? '0')
@@ -554,8 +557,11 @@ export async function visit(context, pathname) {
 
 /** Wait until the section agrees with the condition, because it fills from a message rather than a reload. */
 export async function expectCollectedCount(page, count) {
-  /* Leaf rows only: the fold puts a site and a host row above the pages, and those parent rows are headings. */
-  await expect(page.locator('#collected-list .row:not(.row-head):not([data-parent="true"])')).toHaveCount(count, {
+  /* The leaf rows: pages in the pages fold, subdomain rows in the hosts fold, site rows in the domains fold.
+     Parent rows (data-parent) roll their children up and the overflow pill is a control, not an address. */
+  await expect(
+    page.locator('#collected-list .row:not(.row-head):not([data-parent="true"]):not(.row-overflow)')
+  ).toHaveCount(count, {
     timeout: 30_000
   });
 }

@@ -35,8 +35,8 @@ test('a vault, a collected page, a backup, a wiped device, and the same vault ba
   await visit(context, '/journey');
   await expectCollectedCount(page, 1);
   await page.locator('#view-toggle').click();
-  await page.locator('#collected-list .row[data-kind="address"] [data-action=collect]').first().click();
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(2);
+  await page.locator('#collected-list .row[data-kind="page"] [data-action=collect]').first().click();
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(2);
 
   /* Export: the sealed backup is a download, so it is captured rather than found in a folder. */
   const modal = await openSettings(page);
@@ -47,7 +47,7 @@ test('a vault, a collected page, a backup, a wiped device, and the same vault ba
   await closeSettings(page);
 
   const before = await vaultRows(page);
-  expect(before.map((row) => row.name).sort()).toEqual(['Hand added', 'journey']);
+  expect(before.filter((row) => row.kind === 'page').map((row) => row.name).sort()).toEqual(['/hand-added', '/journey']);
 
   /* Wipe the device, which is what someone would do before handing a laptop on. */
   const clearModal = await openSettings(page);
@@ -71,9 +71,9 @@ test('a vault, a collected page, a backup, a wiped device, and the same vault ba
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
   await answerUsageQuestion(page);
   const after = await vaultRows(page);
-  expect(after.map((row) => row.name).sort()).toEqual(['Hand added', 'journey']);
+  expect(after.filter((row) => row.kind === 'page').map((row) => row.name).sort()).toEqual(['/hand-added', '/journey']);
   /* The visits are the extension's, restored from its own buffer: the count arrives as the section re-reads. */
   await expect
-    .poll(async () => (await vaultRows(page)).find((row) => row.name === 'journey')?.uses, { timeout: 30_000 })
+    .poll(async () => (await vaultRows(page)).find((row) => row.name === '/journey')?.uses, { timeout: 30_000 })
     .toBe(2);
 });
