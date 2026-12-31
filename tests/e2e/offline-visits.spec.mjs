@@ -18,7 +18,8 @@ import {
   settingsRow,
   showList,
   test,
-  unlockVault
+  unlockVault,
+  unlockVaultWithMigration
 } from './offline-helpers.mjs';
 
 /** Click a row's link, which opens a new tab; close that tab once it exists. */
@@ -282,7 +283,7 @@ test('an old vault document keeps its stored counts as earlier visits, and the n
 
   await page.reload();
   await expect(page.locator('#lock-view')).toBeVisible();
-  await unlockVault(page, phrase);
+  await unlockVaultWithMigration(page, phrase);
   await showList(page);
   await expect.poll(async () => (await rows(page)).length).toBe(1);
 
@@ -344,7 +345,7 @@ test('the older page visit database is folded into the new log once and then rem
 
   await page.reload();
   await expect(page.locator('#lock-view')).toBeVisible();
-  await unlockVault(page, phrase);
+  await unlockVaultWithMigration(page, phrase);
   await showList(page);
 
   /* One visit from the hand add plus three from the old database. */
@@ -424,7 +425,7 @@ test('an old document adds a click count and a legacy open count, once each, wit
 
   await page.reload();
   await expect(page.locator('#lock-view')).toBeVisible();
-  await unlockVault(page, phrase);
+  await unlockVaultWithMigration(page, phrase);
   await showList(page);
   await expect.poll(async () => (await rows(page)).length).toBe(3);
   const byName = async () => Object.fromEntries((await rows(page)).map((row) => [row.name, row.visits]));

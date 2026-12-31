@@ -75,6 +75,8 @@ import {
 import { createVault, indexedDbAdapter } from './vault.js';
 import {
   MAX_IMPORT_BYTES,
+  PROFILE_PLAIN_FORMAT,
+  PROFILE_SEALED_FORMAT,
   exportBrowserBookmarks,
   exportPlainProfile,
   exportSealedProfile,
@@ -87,7 +89,7 @@ import {
   parseSealedBackup,
   sanitizeDocument
 } from './import-export.js';
-import { openHistory, sealHistory } from './backup.js';
+import { compareHistory, openHistory, sealHistory } from './backup.js';
 import { tileFor } from './tiles.js';
 import { applyIcons, isDataIcon, localIconsOf } from './icon-local.js';
 import { createIconStore } from './icon-store.js';
@@ -98,7 +100,7 @@ import { DEFAULT_VIEW, VIEW_NAMES, isView, nextView, viewToggleState } from './v
 import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp } from './stamps.js';
 import { createBridge, isSnapshot } from './collector.js';
 import { DEFAULT_ORDER, ORDERS, addressLabel, barState, canonicalUrl, siteOf } from './collected.js';
-import { createVisitStore, readLegacyVisitRows } from './visit-store.js';
+import { createVisitStore, deleteLegacyVisitDatabase, readLegacyVisitRows } from './visit-store.js';
 import { DAY_PARTS, combineLegacyRows, deltaSummary, displayRows, findSurprise, foldVisits, inRange, legacyTotal, movers, profileSplit, rediscover, rhythmHeatmap, routines, saveWorthy, siteTimeMatrix, summariseVisits } from './visits.js';
 
 /* Domain events: what a click cannot describe. One funnel per page module; the guard stays here so
@@ -780,7 +782,7 @@ function closeModal() {
   activeModal?.close();
 }
 
-function openModal({ title, body = [], actions = [], onClose = null }) {
+function openModal({ title, body = [], actions = [], onClose = null, dismissible = true }) {
   closeModal();
 
   const root = $('modal-root');
@@ -801,7 +803,7 @@ function openModal({ title, body = [], actions = [], onClose = null }) {
   dialog.append(
     el('div', { class: 'modal-header' }, [
       el('h2', { class: 'modal-title', text: title }),
-      closeButton
+      ...(dismissible ? [closeButton] : [])
     ]),
     el('div', { class: 'modal-body' }, body)
   );
@@ -818,7 +820,7 @@ function openModal({ title, body = [], actions = [], onClose = null }) {
       /* The page has its own Escape handlers; one keypress must not close the dialog and the form behind it. */
       event.stopPropagation();
       event.preventDefault();
-      close();
+      if (dismissible) close();
       return;
     }
     if (event.key !== 'Tab') return;
@@ -858,10 +860,12 @@ function openModal({ title, body = [], actions = [], onClose = null }) {
     onClose?.();
   }
 
-  closeButton.addEventListener('click', close);
-  backdrop.addEventListener('click', (event) => {
-    if (event.target === backdrop) close();
-  });
+  if (dismissible) {
+    closeButton.addEventListener('click', close);
+    backdrop.addEventListener('click', (event) => {
+      if (event.target === backdrop) close();
+    });
+  }
   document.addEventListener('keydown', onKeydown, true);
 
   activeModal = { close, dialog };
@@ -2627,7 +2631,8 @@ function enter({
   kdf = 'pbkdf2',
   version,
   sealed,
-  document: vaultDocument
+  document: vaultDocument,
+  deferSync = false
 }) {
   state.accountId = accountId;
   /* The name the server knows the account by, and the key that signs for it. A device restored
@@ -2690,7 +2695,7 @@ function enter({
   void loadCollected();
   maybeCollectorSetup();
 
-  if (syncEnabled()) syncNow();
+  if (!deferSync && syncEnabled()) syncNow();
   if (runningVersion === '') loadVersion();
 
   /* The caller says what it was doing; the count of entries the URL rule refused travels back
@@ -2885,14 +2890,25 @@ async function tryRemembered() {
     const stored = await store.load(remembered.accountId);
     if (!stored.sealed) throw new Error(t('the remembered key has no vault'));
 
-    const vaultDocument = await harvestLegacyCounts(await openVault(
+    const opened = await openVault(
       key,
       stored.sealed,
       remembered.accountId,
       localSealVersion(stored),
       { allowLegacy: true }
-    ));
-    const dropped = enter({
+    );
+    const sanitized = sanitizeDocument(opened);
+    const migration = await runMigrationWizard({
+      document: sanitized.document,
+      key,
+      accountId: remembered.accountId,
+      sealed: stored.sealed
+    });
+    if (!migration) {
+      track('bm:unlock', 'migration_cancelled');
+      return;
+    }
+    const dropped = sanitized.dropped + enter({
       accountId: remembered.accountId,
       /* A record written under the committed scheme names the server's id and holds the key that
          signs for it; one from before has neither, and the phrase's own id is then the account's
@@ -2908,8 +2924,13 @@ async function tryRemembered() {
       kdf: stored.kdf,
       version: stored.version,
       sealed: stored.sealed,
-      document: vaultDocument
+      document: migration.document,
+      deferSync: migration.migrated
     });
+    if (migration.migrated) {
+      await saveNow();
+      if (syncEnabled()) syncNow();
+    }
     if (dropped > 0) announce(droppedSentence(dropped));
     track('bm:unlock', 'remembered');
     maybeAskUsage();
@@ -3024,6 +3045,19 @@ async function handleUnlock(event) {
       }
     }
 
+    const sanitized = sanitizeDocument(vaultDocument);
+    const migration = await runMigrationWizard({
+      document: sanitized.document,
+      key: vaultKey,
+      accountId,
+      sealed: adopted ? adopted.sealed : stored.sealed
+    });
+    if (!migration) {
+      track('bm:unlock', 'migration_cancelled');
+      return;
+    }
+    vaultDocument = migration.document;
+
     /* A remembered device is remembered under both names, so it can sign in without the phrase:
        the vault key opens, the signing key proves, and the server's name is where it proves it. */
     if (rememberInput.checked) {
@@ -3032,8 +3066,7 @@ async function handleUnlock(event) {
       await store.forget();
     }
 
-    vaultDocument = await harvestLegacyCounts(vaultDocument);
-    const dropped = enter({
+    const dropped = sanitized.dropped + enter({
       accountId,
       serverId,
       proofKey,
@@ -3047,8 +3080,13 @@ async function handleUnlock(event) {
          instead of being refused by it. */
       version: stored.version,
       sealed: adopted ? adopted.sealed : stored.sealed,
-      document: vaultDocument
+      document: vaultDocument,
+      deferSync: migration.migrated
     });
+    if (migration.migrated) {
+      await saveNow();
+      if (syncEnabled()) syncNow();
+    }
 
     if (repaired) {
       /* The record said the wrong count; the next save writes the one that opened the box and pushes it, so another
@@ -4388,6 +4426,64 @@ async function refreshLegacyRows() {
  * (the same shape the extension's pre-visit rows have) and the record itself becomes a marker. The write comes first:
  * a device whose local store refuses keeps the fields on the document rather than losing the counts.
  */
+function bookmarkHasOldCounts(bookmark) {
+  if (!bookmark || typeof bookmark !== 'object') return false;
+  const hasSlots = bookmark.uses && typeof bookmark.uses === 'object' && !Array.isArray(bookmark.uses);
+  return hasSlots || 'clickCount' in bookmark || 'openCount' in bookmark || 'lastClickedAt' in bookmark;
+}
+
+/**
+ * The slot rows an old bookmark's saved counts stand for.
+ *
+ * Each number keeps the name of the counter it came from: a device's `uses` slot, the old `clickCount`, or the single
+ * `openCount` a build before slots wrote. Merging is per source, so two devices' counts add and a copy of the same
+ * source keeps the larger number.
+ */
+function legacySlotsOf(bookmark) {
+  const slots = [];
+  if (!bookmark || typeof bookmark !== 'object') return slots;
+  const hasSlots = bookmark.uses && typeof bookmark.uses === 'object' && !Array.isArray(bookmark.uses);
+  const clickCount = Number.isInteger(bookmark.clickCount) && bookmark.clickCount > 0 ? bookmark.clickCount : 0;
+  if (clickCount > 0) slots.push({ source: 'click', visits: clickCount });
+  let used = 0;
+  if (hasSlots) {
+    for (const [device, count] of Object.entries(bookmark.uses)) {
+      if (typeof device === 'string' && device !== '' && Number.isInteger(count) && count > 0) {
+        slots.push({ source: `uses:${device}`, visits: count });
+        used += count;
+      }
+    }
+  }
+  const openCount = Number.isInteger(bookmark.openCount) && bookmark.openCount > 0 ? bookmark.openCount : 0;
+  if (used === 0 && openCount > 0) slots.push({ source: 'open', visits: openCount });
+  return slots;
+}
+
+/** What an old document and an old visit database would change, before anything is written. */
+function legacyMigrationReport(document, oldVisitRows) {
+  const report = { bookmarks: 0, uses: 0, oldVisits: Array.isArray(oldVisitRows) ? oldVisitRows.length : 0 };
+  for (const bookmark of Array.isArray(document?.bookmarks) ? document.bookmarks : []) {
+    if (!bookmarkHasOldCounts(bookmark)) continue;
+    report.bookmarks += 1;
+    for (const slot of legacySlotsOf(bookmark)) report.uses += slot.visits;
+  }
+  report.needed = report.bookmarks > 0 || report.oldVisits > 0;
+  return report;
+}
+
+function legacySlotsFromDocument(document) {
+  const rows = [];
+  for (const bookmark of Array.isArray(document?.bookmarks) ? document.bookmarks : []) {
+    if (!bookmarkHasOldCounts(bookmark)) continue;
+    const firstSeenAt = typeof bookmark.createdAt === 'string' ? bookmark.createdAt : null;
+    const lastSeenAt = typeof bookmark.lastClickedAt === 'string' ? bookmark.lastClickedAt : null;
+    for (const slot of legacySlotsOf(bookmark)) {
+      rows.push({ url: bookmark.url, source: slot.source, visits: slot.visits, firstSeenAt, lastSeenAt });
+    }
+  }
+  return normalizeEarlierRows(rows);
+}
+
 async function harvestLegacyCounts(document) {
   if (!document || typeof document !== 'object' || !Array.isArray(document.bookmarks)) return document;
 
@@ -4400,34 +4496,14 @@ async function harvestLegacyCounts(document) {
       cleaned.push(bookmark);
       continue;
     }
-    const hasSlots = bookmark.uses && typeof bookmark.uses === 'object' && !Array.isArray(bookmark.uses);
-    const hasOld =
-      hasSlots ||
-      'clickCount' in bookmark ||
-      'openCount' in bookmark ||
-      'lastClickedAt' in bookmark;
-    if (!hasOld) {
+    if (!bookmarkHasOldCounts(bookmark)) {
       cleaned.push(bookmark);
       continue;
     }
-    /* Each number keeps the name of the counter it came from: a device's `uses` slot, the old `clickCount`, or the
-       single `openCount` a build before slots wrote. Merging is per source, so two devices' counts add and a copy of
-       the same source keeps the larger number. */
     const firstSeenAt = typeof bookmark.createdAt === 'string' ? bookmark.createdAt : null;
     const lastSeenAt = typeof bookmark.lastClickedAt === 'string' ? bookmark.lastClickedAt : null;
-    const clickCount = Number.isInteger(bookmark.clickCount) && bookmark.clickCount > 0 ? bookmark.clickCount : 0;
-    if (clickCount > 0) rows.push({ url: bookmark.url, source: 'click', visits: clickCount, firstSeenAt, lastSeenAt });
-    let used = 0;
-    if (hasSlots) {
-      for (const [device, count] of Object.entries(bookmark.uses)) {
-        if (typeof device === 'string' && device !== '' && Number.isInteger(count) && count > 0) {
-          rows.push({ url: bookmark.url, source: `uses:${device}`, visits: count, firstSeenAt, lastSeenAt });
-          used += count;
-        }
-      }
-    }
-    if (used === 0 && Number.isInteger(bookmark.openCount) && bookmark.openCount > 0) {
-      rows.push({ url: bookmark.url, source: 'open', visits: bookmark.openCount, firstSeenAt, lastSeenAt });
+    for (const slot of legacySlotsOf(bookmark)) {
+      rows.push({ url: bookmark.url, source: slot.source, visits: slot.visits, firstSeenAt, lastSeenAt });
     }
     const {
       uses: _uses,
@@ -4473,6 +4549,478 @@ async function harvestLegacyCounts(document) {
 async function readDocument(raw) {
   const { document, dropped } = sanitizeDocument(raw);
   return { document: await harvestLegacyCounts(document), dropped };
+}
+
+/**
+ * Run the old-counts migration for a document that was opened, then check what was written before trusting it.
+ *
+ * Nothing here saves the vault record or deletes the old visit database until the slots and visits have been read
+ * back. Any refusal throws and leaves the stored vault document and the old visit rows where they were; the slot and
+ * visit rows already written are idempotent, so a retry or a start-from-backup reaches the same state.
+ */
+async function performLegacyMigration(document, { oldRows = [], foldOld = true } = {}) {
+  const expected = legacySlotsFromDocument(document);
+  const migrated = await harvestLegacyCounts(document);
+  if (Array.isArray(migrated?.bookmarks) && migrated.bookmarks.some(bookmarkHasOldCounts)) {
+    const failed = new Error(t('The saved counts could not be written to this device. Nothing in your vault was replaced.'));
+    failed.code = 'MIGRATION_FAILED';
+    throw failed;
+  }
+
+  if (expected.length > 0) {
+    const held = new Map(
+      normalizeEarlierRows(await visitStore.legacyAll()).map((row) => [`${row.url}\u0000${row.source}`, row.visits])
+    );
+    for (const row of expected) {
+      if ((held.get(`${row.url}\u0000${row.source}`) ?? 0) < row.visits) {
+        const failed = new Error(t('The saved counts could not be verified after writing. Nothing in your vault was replaced.'));
+        failed.code = 'MIGRATION_FAILED';
+        throw failed;
+      }
+    }
+  }
+
+  if (foldOld && Array.isArray(oldRows) && oldRows.length > 0) {
+    await visitStore.merge(oldRows);
+    const stored = await visitStore.all();
+    const held = new Set(stored.map((visit) => `${visit.url}\u0000${visit.visitedMs}`));
+    for (const row of oldRows) {
+      if (!held.has(`${row.url}\u0000${row.visitedMs}`)) {
+        const failed = new Error(t('The old visit history could not be verified after writing. Nothing in your vault was replaced.'));
+        failed.code = 'MIGRATION_FAILED';
+        throw failed;
+      }
+    }
+    await deleteLegacyVisitDatabase();
+  }
+
+  return { document: migrated, folded: foldOld ? oldRows.length : 0 };
+}
+
+/**
+ * Check a saved backup file against the vault and collected history open on this device right now.
+ *
+ * The file is read locally. The vault comparison uses the same seal-safe shape the backup wrote (pictures are this
+ * device's and are kept out of it); the collected history is compared by `compareHistory`, so a new visit taken
+ * after the export is reported as a mismatch and the person is asked for a fresh file.
+ */
+async function verifyProfileBackup(text, { document, key, accountId }) {
+  const liveHistory = await profileHistory();
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, message: t('That file is not a backup this page can read.') };
+  }
+
+  let backupDocument = null;
+  let backupHistory = null;
+  if (parsed?.format === PROFILE_SEALED_FORMAT) {
+    try {
+      const parsedSealed = parseSealedBackup(parsed);
+      if (!parsedSealed.historyBox) throw new Error(t('that backup carries no collected history'));
+      backupDocument = await openVault(key, parsedSealed.sealed, accountId, parsedSealed.sealed.at ?? 1, {
+        allowLegacy: parsedSealed.sealed.at === undefined
+      });
+      backupHistory = await openHistory(key, parsedSealed.historyBox, accountId);
+    } catch (error) {
+      const message = clean(error?.message ?? '');
+      return {
+        ok: false,
+        message: /not a sealed|carries no|JSON/i.test(message)
+          ? t('That file is not a profile backup made here.')
+          : t('That backup could not be opened with this vault’s phrase.')
+      };
+    }
+  } else if (parsed?.format === PROFILE_PLAIN_FORMAT) {
+    if (!parsed.document || typeof parsed.document !== 'object' || !Array.isArray(parsed.document.bookmarks)) {
+      return { ok: false, message: t('That file is not a profile backup made here.') };
+    }
+    backupDocument = parsed.document;
+    backupHistory = normalizeHistory(parsed.history);
+  } else {
+    return { ok: false, message: t('That file is not a profile backup made here.') };
+  }
+
+  if (fingerprint(documentForSeal(backupDocument)) !== fingerprint(documentForSeal(document))) {
+    return {
+      ok: false,
+      message: t('The vault in this file does not match the vault on this device. Download a fresh backup and choose it again.')
+    };
+  }
+
+  const history = compareHistory(backupHistory, liveHistory);
+  if (!history.matches) {
+    const missing =
+      history.visits.missingFromCurrent + history.earlier.missingFromCurrent + history.earlier.changed;
+    const added = history.visits.newSinceBackup + history.earlier.newSinceBackup;
+    return {
+      ok: false,
+      message: t(
+        "The collected history in this file does not match this device (${missing} supplied here, ${added} new since the file was written). Download a fresh backup and choose it again.",
+        ['The collected history in this file does not match this device (', ' supplied here, ', ' new since the file was written). Download a fresh backup and choose it again.'],
+        [missing, added]
+      )
+    };
+  }
+
+  return {
+    ok: true,
+    kind: parsed.format === PROFILE_SEALED_FORMAT ? 'sealed' : 'plain',
+    document: backupDocument,
+    history: backupHistory,
+    counts: {
+      visits: history.visits.backedUp,
+      earlier: history.earlier.backedUp
+    }
+  };
+}
+
+/**
+ * The informed migration sheet for a vault written by an older build.
+ *
+ * Explain → download a sealed or plain backup (both carry the whole profile) and confirm it → choose the saved file
+ * and verify it against the vault and collected history → migrate with read-back checks → report success. A refused
+ * step stays on the failure screen with Try again, Start fresh from backup and Stay locked; nothing is saved to the
+ * vault record by the sheet itself. Resolves with `{ document, migrated }` to open, or null to stay locked.
+ */
+async function runMigrationWizard({ document, key, accountId, sealed }) {
+  const oldRows = await readLegacyVisitRows().catch(() => []);
+  const report = legacyMigrationReport(document, oldRows);
+  if (!report.needed) return { document, migrated: false };
+
+  let verifiedBackup = null;
+  let downloaded = { sealed: null, plain: null };
+  let migratedDocument = null;
+
+  const makeButton = (label, onClick, { className = 'button button-quiet', disabled = false } = {}) => {
+    const button = el('button', { class: className, type: 'button', text: label });
+    button.disabled = disabled;
+    button.addEventListener('click', onClick);
+    return button;
+  };
+  const paragraph = (text) => el('p', { class: 'modal-note', text });
+  const actions = (...buttons) => el('div', { class: 'modal-actions' }, buttons);
+
+  /* ---- explain ---- */
+  const explainList = el('ul', { class: 'modal-note' }, [
+    ...(report.bookmarks > 0
+      ? [
+          el('li', {
+            text: t(
+              "${count} bookmarks carry saved counts (${uses} uses). Those counts become earlier-visit totals per address; no visit times are made up.",
+              ['', ' bookmarks carry saved counts (', ' uses). Those counts become earlier-visit totals per address; no visit times are made up.'],
+              [report.bookmarks, report.uses]
+            )
+          })
+        ]
+      : []),
+    ...(report.oldVisits > 0
+      ? [
+          el('li', {
+            text: t(
+              "${count} rows from the old visit database move into this device’s visit log.",
+              ['', ' rows from the old visit database move into this device’s visit log.'],
+              [report.oldVisits]
+            )
+          })
+        ]
+      : []),
+    el('li', {
+      text: t('Bookmarks, names, categories, settings, your phrase and sync stay as they are. No account is created or changed.')
+    }),
+    el('li', {
+      text: t('Other browser profiles keep their own collected history. Open this page in each profile to back it up and migrate it.')
+    })
+  ]);
+  const explainStep = el('section', {}, [
+    paragraph(t('This vault was written by an older version. Look at what will move, keep a backup, then migrate.')),
+    explainList,
+    paragraph(t('A backup file is the only copy if something goes wrong.')),
+    actions(
+      makeButton(t('Stay locked'), () => finish(null)),
+      makeButton(t('Continue'), () => showStep('backup'), { className: 'button button-primary' })
+    )
+  ]);
+
+  /* ---- backup ---- */
+  let backupStatus = paragraph(t('No backup downloaded yet.'));
+  const savedBox = el('input', { type: 'checkbox', id: 'migration-saved', disabled: true });
+  const savedLabel = el('label', { class: 'modal-note', for: 'migration-saved' }, [
+    savedBox,
+    el('span', { text: t(' I have saved this backup file') })
+  ]);
+  const continueBackupButton = makeButton(t('Continue to verify'), () => showStep('verify'), {
+    className: 'button button-primary',
+    disabled: true
+  });
+  const refreshBackupGate = () => {
+    savedBox.disabled = downloaded.sealed === null && downloaded.plain === null;
+    continueBackupButton.disabled = !(savedBox.checked && (downloaded.sealed !== null || downloaded.plain !== null));
+  };
+  savedBox.addEventListener('change', refreshBackupGate);
+
+  const downloadSealed = makeButton(
+    t('Download sealed backup'),
+    async () => {
+      try {
+        const history = await profileHistory();
+        const historyBox = await sealHistory(key, history, accountId);
+        const envelope = exportSealedProfile(sealed, historyBox);
+        const name = `bookmarks-backup-${today()}.json`;
+        download(name, JSON.stringify(envelope, null, 2), 'application/json');
+        downloaded.sealed = name;
+        backupStatus.textContent = t(
+          'Saved ${name}. It is encrypted with your phrase and carries this vault and this profile’s collected history.',
+          ['Saved ', '. It is encrypted with your phrase and carries this vault and this profile’s collected history.'],
+          [name]
+        );
+        refreshBackupGate();
+        track('bm:export', 'sealed');
+      } catch (error) {
+        backupStatus.textContent = t(
+          'Could not write the backup: ${reason}',
+          ['Could not write the backup: ', ''],
+          [clean(error?.message ?? '')]
+        );
+      }
+    },
+    { className: 'button button-primary' }
+  );
+
+  const downloadPlain = makeButton(t('Download plain text backup'), async () => {
+    try {
+      const history = await profileHistory();
+      const envelope = exportPlainProfile(documentForSeal(document), history);
+      const name = `bookmarks-${today()}.json`;
+      download(name, JSON.stringify(envelope, null, 2), 'application/json');
+      downloaded.plain = name;
+      backupStatus.textContent = t(
+        'Saved ${name}. It is not encrypted; anyone who opens it can read it. It carries this vault and this profile’s collected history.',
+        ['Saved ', '. It is not encrypted; anyone who opens it can read it. It carries this vault and this profile’s collected history.'],
+        [name]
+      );
+      refreshBackupGate();
+      track('bm:export', 'plain');
+    } catch (error) {
+      backupStatus.textContent = t(
+        'Could not write the backup: ${reason}',
+        ['Could not write the backup: ', ''],
+        [clean(error?.message ?? '')]
+      );
+    }
+  });
+
+  const backupStep = el('section', {}, [
+    paragraph(
+      t('Download one backup file before changing anything. Both choices carry this browser profile’s vault and collected history: the visit log, earlier counts and any rows the extension holds.')
+    ),
+    actions(downloadSealed, downloadPlain),
+    backupStatus,
+    savedLabel,
+    actions(
+      makeButton(t('Back'), () => showStep('explain')),
+      makeButton(t('Stay locked'), () => finish(null)),
+      continueBackupButton
+    )
+  ]);
+
+  /* ---- verify ---- */
+  const verifyResult = el('p', { class: 'modal-note', role: 'status', 'aria-live': 'polite' });
+  const migrateButton = makeButton(t('Migrate now'), () => void migrate(), {
+    className: 'button button-primary',
+    disabled: true
+  });
+  const chooseBackupButton = makeButton(t('Choose backup file'), async () => {
+    const file = await pickFile('.json,application/json');
+    if (!file) return;
+    verifyResult.textContent = t('Checking the backup file…');
+    verifiedBackup = null;
+    migrateButton.disabled = true;
+    let checked;
+    try {
+      checked = await verifyProfileBackup(await file.text(), { document, key, accountId });
+    } catch {
+      checked = { ok: false, message: t('That backup could not be checked. Try choosing it again.') };
+    }
+    if (!checked.ok) {
+      verifyResult.textContent = checked.message;
+      return;
+    }
+    verifiedBackup = checked;
+    verifyResult.textContent = t(
+      'Backup matches this vault (${bookmarks} bookmarks) and this profile’s collected history (${visits} visits, ${earlier} earlier counts).',
+      ['Backup matches this vault (', ' bookmarks) and this profile’s collected history (', ' visits, ', ' earlier counts).'],
+      [(document.bookmarks ?? []).length, checked.counts.visits, checked.counts.earlier]
+    );
+    migrateButton.disabled = false;
+  });
+  const verifyStep = el('section', {}, [
+    paragraph(t('Check the file you saved. It is read on this device and nothing is uploaded.')),
+    actions(chooseBackupButton),
+    verifyResult,
+    actions(
+      makeButton(t('Back'), () => {
+        verifiedBackup = null;
+        migrateButton.disabled = true;
+        verifyResult.textContent = '';
+        showStep('backup');
+      }),
+      makeButton(t('Stay locked'), () => finish(null)),
+      migrateButton
+    )
+  ]);
+
+  /* ---- working ---- */
+  const workingText = paragraph(t('Migrating…'));
+  const workingStep = el('section', {}, [workingText]);
+
+  /* ---- success ---- */
+  const successBody = el('div', {});
+  const successStep = el('section', {}, [successBody]);
+
+  /* ---- failure ---- */
+  const failureText = paragraph('');
+  const retryButton = makeButton(t('Try again'), () => void migrate(), { className: 'button button-primary' });
+  const freshButton = makeButton(t('Start fresh from backup'), () => void startFresh(), {});
+  const failureStep = el('section', {}, [
+    failureText,
+    paragraph(t('Nothing in your vault was replaced, and your backup file is untouched.')),
+    actions(
+      makeButton(t('Stay locked'), () => finish(null)),
+      freshButton,
+      retryButton
+    )
+  ]);
+
+  const steps = {
+    explain: explainStep,
+    backup: backupStep,
+    verify: verifyStep,
+    working: workingStep,
+    success: successStep,
+    failed: failureStep
+  };
+
+  let modal = null;
+  let resolveWizard = null;
+  const titleFor = (name) =>
+    name === 'backup'
+      ? t('Back up before migrating')
+      : name === 'verify'
+        ? t('Check your backup file')
+        : name === 'working'
+          ? t('Migrating…')
+          : name === 'success'
+            ? t('Migration complete')
+            : name === 'failed'
+              ? t('Migration failed')
+              : t('Migrate this vault?');
+
+  function showStep(name) {
+    for (const [keyName, node] of Object.entries(steps)) node.hidden = keyName !== name;
+    if (modal) {
+      const titleNode = modal.dialog.querySelector('.modal-title');
+      if (titleNode) titleNode.textContent = titleFor(name);
+    }
+  }
+
+  function finish(result) {
+    if (resolveWizard === null) return;
+    const done = resolveWizard;
+    resolveWizard = null;
+    modal?.close();
+    done(result);
+  }
+
+  function showSuccess({ bookmarks, uses, oldVisits }) {
+    successBody.replaceChildren(
+      ...(bookmarks > 0
+        ? [
+            paragraph(
+              t(
+                'Moved ${uses} earlier counts across ${bookmarks} bookmarks into earlier-visit totals.',
+                ['Moved ', ' earlier counts across ', ' bookmarks into earlier-visit totals.'],
+                [uses, bookmarks]
+              )
+            )
+          ]
+        : []),
+      ...(oldVisits > 0
+        ? [
+            paragraph(
+              t(
+                'Folded ${visits} rows from the old visit database into the visit log.',
+                ['Folded ', ' rows from the old visit database into the visit log.'],
+                [oldVisits]
+              )
+            )
+          ]
+        : []),
+      paragraph(t('Your vault, phrase, account and sync were not changed. The backup file is yours to keep.')),
+      actions(makeButton(t('Open vault'), () => finish({ document: migratedDocument, migrated: true }), { className: 'button button-primary' }))
+    );
+    showStep('success');
+  }
+
+  async function migrate() {
+    showStep('working');
+    try {
+      const result = await performLegacyMigration(document, { oldRows, foldOld: true });
+      migratedDocument = result.document;
+      showSuccess({ bookmarks: report.bookmarks, uses: report.uses, oldVisits: report.oldVisits });
+    } catch (error) {
+      failureText.textContent = t(
+        'Migration failed: ${reason}',
+        ['Migration failed: ', ''],
+        [clean(error?.message ?? t('Something went wrong.'))]
+      );
+      freshButton.disabled = verifiedBackup === null;
+      retryButton.disabled = false;
+      showStep('failed');
+    }
+  }
+
+  async function startFresh() {
+    if (verifiedBackup === null) return;
+    showStep('working');
+    try {
+      /* Starting fresh clears this device's visit and earlier-count stores, so the verified file must still match
+         everything they hold at this moment — a visit collected since verification would otherwise be lost. */
+      if (!compareHistory(verifiedBackup.history, await profileHistory()).matches) {
+        throw new Error(
+          t('This device has collected new history since the backup was verified. Nothing was replaced; download a fresh backup and verify it again.')
+        );
+      }
+      const fresh = sanitizeDocument(verifiedBackup.document).document;
+      await visitStore.clear();
+      await restoreHistory(verifiedBackup.history);
+      await deleteLegacyVisitDatabase();
+      const result = await performLegacyMigration(fresh, { oldRows: [], foldOld: false });
+      migratedDocument = result.document;
+      const freshReport = legacyMigrationReport(fresh, []);
+      showSuccess({ bookmarks: freshReport.bookmarks, uses: freshReport.uses, oldVisits: report.oldVisits });
+    } catch (error) {
+      failureText.textContent = t(
+        'Starting fresh from the backup failed: ${reason}',
+        ['Starting fresh from the backup failed: ', ''],
+        [clean(error?.message ?? t('Something went wrong.'))]
+      );
+      freshButton.disabled = false;
+      retryButton.disabled = false;
+      showStep('failed');
+    }
+  }
+
+  return new Promise((resolve) => {
+    resolveWizard = resolve;
+    modal = openModal({
+      title: t('Migrate this vault?'),
+      body: [explainStep, backupStep, verifyStep, workingStep, successStep, failureStep],
+      dismissible: false
+    });
+    showStep('explain');
+  });
 }
 
 /** What the section would draw, in one string: the same answer must not repaint the list. */

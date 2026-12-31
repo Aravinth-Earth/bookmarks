@@ -230,13 +230,11 @@ export async function readLegacyVisitRows(provider = globalThis.indexedDB) {
 }
 
 /**
- * Read the pre-dictionary stores once (`bookmarks-visits`: seq-keyed visits and a `local` store) and fold them into
- * the new records, then drop the old database. A browser without them simply gets an empty log.
+ * Drop the old visit database after its rows have been folded and checked. Returns whether the delete request was
+ * accepted; a browser that refuses leaves the old rows where they are, which costs a repeated prompt but never the rows.
  */
-async function migrateLegacy(provider, merge) {
-  const rows = await readLegacyDatabase(provider);
-  if (rows === null) return;
-  if (rows.length > 0) await merge(rows);
+export async function deleteLegacyVisitDatabase(provider = globalThis.indexedDB) {
+  if (!provider) return false;
   try {
     await new Promise((resolve) => {
       const req = provider.deleteDatabase(LEGACY_DB);
@@ -244,8 +242,9 @@ async function migrateLegacy(provider, merge) {
       req.onerror = () => resolve();
       req.onblocked = () => resolve();
     });
+    return true;
   } catch {
-    /* deleting is tidiness, not the migration */
+    return false;
   }
 }
 
@@ -274,7 +273,6 @@ export function createVisitStore({ indexedDB: provider = globalThis.indexedDB, n
   if (!provider) return memoryStore();
 
   let opening = null;
-  let migrated = false;
   function db() {
     if (opening === null) {
       opening = new Promise((resolve, reject) => {
@@ -310,14 +308,6 @@ export function createVisitStore({ indexedDB: provider = globalThis.indexedDB, n
 
     async all() {
       const database = await db();
-      if (!migrated) {
-        migrated = true;
-        try {
-          await migrateLegacy(provider, (rows) => store.merge(rows));
-        } catch {
-          /* the new log is still readable without the old one */
-        }
-      }
       const tx = database.transaction(VISITS, 'readonly');
       const records = await request(tx.objectStore(VISITS).getAll());
       return flatten(records);

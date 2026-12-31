@@ -719,7 +719,43 @@
     "Computed on this device from your visits": "உங்கள் வருகைகளிலிருந்து இந்தச் சாதனத்திலேயே கணக்கிடப்பட்டது",
     "That backup’s collected history could not be opened. Nothing was changed on this device.": "அந்தக் காப்புப்பிரதியின் சேகரிக்கப்பட்ட வரலாற்றைத் திறக்க முடியவில்லை. இந்தச் சாதனத்தில் எதுவும் மாற்றப்படவில்லை.",
     "count": "எண்ணிக்கை",
-    "counts": "எண்ணிக்கைகள்"
+    "counts": "எண்ணிக்கைகள்",
+    "A backup file is the only copy if something goes wrong.": "ஏதாவது தவறு நடந்தால் காப்புப்பிரதிக் கோப்பே ஒரே நகல்.",
+    "Back up before migrating": "இடம்பெயர்வதற்கு முன் காப்புப்பிரதி எடு",
+    "Bookmarks, names, categories, settings, your phrase and sync stay as they are. No account is created or changed.": "புக்மார்க்குகள், பெயர்கள், வகைகள், அமைப்புகள், உங்கள் சொற்றொடர் மற்றும் ஒத்திசைவு அப்படியே இருக்கும். கணக்கு எதுவும் புதிதாக உருவாக்கப்படவோ மாற்றப்படவோ இல்லை.",
+    "Check the file you saved. It is read on this device and nothing is uploaded.": "நீங்கள் சேமித்த கோப்பைச் சரிபார். அது இந்தச் சாதனத்திலேயே படிக்கப்படும்; எதுவும் பதிவேற்றப்படாது.",
+    "Check your backup file": "உங்கள் காப்புப்பிரதிக் கோப்பைச் சரிபார்",
+    "Checking the backup file…": "காப்புப்பிரதிக் கோப்பு சரிபார்க்கப்படுகிறது…",
+    "Choose backup file": "காப்புப்பிரதிக் கோப்பைத் தேர்ந்தெடு",
+    "Continue to verify": "சரிபார்க்க தொடரவும்",
+    "Download one backup file before changing anything. Both choices carry this browser profile’s vault and collected history: the visit log, earlier counts and any rows the extension holds.": "எதையும் மாற்றுவதற்கு முன் ஒரு காப்புப்பிரதிக் கோப்பைப் பதிவிறக்கவும். இரண்டு விருப்பங்களுமே இந்த உலாவி சுயவிவரத்தின் வால்ட்டையும் சேகரிக்கப்பட்ட வரலாற்றையும் கொண்டு செல்லும்: வருகைப் பதிவு, முந்தைய எண்ணிக்கைகள் மற்றும் நீட்டிப்பு வைத்திருக்கும் வரிசைகள்.",
+    "Download plain text backup": "எளிய உரை காப்புப்பிரதியைப் பதிவிறக்கு",
+    "Download sealed backup": "மூடப்பட்ட காப்புப்பிரதியைப் பதிவிறக்கு",
+    "I have saved this backup file": "இந்தக் காப்புப்பிரதிக் கோப்பைச் சேமித்துவிட்டேன்",
+    "Migrate now": "இப்போது இடம்பெயர்",
+    "Migrate this vault?": "இந்த வால்ட்டை இடம்பெயர்க்கவா?",
+    "Migrating…": "இடம்பெயர்க்கப்படுகிறது…",
+    "Migration complete": "இடம்பெயர்வு முடிந்தது",
+    "Migration failed": "இடம்பெயர்வு தோல்வியடைந்தது",
+    "No backup downloaded yet.": "இன்னும் காப்புப்பிரதி பதிவிறக்கப்படவில்லை.",
+    "Nothing in your vault was replaced, and your backup file is untouched.": "உங்கள் வால்ட்டில் எதுவும் மாற்றப்படவில்லை; உங்கள் காப்புப்பிரதிக் கோப்பும் தொடப்படவில்லை.",
+    "Open vault": "வால்ட்டைத் திற",
+    "Other browser profiles keep their own collected history. Open this page in each profile to back it up and migrate it.": "மற்ற உலாவி சுயவிவரங்கள் தங்கள் சொந்தச் சேகரிக்கப்பட்ட வரலாற்றை வைத்திருக்கும். ஒவ்வொரு சுயவிவரத்திலும் இந்தப் பக்கத்தைத் திறந்து காப்புப்பிரதி எடுத்து இடம்பெயர்க்கவும்.",
+    "Start fresh from backup": "காப்புப்பிரதியிலிருந்து புதிதாகத் தொடங்கு",
+    "Stay locked": "பூட்டியே வை",
+    "That backup could not be checked. Try choosing it again.": "அந்தக் காப்புப்பிரதியைச் சரிபார்க்க முடியவில்லை. மீண்டும் தேர்ந்தெடுத்துப் பாருங்கள்.",
+    "That backup could not be opened with this vault’s phrase.": "இந்த வால்ட்டின் சொற்றொடரால் அந்தக் காப்புப்பிரதியைத் திறக்க முடியவில்லை.",
+    "That file is not a backup this page can read.": "அந்தக் கோப்பு இந்தப் பக்கம் படிக்கக்கூடிய காப்புப்பிரதி அல்ல.",
+    "That file is not a profile backup made here.": "அந்தக் கோப்பு இங்கே உருவாக்கப்பட்ட சுயவிவரக் காப்புப்பிரதி அல்ல.",
+    "The old visit history could not be verified after writing. Nothing in your vault was replaced.": "எழுதிய பிறகு பழைய வருகை வரலாற்றைச் சரிபார்க்க முடியவில்லை. உங்கள் வால்ட்டில் எதுவும் மாற்றப்படவில்லை.",
+    "The saved counts could not be verified after writing. Nothing in your vault was replaced.": "எழுதிய பிறகு சேமிக்கப்பட்ட எண்ணிக்கைகளைச் சரிபார்க்க முடியவில்லை. உங்கள் வால்ட்டில் எதுவும் மாற்றப்படவில்லை.",
+    "The saved counts could not be written to this device. Nothing in your vault was replaced.": "சேமிக்கப்பட்ட எண்ணிக்கைகளை இந்தச் சாதனத்தில் எழுத முடியவில்லை. உங்கள் வால்ட்டில் எதுவும் மாற்றப்படவில்லை.",
+    "The vault in this file does not match the vault on this device. Download a fresh backup and choose it again.": "இந்தக் கோப்பில் உள்ள வால்ட் இந்தச் சாதனத்தில் உள்ள வால்ட்டுடன் பொருந்தவில்லை. புதிய காப்புப்பிரதியைப் பதிவிறக்கி மீண்டும் தேர்ந்தெடுக்கவும்.",
+    "This device has collected new history since the backup was verified. Nothing was replaced; download a fresh backup and verify it again.": "காப்புப்பிரதி சரிபார்க்கப்பட்ட பிறகு இந்தச் சாதனம் புதிய வரலாற்றைச் சேகரித்துள்ளது. எதுவும் மாற்றப்படவில்லை; புதிய காப்புப்பிரதியைப் பதிவிறக்கி மீண்டும் சரிபார்க்கவும்.",
+    "This vault was written by an older version. Look at what will move, keep a backup, then migrate.": "இந்த வால்ட் பழைய பதிப்பால் எழுதப்பட்டது. எது நகரும் என்று பார்த்து, காப்புப்பிரதி எடுத்து, பின்னர் இடம்பெயர்க்கவும்.",
+    "Try again": "மீண்டும் முயற்சி",
+    "Your vault, phrase, account and sync were not changed. The backup file is yours to keep.": "உங்கள் வால்ட், சொற்றொடர், கணக்கு மற்றும் ஒத்திசைவு மாற்றப்படவில்லை. காப்புப்பிரதிக் கோப்பு உங்களிடம் இருக்கிறது.",
+    "that backup carries no collected history": "அந்தக் காப்புப்பிரதியில் சேகரிக்கப்பட்ட வரலாறு இல்லை"
   },
   "templates": {
     "${dropped} could not be read and ${dropped === 1 ? 'was' : 'were'} left out.": {
@@ -1370,6 +1406,39 @@
           "links": "இணைப்புகள்"
         }
       }
+    },
+    "${count} bookmarks carry saved counts (${uses} uses). Those counts become earlier-visit totals per address; no visit times are made up.": {
+      "fmt": "{0} புக்மார்க்குகள் சேமிக்கப்பட்ட எண்ணிக்கைகளைக் கொண்டுள்ளன ({1} பயன்பாடுகள்). அவை முகவரிக்கு ஒன்றாக முந்தைய வருகை எண்ணிக்கைகளாக மாறும்; வருகை நேரங்கள் எதுவும் கற்பனையாக உருவாக்கப்படாது."
+    },
+    "${count} rows from the old visit database move into this device’s visit log.": {
+      "fmt": "பழைய வருகை தரவுத்தளத்திலிருந்து {0} வரிசைகள் இந்தச் சாதனத்தின் வருகைப் பதிவுக்கு நகரும்."
+    },
+    "Backup matches this vault (${bookmarks} bookmarks) and this profile’s collected history (${visits} visits, ${earlier} earlier counts).": {
+      "fmt": "காப்புப்பிரதி இந்த வால்ட்டுடன் ({0} புக்மார்க்குகள்) மற்றும் இந்தச் சுயவிவரத்தின் சேகரிக்கப்பட்ட வரலாற்றுடன் ({1} வருகைகள், {2} முந்தைய எண்ணிக்கைகள்) பொருந்துகிறது."
+    },
+    "Could not write the backup: ${reason}": {
+      "fmt": "காப்புப்பிரதியை எழுத முடியவில்லை: {0}"
+    },
+    "Folded ${visits} rows from the old visit database into the visit log.": {
+      "fmt": "பழைய வருகை தரவுத்தளத்திலிருந்து {0} வரிசைகள் வருகைப் பதிவில் இணைக்கப்பட்டன."
+    },
+    "Migration failed: ${reason}": {
+      "fmt": "இடம்பெயர்வு தோல்வியடைந்தது: {0}"
+    },
+    "Moved ${uses} earlier counts across ${bookmarks} bookmarks into earlier-visit totals.": {
+      "fmt": "{1} புக்மார்க்குகளுக்கான {0} முந்தைய எண்ணிக்கைகள் முந்தைய வருகை எண்ணிக்கைகளாக நகர்த்தப்பட்டன."
+    },
+    "Saved ${name}. It is encrypted with your phrase and carries this vault and this profile’s collected history.": {
+      "fmt": "{0} சேமிக்கப்பட்டது. இது உங்கள் சொற்றொடரால் மறையாக்கப்பட்டு, இந்த வால்ட்டையும் இந்தச் சுயவிவரத்தின் சேகரிக்கப்பட்ட வரலாற்றையும் கொண்டுள்ளது."
+    },
+    "Saved ${name}. It is not encrypted; anyone who opens it can read it. It carries this vault and this profile’s collected history.": {
+      "fmt": "{0} சேமிக்கப்பட்டது. இது மறையாக்கப்படவில்லை; திறக்கும் யாரும் படிக்கலாம். இது இந்த வால்ட்டையும் இந்தச் சுயவிவரத்தின் சேகரிக்கப்பட்ட வரலாற்றையும் கொண்டுள்ளது."
+    },
+    "Starting fresh from the backup failed: ${reason}": {
+      "fmt": "காப்புப்பிரதியிலிருந்து புதிதாகத் தொடங்குவது தோல்வியடைந்தது: {0}"
+    },
+    "The collected history in this file does not match this device (${missing} supplied here, ${added} new since the file was written). Download a fresh backup and choose it again.": {
+      "fmt": "இந்தக் கோப்பில் உள்ள சேகரிக்கப்பட்ட வரலாறு இந்தச் சாதனத்துடன் பொருந்தவில்லை (இங்கே {0} வழங்கப்பட்டுள்ளன, கோப்பு எழுதப்பட்ட பிறகு {1} புதியவை). புதிய காப்புப்பிரதியைப் பதிவிறக்கி மீண்டும் தேர்ந்தெடுக்கவும்."
     }
   }
 }

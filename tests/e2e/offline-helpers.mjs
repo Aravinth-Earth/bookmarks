@@ -78,6 +78,62 @@ export async function unlockVault(page, phrase) {
   await dismissFirstRun(page);
 }
 
+/** Read the text of a Playwright download, whichever URL the page offered. */
+export async function downloadText(download) {
+  const stream = await download.createReadStream();
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * Walk the migration sheet from explain to Open vault: download a backup, confirm it, choose the same file for
+ * verification, migrate, then open the vault. Returns the backup text so a test can inspect or tamper with it.
+ */
+export async function completeMigration(page, { kind = 'sealed' } = {}) {
+  const dialog = page.locator('#modal-root .modal');
+  await expect(dialog.getByRole('heading', { name: 'Migrate this vault?' })).toBeVisible({ timeout: 20_000 });
+  await dialog.getByRole('button', { name: 'Continue', exact: true }).click();
+
+  const downloading = page.waitForEvent('download', { timeout: 15_000 });
+  await dialog
+    .getByRole('button', { name: kind === 'plain' ? 'Download plain text backup' : 'Download sealed backup' })
+    .click();
+  const download = await downloading;
+  const text = await downloadText(download);
+
+  const saved = dialog.getByRole('checkbox', { name: /I have saved this backup file/i });
+  await expect(saved).toBeEnabled();
+  await saved.check();
+  const toVerify = dialog.getByRole('button', { name: 'Continue to verify' });
+  await expect(toVerify).toBeEnabled();
+  await toVerify.click();
+
+  const choosing = page.waitForEvent('filechooser');
+  await dialog.getByRole('button', { name: 'Choose backup file' }).click();
+  await (await choosing).setFiles({
+    name: download.suggestedFilename(),
+    mimeType: 'application/json',
+    buffer: Buffer.from(text, 'utf8')
+  });
+  const migrate = dialog.getByRole('button', { name: 'Migrate now' });
+  await expect(migrate).toBeEnabled({ timeout: 20_000 });
+  await migrate.click();
+  await expect(dialog.getByRole('button', { name: 'Open vault' })).toBeVisible({ timeout: 30_000 });
+  await dialog.getByRole('button', { name: 'Open vault' }).click();
+  return { dialog, text, name: download.suggestedFilename() };
+}
+
+/** Unlock a vault that carries old records, walking the migration sheet once it appears. */
+export async function unlockVaultWithMigration(page, phrase, options = {}) {
+  await page.locator('#phrase').fill(phrase);
+  await page.locator('#unlock-button').click();
+  const result = await completeMigration(page, options);
+  await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await dismissFirstRun(page);
+  return result;
+}
+
 /** Open Settings and return the settings body. */
 export async function openSettings(page) {
   await page.locator('#settings-button').click();
