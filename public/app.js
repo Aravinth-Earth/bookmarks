@@ -383,6 +383,7 @@ const vaultStatus = $('vault-status');
 const status = $('status');
 const syncRefusal = $('sync-refusal');
 const syncRefusalDismiss = $('sync-refusal-dismiss');
+const collectorOutdatedNotice = $('collector-outdated');
 
 /* ------------------------------------------------------------------ appearance */
 
@@ -2761,9 +2762,15 @@ async function startCollectionOnboarding() {
           text: t('Private windows are counted only if you allow the extension in private windows in the browser’s own extensions page.')
         }),
         collectorOutdated
-          ? el('p', {
-              text: t('The extension in this browser is older than this page — update it from the releases page, then reload.')
-            })
+          ? el('p', {}, [
+              `${t('The extension in this browser is older than this page — update it from the releases page, then reload.')} `,
+              el('a', {
+                href: '/docs/releases',
+                target: '_blank',
+                rel: 'noopener',
+                text: t('Open the releases page')
+              })
+            ])
           : el('p', {}, [
               el('a', {
                 href: '/docs/releases',
@@ -5498,6 +5505,12 @@ let collectorPresent = false;
 /* Something answered the bridge in another protocol version: an older extension, not a missing one. */
 let collectorOutdated = false;
 
+/** Keep the persistent notice in step with whether the installed extension speaks this page's protocol. */
+function updateCollectorOutdatedNotice() {
+  if (!collectorOutdatedNotice) return;
+  collectorOutdatedNotice.hidden = !(state.document && collectorOutdated);
+}
+
 async function loadCollected() {
   const autoAdd = collectorPrefs().autoAdd;
   let next = null;
@@ -5548,6 +5561,7 @@ async function loadCollected() {
   const wasPresent = collectorPresent;
   collectorPresent = Boolean(next);
   collectorOutdated = !collectorPresent && collectorBridge.outdated();
+  updateCollectorOutdatedNotice();
 
   const key = collectedKey(next);
 
@@ -8718,10 +8732,10 @@ function openSettings() {
         collectorOutdated
           ? item(
               t('The extension is out of date'),
-              t('This page speaks a newer version of the bridge than the extension in this browser. Update “Bookmarks — collected links” from the repository’s releases, then reload this page.'),
+              t('This page speaks a newer version of the bridge than the extension in this browser. New visits are not saved until it is updated. Open the releases page, update “Bookmarks — collected links”, then reload this page.'),
               () => {
                 modal.close();
-                announce(t('Update the extension from the repository’s releases, then reload this page.'));
+                window.open('/docs/releases', '_blank', 'noopener');
               }
             )
           : item(

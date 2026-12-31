@@ -188,7 +188,10 @@ test('an extension from another protocol version is named as out of date', () =>
   assert.match(APP, /collectorOutdated = !collectorPresent && collectorBridge\.outdated\(\)/, 'the page reads the bridge flag');
   assert.match(APP, /The extension is out of date/, 'the status says which of the two it is');
   assert.match(APP, /The extension is not installed in this browser/, 'silence still says not installed');
-  assert.match(APP, /Update “Bookmarks — collected links”/, 'and the row says what to do');
+  assert.match(APP, /update “Bookmarks — collected links”/, 'and the row says what to do');
+  assert.match(APP, /updateCollectorOutdatedNotice\(\)/, 'a persistent notice is kept in step with the flag');
+  assert.match(HTML, /id="collector-outdated"[\s\S]*New visits are not being saved as visits in this vault/, 'the banner says visits are not being saved');
+  assert.match(HTML, /id="collector-outdated"[\s\S]*href="\/docs\/releases"/, 'and links to the releases page');
 });
 
 test('a refused save is persistent and retried, not a six-second note', () => {
