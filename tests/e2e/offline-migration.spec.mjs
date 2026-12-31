@@ -6,13 +6,16 @@
 
 import {
   OFFLINE_URL,
+  addBookmark,
   completeMigration,
+  createVault,
   dismissFirstRun,
   downloadText,
   expect,
   rows,
   showList,
-  test
+  test,
+  unlockVault
 } from './offline-helpers.mjs';
 
 /** Build an old-format vault document (counts on the records) sealed under a fresh 20-word phrase and open it. */
@@ -525,4 +528,152 @@ test('an older sealed backup restores its counts as earlier visits and says so',
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
   await showList(page);
   await expect.poll(async () => (await rows(page))[0]?.visits).toBe(6);
+});
+
+test('an old visit database with only malformed rows neither prompts nor breaks unlock', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto(`${OFFLINE_URL}/`);
+  const phrase = await createVault(page);
+  await showList(page);
+  await addBookmark(page, { url: 'https://offline.example/clean', name: 'Clean' });
+  await expect.poll(async () => (await rows(page)).length).toBe(1);
+
+  await page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const request = indexedDB.open('bookmarks-visits', 2);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          for (const name of ['visits', 'local', 'meta']) {
+            if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+          }
+        };
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction(['visits', 'local'], 'readwrite');
+          tx.objectStore('visits').put({ seq: 1, url: 42, visitedMs: 1_700_000_000_000 }, 1);
+          tx.objectStore('visits').put({ seq: 2, url: 'https://offline.example/bad', visitedMs: 'not-a-time' }, 2);
+          tx.objectStore('visits').put({ seq: 3, visitedMs: 1_700_000_000_000 }, 3);
+          tx.objectStore('local').put({ id: 'x', url: 'javascript:alert(1)', visitedMs: 1_700_000_000_000 }, 'x');
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        request.onerror = () => reject(request.error);
+      })
+  );
+
+  /* No valid old rows: the unlock opens straight to the vault, and the one real visit is untouched. */
+  await page.reload();
+  await expect(page.locator('#lock-view')).toBeVisible();
+  await unlockVault(page, phrase);
+  await expect(page.locator('#modal-root .modal')).toHaveCount(0);
+  await showList(page);
+  await expect.poll(async () => (await rows(page))[0]?.visits, { timeout: 15_000 }).toBe(1);
+});
+
+test('a blocked old-database delete is retried on the next unlock without doubling visits', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.goto(`${OFFLINE_URL}/`);
+  const phrase = await seedOldVault(page, [
+    { id: 'old-blocked', url: 'https://offline.example/old-blocked', name: 'Old blocked', clickCount: 2 }
+  ]);
+  await seedOldVisitDb(page, [
+    {
+      row: {
+        seq: 1,
+        url: 'https://offline.example/old-blocked',
+        host: 'offline.example',
+        visitedMs: 1_700_000_000_000,
+        private: false,
+        source: 'capture'
+      }
+    }
+  ]);
+
+  await page.reload();
+  await expect(page.locator('#lock-view')).toBeVisible();
+  /* Make the delete request answer blocked for this first migration, the way another tab holding the old database
+     would; the rows stay where they are and the next unlock sees them again. */
+  await page.evaluate(() => {
+    window.__realDeleteDatabase = indexedDB.deleteDatabase.bind(indexedDB);
+    indexedDB.deleteDatabase = (name) => {
+      if (name === 'bookmarks-visits') {
+        const fake = {};
+        setTimeout(() => fake.onblocked?.(), 0);
+        return fake;
+      }
+      return window.__realDeleteDatabase(name);
+    };
+  });
+
+  await page.locator('#phrase').fill(phrase);
+  await page.locator('#unlock-button').click();
+  const dialog = page.locator('#modal-root .modal');
+  await expect(dialog.getByRole('heading', { name: 'Migrate this vault?' })).toBeVisible({ timeout: 30_000 });
+  await completeMigration(page, { kind: 'sealed' });
+  await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await dismissFirstRun(page);
+  await showList(page);
+  await expect.poll(async () => (await rows(page))[0]?.visits, { timeout: 15_000 }).toBe(3);
+  expect(await oldVisitDbExists(page)).toBe(true);
+
+  /* Reloading restores the real delete; the next unlock folds the same rows again without doubling, and the
+     database goes. */
+  const again = await unlockToWizard(page, phrase);
+  await expect(again.getByRole('heading', { name: 'Migrate this vault?' })).toBeVisible();
+  await completeMigration(page, { kind: 'plain' });
+  await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await dismissFirstRun(page);
+  await showList(page);
+  await expect.poll(async () => (await rows(page))[0]?.visits, { timeout: 15_000 }).toBe(3);
+  expect(await oldVisitDbExists(page)).toBe(false);
+});
+
+test('two tabs migrating the same old vault converge without doubling', async ({ page, context }) => {
+  test.setTimeout(180_000);
+  await page.goto(`${OFFLINE_URL}/`);
+  const phrase = await seedOldVault(page, [
+    { id: 'old-tabs', url: 'https://offline.example/old-tabs', name: 'Old tabs', clickCount: 5 }
+  ]);
+  const second = await context.newPage();
+  second.setDefaultTimeout(15_000);
+  await second.goto(`${OFFLINE_URL}/`);
+  await expect(second.locator('#lock-view')).toBeVisible();
+
+  await page.reload();
+  await expect(page.locator('#lock-view')).toBeVisible();
+  await second.reload();
+  await expect(second.locator('#lock-view')).toBeVisible();
+
+  await page.locator('#phrase').fill(phrase);
+  await page.locator('#unlock-button').click();
+  await expect(page.locator('#modal-root .modal').getByRole('heading', { name: 'Migrate this vault?' })).toBeVisible({
+    timeout: 30_000
+  });
+  await second.locator('#phrase').fill(phrase);
+  await second.locator('#unlock-button').click();
+  await expect(second.locator('#modal-root .modal').getByRole('heading', { name: 'Migrate this vault?' })).toBeVisible({
+    timeout: 30_000
+  });
+
+  await completeMigration(page, { kind: 'sealed' });
+  await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await dismissFirstRun(page);
+  await showList(page);
+  await expect.poll(async () => (await rows(page))[0]?.visits, { timeout: 15_000 }).toBe(5);
+
+  /* The second tab finishes its own sheet after the first tab has saved a newer version. */
+  await completeMigration(second, { kind: 'plain' });
+  await expect(second.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await dismissFirstRun(second);
+  await showList(second);
+  await expect.poll(async () => (await rows(second))[0]?.visits, { timeout: 15_000 }).toBe(5);
+
+  /* The saved document is clean: a reload opens directly with the same total. */
+  await page.reload();
+  await expect(page.locator('#lock-view')).toBeVisible();
+  await unlockVault(page, phrase);
+  await showList(page);
+  await expect.poll(async () => (await rows(page))[0]?.visits, { timeout: 15_000 }).toBe(5);
+  await second.close();
 });

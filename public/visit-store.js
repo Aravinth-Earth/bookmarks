@@ -205,9 +205,14 @@ async function readLegacyDatabase(provider) {
         if (name === 'meta') continue;
         const values = await request(tx.objectStore(name).getAll());
         for (const value of values) {
-          if (value && typeof value.url === 'string' && Number.isFinite(value.visitedMs)) {
-            rows.push({ url: value.url, visitedMs: value.visitedMs, ...(value.profileId ? { profileId: value.profileId } : {}) });
+          if (!value || typeof value.url !== 'string' || !Number.isFinite(value.visitedMs)) continue;
+          try {
+            const parsed = new URL(value.url);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+          } catch {
+            continue;
           }
+          rows.push({ url: value.url, visitedMs: value.visitedMs, ...(value.profileId ? { profileId: value.profileId } : {}) });
         }
       }
     } catch {
