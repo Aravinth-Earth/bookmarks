@@ -755,7 +755,10 @@
     "This vault was written by an older version. Look at what will move, keep a backup, then migrate.": "இந்த வால்ட் பழைய பதிப்பால் எழுதப்பட்டது. எது நகரும் என்று பார்த்து, காப்புப்பிரதி எடுத்து, பின்னர் இடம்பெயர்க்கவும்.",
     "Try again": "மீண்டும் முயற்சி",
     "Your vault, phrase, account and sync were not changed. The backup file is yours to keep.": "உங்கள் வால்ட், சொற்றொடர், கணக்கு மற்றும் ஒத்திசைவு மாற்றப்படவில்லை. காப்புப்பிரதிக் கோப்பு உங்களிடம் இருக்கிறது.",
-    "that backup carries no collected history": "அந்தக் காப்புப்பிரதியில் சேகரிக்கப்பட்ட வரலாறு இல்லை"
+    "that backup carries no collected history": "அந்தக் காப்புப்பிரதியில் சேகரிக்கப்பட்ட வரலாறு இல்லை",
+    "An older copy is on the server": "சேவையகத்தில் பழைய நகல் ஒன்று உள்ளது",
+    "If another browser is signed in to this vault, update it before making changes there. An older build does not show these earlier counts.": "இந்த வால்ட்டில் வேறு உலாவி உள்நுழைந்திருந்தால், அங்கே மாற்றங்கள் செய்வதற்கு முன் அதைப் புதுப்பிக்கவும். பழைய பதிப்பு இந்த முந்தைய எண்ணிக்கைகளைக் காட்டாது.",
+    "The older backup’s saved counts were kept as earlier visits.": "பழைய காப்புப்பிரதியின் சேமிக்கப்பட்ட எண்ணிக்கைகள் முந்தைய வருகைகளாக வைக்கப்பட்டன."
   },
   "templates": {
     "${dropped} could not be read and ${dropped === 1 ? 'was' : 'were'} left out.": {
@@ -1439,6 +1442,9 @@
     },
     "The collected history in this file does not match this device (${missing} supplied here, ${added} new since the file was written). Download a fresh backup and choose it again.": {
       "fmt": "இந்தக் கோப்பில் உள்ள சேகரிக்கப்பட்ட வரலாறு இந்தச் சாதனத்துடன் பொருந்தவில்லை (இங்கே {0} வழங்கப்பட்டுள்ளன, கோப்பு எழுதப்பட்ட பிறகு {1} புதியவை). புதிய காப்புப்பிரதியைப் பதிவிறக்கி மீண்டும் தேர்ந்தெடுக்கவும்."
+    },
+    "The server copy carried saved counts on ${count} bookmarks from an older version. Those counts were kept as earlier-visit totals on this device and written back in the new shape.": {
+      "fmt": "பழைய பதிப்பிலிருந்து சேவையக நகலில் {0} புக்மார்க்குகளில் சேமிக்கப்பட்ட எண்ணிக்கைகள் இருந்தன. அவை இந்தச் சாதனத்தில் முந்தைய வருகை எண்ணிக்கைகளாக வைக்கப்பட்டு, புதிய வடிவில் திரும்ப எழுதப்பட்டன."
     }
   }
 }

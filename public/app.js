@@ -2440,9 +2440,11 @@ async function reconcile() {
     }
     /* A copy from another device is a document like any other: it is read through the URL rule
        before it is merged, so a refused record cannot ride a merge into the list. */
+    const remoteOlder = legacyMigrationReport(remoteDocument, []);
     const { document: safeRemote, dropped } = await readDocument(remoteDocument);
     remoteDocument = safeRemote;
     if (dropped > 0) announce(droppedSentence(dropped));
+    if (remoteOlder.bookmarks > 0) noticeOlderCopy(remoteOlder);
 
     const merged = mergeDocuments(state.document, remoteDocument, Date.now, {
       device: deviceId()
@@ -2493,9 +2495,11 @@ async function reconcile() {
       }
       /* The copy that won the conflict is read through the same rule; a conflict is not a reason
          to trust one document more than the other. */
+      const conflictOlder = legacyMigrationReport(conflictDocument, []);
       const { document: safeConflict, dropped } = await readDocument(conflictDocument);
       conflictDocument = safeConflict;
       if (dropped > 0) announce(droppedSentence(dropped));
+      if (conflictOlder.bookmarks > 0) noticeOlderCopy(conflictOlder);
 
       const merged = mergeDocuments(state.document, conflictDocument, Date.now, {
         device: deviceId()
@@ -4035,6 +4039,7 @@ async function handleRestore() {
     vaultDocument = fitDocument(vaultDocument);
     /* The backup is read before it is re-sealed, so a URL the page cannot use is left out of the
        copy written back to this device and not only out of the list drawn from it. */
+    const restoredOlder = legacyMigrationReport(vaultDocument, []);
     const { document: safeDocument, dropped } = await readDocument(vaultDocument);
     vaultDocument = safeDocument;
     const version = Math.max(stored.version, 0) + 1;
@@ -4086,7 +4091,9 @@ async function handleRestore() {
     announce(
       `${mergedWithCurrent ? t('Backup restored and merged with this device’s vault.') : t('Backup restored.')}${
         dropped > 0 ? ` ${droppedSentence(dropped)}` : ''
-      }${historyNote}`
+      }${historyNote}${
+        restoredOlder.bookmarks > 0 ? ` ${t('The older backup’s saved counts were kept as earlier visits.')}` : ''
+      }`
     );
     maybeAskUsage();
   } catch (error) {
@@ -4469,6 +4476,47 @@ function legacyMigrationReport(document, oldVisitRows) {
   }
   report.needed = report.bookmarks > 0 || report.oldVisits > 0;
   return report;
+}
+
+let olderCopyNoticeShown = false;
+let olderCopyNoticePending = false;
+
+/**
+ * Tell the person that a server copy came from an older build. The counts were already kept as earlier-visit slots by
+ * the time this runs; the message names that and tells them to update any browser still on the old build, which
+ * cannot display the new counts. One notice per session, and it waits for any open dialog rather than replacing it.
+ */
+function noticeOlderCopy(report) {
+  if (report.bookmarks === 0 || olderCopyNoticeShown || olderCopyNoticePending) return;
+  olderCopyNoticePending = true;
+  const show = () => {
+    if (olderCopyNoticeShown) return;
+    if (activeModal) {
+      setTimeout(show, 400);
+      return;
+    }
+    olderCopyNoticePending = false;
+    olderCopyNoticeShown = true;
+    void askModal({
+      title: t('An older copy is on the server'),
+      body: [
+        el('p', {
+          class: 'modal-note',
+          text: t(
+            'The server copy carried saved counts on ${count} bookmarks from an older version. Those counts were kept as earlier-visit totals on this device and written back in the new shape.',
+            ['The server copy carried saved counts on ', ' bookmarks from an older version. Those counts were kept as earlier-visit totals on this device and written back in the new shape.'],
+            [report.bookmarks]
+          )
+        }),
+        el('p', {
+          class: 'modal-note',
+          text: t('If another browser is signed in to this vault, update it before making changes there. An older build does not show these earlier counts.')
+        })
+      ],
+      confirmLabel: t('Continue')
+    });
+  };
+  setTimeout(show, 500);
 }
 
 function legacySlotsFromDocument(document) {

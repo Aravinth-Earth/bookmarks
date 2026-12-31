@@ -200,7 +200,8 @@ through a migration sheet: it names what will move, asks for a sealed or plain b
 profile, verifies the saved file against the vault and collected history, then writes the counts as per-source
 earlier-visit rows and folds any old visit database, checking the write before saving the cleaned document. The
 record becomes a marker and the counts show beside new visits; a failed step leaves the vault and the old rows as
-they were and offers Try again or Start fresh from the backup. A
+they were and offers Try again or Start fresh from the backup. A server copy written by an older build is kept the
+same way and shows a one-time notice telling the person to update any browser still signed in to the vault. A
 bookmark's own sheet says how many visits its address has and when it was last seen, derived from those rows.
 
 With sync on, visits travel too, and only as sealed chunks. The page groups unsent visits into chunks of at most

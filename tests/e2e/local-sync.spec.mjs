@@ -8,7 +8,7 @@
 
 import { chromium, expect, test } from '@playwright/test';
 
-import { addBookmark, createVault, dismissFirstRun, lockVault, openSettings, rows, showList, unlockVault } from './offline-helpers.mjs';
+import { addBookmark, completeMigration, createVault, dismissFirstRun, lockVault, openSettings, rows, showList, unlockVault } from './offline-helpers.mjs';
 
 const LOCAL = process.env.E2E_LOCAL_URL ?? 'http://127.0.0.1:8791';
 
@@ -283,6 +283,185 @@ test('earlier counts travel as sealed chunks and add across profiles without dou
   await a.page.waitForTimeout(12_000);
   expect((await rows(a.page))[0].visits).toBe(10);
   expect((await rows(b.page))[0].visits).toBe(10);
+  await a.context.close();
+  await b.context.close();
+});
+
+async function pushOldServerVault(page, phrase, bookmarks) {
+  return page.evaluate(
+    async ({ phrase: words, bookmarks: entries }) => {
+      const cryptoModule = await import('/crypto.js');
+      const { SyncClient } = await import('/sync.js');
+      const derived = await cryptoModule.deriveAccount(words, { kdf: 'argon2id' });
+      const client = new SyncClient();
+      await client.login(derived.serverId, derived.proofKey);
+      const current = await client.pull();
+      const document = {
+        schema: 1,
+        bookmarks: entries.map((entry) => ({
+          id: entry.id,
+          url: entry.url,
+          hostname: new URL(entry.url).hostname,
+          origin: new URL(entry.url).origin,
+          name: entry.name,
+          category: '',
+          search: '',
+          pinned: false,
+          hideLabel: false,
+          icon: null,
+          color: null,
+          createdAt: '2024-01-01T00:00:00.000Z',
+          updatedAt: '2025-02-01T00:00:00.000Z',
+          clickCount: entry.clickCount,
+          uses: entry.uses,
+          lastClickedAt: '2025-02-01T00:00:00.000Z'
+        })),
+        tombstones: [],
+        prefs: { iconOnly: false, sync: true }
+      };
+      const next = current.version + 1;
+      const sealed = await cryptoModule.sealVault(derived.vaultKey, document, derived.accountId, next);
+      const pushed = await client.push(current.version, sealed);
+      return { version: pushed.version ?? next };
+    },
+    { phrase, bookmarks }
+  );
+}
+
+async function loadFromServer(browser, phrase) {
+  const b = await device(browser);
+  await b.page.locator('#welcome-open').click();
+  await b.page.locator('#phrase').fill(phrase);
+  await b.page.locator('#unlock-button').click();
+  const chooser = b.page.locator('#modal-root .modal');
+  await expect(chooser).toBeVisible({ timeout: 20_000 });
+  await chooser.getByRole('button', { name: /load from server/i }).click();
+  await expect(b.page.locator('#app-view')).toBeVisible({ timeout: 30_000 });
+  await dismissFirstRun(b.page);
+  return b;
+}
+
+test('an old server copy warns, keeps its counts, and a new device sees them without the warning', async ({ browser }) => {
+  test.setTimeout(300_000);
+  const a = await device(browser);
+  const phrase = await vaultOn(a.page);
+  await addBookmark(a.page, { url: 'https://local.example/seed', name: 'Seed' });
+  await expect.poll(async () => (await rows(a.page)).length).toBe(1);
+  await waitSynced(a.page);
+  await pushOldServerVault(a.page, phrase, [
+    {
+      id: 'legacy-remote-1',
+      url: 'https://local.example/old-remote',
+      name: 'Old remote',
+      clickCount: 2,
+      uses: { remoteDev: 4 }
+    }
+  ]);
+
+  const b = await loadFromServer(browser, phrase);
+  const notice = b.page.getByRole('dialog', { name: 'An older copy is on the server' });
+  await expect(notice).toBeVisible({ timeout: 20_000 });
+  await expect(notice).toContainText(/saved counts on 1 bookmarks/i);
+  await expect(notice).toContainText(/update it before making changes/i);
+  await notice.getByRole('button', { name: 'Continue' }).click();
+  await expect(notice).toBeHidden();
+  await showList(b.page);
+  /* 2 clicks plus the 4-use device slot: the old counts are kept as earlier totals, not lost or doubled. */
+  await expect.poll(async () => (await rows(b.page))[0]?.visits, { timeout: 30_000 }).toBe(6);
+  await expect(b.page.locator('#collected-legacy')).toContainText(/6 visits across 1 address/i);
+  await waitSynced(b.page);
+
+  /* The server copy is written back in the new shape and the slots travel as chunks: a fresh device opens it without
+     the older-copy warning and reads the same 6. */
+  await b.page.waitForTimeout(2_000);
+  const c = await loadFromServer(browser, phrase);
+  await expect(c.page.getByRole('dialog', { name: 'An older copy is on the server' })).toHaveCount(0);
+  await showList(c.page);
+  await expect.poll(async () => (await rows(c.page))[0]?.visits, { timeout: 60_000 }).toBe(6);
+  await a.context.close();
+  await b.context.close();
+  await c.context.close();
+});
+
+test('a second profile whose local vault is old migrates, then merges with the synced copy without doubling', async ({
+  browser
+}) => {
+  test.setTimeout(300_000);
+  const a = await device(browser);
+  const phrase = await vaultOn(a.page);
+  await addBookmark(a.page, { url: 'https://local.example/old-local-profile', name: 'Old local profile' });
+  await expect.poll(async () => (await rows(a.page)).length).toBe(1);
+  const bookmarkId = (await rows(a.page))[0].id;
+  await waitSynced(a.page);
+  await a.page.waitForTimeout(11_000);
+
+  /* Device B holds an old-format local vault for the same phrase: the bookmark with a 4-use device slot. */
+  const b = await device(browser);
+  await b.page.evaluate(
+    async ({ phrase: words, id }) => {
+      const cryptoModule = await import('/crypto.js');
+      const derived = await cryptoModule.deriveAccount(words, { kdf: 'argon2id' });
+      const document = {
+        schema: 1,
+        bookmarks: [
+          {
+            id,
+            url: 'https://local.example/old-local-profile',
+            hostname: 'local.example',
+            origin: 'https://local.example',
+            name: 'Old local profile',
+            category: '',
+            search: '',
+            pinned: false,
+            hideLabel: false,
+            icon: null,
+            color: null,
+            createdAt: '2024-01-01T00:00:00.000Z',
+            updatedAt: '2025-02-01T00:00:00.000Z',
+            uses: { oldB: 4 },
+            lastClickedAt: '2025-02-01T00:00:00.000Z'
+          }
+        ],
+        tombstones: [],
+        prefs: { iconOnly: false, sync: true }
+      };
+      const sealed = await cryptoModule.sealVault(derived.vaultKey, document, derived.accountId, 1);
+      await new Promise((resolve, reject) => {
+        const request = indexedDB.open('bookmarks', 1);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains('vault')) db.createObjectStore('vault');
+        };
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('vault', 'readwrite');
+          tx.objectStore('vault').put(
+            { accountId: derived.accountId, sealed, version: 1, updatedAt: Date.now(), kdf: 'argon2id' },
+            'document'
+          );
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        request.onerror = () => reject(request.error);
+      });
+    },
+    { phrase, id: bookmarkId }
+  );
+
+  await b.page.reload();
+  await expect(b.page.locator('#lock-view')).toBeVisible();
+  await b.page.locator('#phrase').fill(phrase);
+  await b.page.locator('#unlock-button').click();
+  await completeMigration(b.page, { kind: 'sealed' });
+  await expect(b.page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await dismissFirstRun(b.page);
+  await showList(b.page);
+  await waitSynced(b.page);
+
+  /* B's 4 old uses plus A's one visit: 5 on B, and A pulls the slot as a chunk and reads 5 too. */
+  await expect.poll(async () => (await rows(b.page))[0]?.visits, { timeout: 45_000 }).toBe(5);
+  await expect.poll(async () => (await rows(a.page))[0]?.visits, { timeout: 60_000 }).toBe(5);
+  await expect(b.page.locator('#collected-legacy')).toContainText(/4 visits across 1 address/i);
   await a.context.close();
   await b.context.close();
 });
