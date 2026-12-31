@@ -2468,7 +2468,9 @@ async function reconcile() {
       pushCollectorPolicy();
       await saveNow({ push: false });
     }
-    if (content === fingerprint(documentForSeal(remoteDocument))) return absorbed;
+    /* When the server copy carried old-format counts it was cleaned in memory only: the server still holds the old
+       bytes, so the cleaned document has to be pushed even if it matches what this device already has. */
+    if (remoteOlder.bookmarks === 0 && content === fingerprint(documentForSeal(remoteDocument))) return absorbed;
   } else {
     state.remoteVersion = 0;
   }
@@ -2509,8 +2511,9 @@ async function reconcile() {
          already holds everything this device has. Pushing anyway turned one 409 into a write every
          ten seconds across the open profiles, each write conflicting the next. */
       const localOnly =
+        conflictOlder.bookmarks > 0 ||
         fingerprint(documentForSeal(mergedWithIcons)) !==
-        fingerprint(documentForSeal(conflictDocument));
+          fingerprint(documentForSeal(conflictDocument));
       state.document = mergedWithIcons;
       absorbed = true;
       applyPrefs();
@@ -4501,7 +4504,9 @@ function noticeOlderCopy(report) {
     }
     olderCopyNoticePending = false;
     olderCopyNoticeShown = true;
-    void askModal({
+    let settled = false;
+    let notice = null;
+    notice = openModal({
       title: t('An older copy is on the server'),
       body: [
         el('p', {
@@ -4517,7 +4522,26 @@ function noticeOlderCopy(report) {
           text: t('If another browser is signed in to this vault, update it before making changes there. An older build does not show these earlier counts.')
         })
       ],
-      confirmLabel: t('Continue')
+      actions: [
+        el('button', {
+          class: 'button button-primary',
+          type: 'button',
+          text: t('Continue'),
+          onclick: () => {
+            settled = true;
+            notice.close();
+          }
+        })
+      ],
+      dismissible: false,
+      /* Another dialog opening over this one closes it programmatically. That is not the person reading it, so put it
+         back in the queue once the other dialog is gone; only Continue or a lock ends it. */
+      onClose: () => {
+        if (settled) return;
+        olderCopyNoticeShown = false;
+        olderCopyNoticePending = false;
+        if (state.key) noticeOlderCopy(report);
+      }
     });
   };
   setTimeout(show, 500);

@@ -294,7 +294,18 @@ async function pushOldServerVault(page, phrase, bookmarks) {
       const { SyncClient } = await import('/sync.js');
       const derived = await cryptoModule.deriveAccount(words, { kdf: 'argon2id' });
       const client = new SyncClient();
-      await client.login(derived.serverId, derived.proofKey);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          await client.login(derived.serverId, derived.proofKey);
+          break;
+        } catch (error) {
+          if (attempt === 0 && /too many tries|rate_limited|throttled/i.test(String(error?.message ?? ''))) {
+            await new Promise((resolve) => setTimeout(resolve, 61_000));
+            continue;
+          }
+          throw error;
+        }
+      }
       const current = await client.pull();
       const document = {
         schema: 1,
@@ -496,4 +507,129 @@ test('a second profile whose local vault is old migrates, then merges with the s
   await expect(b.page.locator('#collected-legacy')).toContainText(/4 visits across 1 address/i);
   await a.context.close();
   await b.context.close();
+});
+
+test('a profile with an old local vault and an old server copy keeps both counts without doubling', async ({
+  browser
+}) => {
+  test.setTimeout(300_000);
+  const a = await device(browser);
+  const phrase = await vaultOn(a.page);
+  await addBookmark(a.page, { url: 'https://local.example/seed-two', name: 'Seed two' });
+  await expect.poll(async () => (await rows(a.page)).length).toBe(1);
+  await waitSynced(a.page);
+
+  /* The server copy is old-format: 1 click plus a 2-use device slot for the old-both bookmark. Close the first
+     device so its ten-second poll cannot migrate the server copy before device B gets to see it. */
+  await pushOldServerVault(a.page, phrase, [
+    { id: 'old-both', url: 'https://local.example/old-both', name: 'Old both', clickCount: 1, uses: { serverDev: 2 } }
+  ]);
+  await a.context.close();
+
+  /* Device B has an old-format local vault for the same phrase and bookmark, with a 4-use slot, plus one old visit. */
+  const b = await device(browser);
+  await b.page.evaluate(
+    async ({ phrase: words }) => {
+      const cryptoModule = await import('/crypto.js');
+      const derived = await cryptoModule.deriveAccount(words, { kdf: 'argon2id' });
+      const document = {
+        schema: 1,
+        bookmarks: [
+          {
+            id: 'old-both',
+            url: 'https://local.example/old-both',
+            hostname: 'local.example',
+            origin: 'https://local.example',
+            name: 'Old both',
+            category: '',
+            search: '',
+            pinned: false,
+            hideLabel: false,
+            icon: null,
+            color: null,
+            createdAt: '2024-01-01T00:00:00.000Z',
+            updatedAt: '2025-02-01T00:00:00.000Z',
+            uses: { localDev: 4 },
+            lastClickedAt: '2025-02-01T00:00:00.000Z'
+          }
+        ],
+        tombstones: [],
+        prefs: { iconOnly: false, sync: true }
+      };
+      const sealed = await cryptoModule.sealVault(derived.vaultKey, document, derived.accountId, 1);
+      await new Promise((resolve, reject) => {
+        const request = indexedDB.open('bookmarks', 1);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains('vault')) db.createObjectStore('vault');
+        };
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('vault', 'readwrite');
+          tx.objectStore('vault').put(
+            { accountId: derived.accountId, sealed, version: 1, updatedAt: Date.now(), kdf: 'argon2id' },
+            'document'
+          );
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        request.onerror = () => reject(request.error);
+      });
+      await new Promise((resolve, reject) => {
+        const request = indexedDB.open('bookmarks-visits', 2);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          for (const name of ['visits', 'local', 'meta']) {
+            if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+          }
+        };
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('visits', 'readwrite');
+          tx.objectStore('visits').put(
+            {
+              seq: 1,
+              url: 'https://local.example/old-both',
+              host: 'local.example',
+              visitedMs: 1_700_000_000_000,
+              private: false,
+              source: 'capture'
+            },
+            1
+          );
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        request.onerror = () => reject(request.error);
+      });
+    },
+    { phrase }
+  );
+
+  await b.page.reload();
+  await expect(b.page.locator('#lock-view')).toBeVisible();
+  await b.page.locator('#phrase').fill(phrase);
+  await b.page.locator('#unlock-button').click();
+  await completeMigration(b.page, { kind: 'sealed' });
+  await expect(b.page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await dismissFirstRun(b.page);
+
+  /* The server's old copy is detected on the sync that follows and announced once. The first sync may have to wait
+     out the server's sign-in limiter, so let waitSynced handle that before checking the notice. */
+  await waitSynced(b.page);
+  const notice = b.page.getByRole('dialog', { name: 'An older copy is on the server' });
+  await expect(notice).toBeVisible({ timeout: 20_000 });
+  await notice.getByRole('button', { name: 'Continue' }).click();
+  await showList(b.page);
+
+  /* 4 local uses + 1 server click + 2 server uses = 7 earlier, plus 1 old visit = 8 on B; a fresh device loads the
+     same 8 from the server copy and chunks. */
+  await expect.poll(async () => (await rows(b.page)).find((row) => row.name === 'Old both')?.visits, { timeout: 45_000 }).toBe(8);
+  await expect(b.page.locator('#collected-legacy')).toContainText(/7 visits across 1 address/i);
+  const c = await loadFromServer(browser, phrase);
+  await expect(c.page.getByRole('dialog', { name: 'An older copy is on the server' })).toHaveCount(0);
+  await showList(c.page);
+  await expect.poll(async () => (await rows(c.page)).find((row) => row.name === 'Old both')?.visits, { timeout: 60_000 }).toBe(8);
+  await b.context.close();
+  await c.context.close();
 });

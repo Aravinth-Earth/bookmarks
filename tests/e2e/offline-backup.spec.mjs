@@ -170,3 +170,63 @@ test('a sealed backup carries the collected history in its own sealed box and re
   await expect(second.locator('#collected-legacy')).toContainText(/9 visits across 1 address/i);
   await other.close();
 });
+
+test('a backup with extension rows restores them into the page stores when no extension is installed', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await createVault(page);
+  await showList(page);
+  const payload = {
+    format: 'bookmarks-plain/2',
+    exported_at: '2026-01-01T00:00:00.000Z',
+    document: {
+      schema: 1,
+      bookmarks: [
+        {
+          id: 'ext-visit-1',
+          url: 'https://offline.example/ext-visit',
+          hostname: 'offline.example',
+          origin: 'https://offline.example',
+          name: 'Ext visit',
+          search: '',
+          category: '',
+          pinned: false,
+          hideLabel: false,
+          icon: null,
+          color: null,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        }
+      ],
+      tombstones: [],
+      prefs: { iconOnly: false }
+    },
+    history: {
+      visits: [],
+      earlier: [],
+      extension: {
+        visits: [{ url: 'https://offline.example/ext-visit', visitedMs: 1_700_000_000_000, profileId: 'other' }],
+        earlier: [
+          {
+            url: 'https://offline.example/ext-old',
+            source: 'ext:other',
+            visits: 4,
+            firstSeenAt: '2024-01-01T00:00:00.000Z',
+            lastSeenAt: '2025-01-01T00:00:00.000Z'
+          }
+        ]
+      }
+    }
+  };
+  await importFile(page, { name: 'ext.json', text: JSON.stringify(payload), choice: 'Merge' });
+  await expect(page.locator('#status')).toContainText(/imported 1 bookmark/i, { timeout: 20_000 });
+  await showList(page);
+  await expect.poll(async () => (await rows(page)).find((row) => row.name === 'Ext visit')?.visits).toBe(1);
+  await expect(page.locator('#collected-legacy')).toContainText(/4 visits across 1 address/i);
+
+  await importFile(page, { name: 'ext.json', text: JSON.stringify(payload), choice: 'Merge' });
+  await expect(page.locator('#status')).toContainText(/already here/i, { timeout: 20_000 });
+  expect((await rows(page)).find((row) => row.name === 'Ext visit')?.visits).toBe(1);
+  await expect(page.locator('#collected-legacy')).toContainText(/4 visits across 1 address/i);
+});

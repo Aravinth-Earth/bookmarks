@@ -18,7 +18,7 @@ import {
   vaultRows,
   visit
 } from './fixtures.mjs';
-import { OFFLINE_URL } from './offline-helpers.mjs';
+import { OFFLINE_URL, completeMigration, dismissFirstRun, showList } from './offline-helpers.mjs';
 
 /** Visit three pages across two sites and wait for the section to show them. */
 async function visitSample(context) {
@@ -282,4 +282,91 @@ test('a collected row can be dismissed from its own menu, and the vault is untou
   await expect(page.locator('#status')).toContainText(/removed .* from the collected list/i, { timeout: 15_000 });
   await expect.poll(async () => (await collectedRows(page)).length, { timeout: 20_000 }).toBe(0);
   await expect.poll(async () => (await vaultRows(page)).map((row) => row.name)).toEqual(['Keep']);
+});
+
+test('the migration sheet keeps extension visits through backup, verification and migration', async ({
+  page,
+  context
+}) => {
+  test.setTimeout(180_000);
+  const phrase = await createVault(page);
+  await enableCollection(page);
+  await visit(context, '/ext-migrate');
+  await visit(context, '/ext-migrate');
+  await expect(page.locator('#collected-list .row:not(.row-head)').first()).toBeVisible({ timeout: 30_000 });
+  await page.waitForTimeout(1_500);
+
+  /* Replace the local vault with an old-format document for the same phrase: bookmark with 5 old uses. */
+  await page.evaluate(
+    async (words) => {
+      const cryptoModule = await import('/crypto.js');
+      const derived = await cryptoModule.deriveAccount(words, { kdf: 'argon2id' });
+      const document = {
+        schema: 1,
+        bookmarks: [
+          {
+            id: 'old-ext',
+            url: 'https://e2e.local/ext-migrate',
+            hostname: 'e2e.local',
+            origin: 'https://e2e.local',
+            name: 'Ext migrate',
+            category: '',
+            search: '',
+            pinned: false,
+            hideLabel: false,
+            icon: null,
+            color: null,
+            createdAt: '2024-01-01T00:00:00.000Z',
+            updatedAt: '2025-02-01T00:00:00.000Z',
+            clickCount: 5,
+            lastClickedAt: '2025-02-01T00:00:00.000Z'
+          }
+        ],
+        tombstones: [],
+        prefs: {
+          iconOnly: false,
+          collector: {
+            enabled: true,
+            grouped: false,
+            level: 'pages',
+            retentionDays: 365,
+            autoAdd: false,
+            historyImportedAt: null
+          }
+        }
+      };
+      const sealed = await cryptoModule.sealVault(derived.vaultKey, document, derived.accountId, 1);
+      await new Promise((resolve, reject) => {
+        const request = indexedDB.open('bookmarks', 1);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains('vault')) db.createObjectStore('vault');
+        };
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('vault', 'readwrite');
+          tx.objectStore('vault').put(
+            { accountId: derived.accountId, sealed, version: 1, updatedAt: Date.now(), kdf: 'argon2id' },
+            'document'
+          );
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        request.onerror = () => reject(request.error);
+      });
+    },
+    phrase
+  );
+
+  await page.reload();
+  await expect(page.locator('#lock-view')).toBeVisible();
+  await page.locator('#phrase').fill(phrase);
+  await page.locator('#unlock-button').click();
+  await completeMigration(page, { kind: 'sealed' });
+  await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await dismissFirstRun(page);
+  await showList(page);
+  /* 5 old uses plus the 2 visits the extension still holds for this address: 7. */
+  await expect.poll(async () => (await vaultRows(page)).find((row) => row.name === 'Ext migrate')?.uses, { timeout: 20_000 }).toBe(7);
+  await expect(page.locator('#collected-legacy')).toContainText(/5 visits across 1 address/i);
 });

@@ -455,3 +455,74 @@ test('a backup taken before a new visit is refused until a fresh one is verified
   await expect.poll(async () => (await rows(page))[0]?.visits, { timeout: 15_000 }).toBe(4);
   await expect(page.locator('#collected-legacy')).toContainText(/3 visits across 1 address/i);
 });
+
+test('an older sealed backup restores its counts as earlier visits and says so', async ({ page }) => {
+  test.setTimeout(150_000);
+  await page.goto(`${OFFLINE_URL}/`);
+  const { phrase, envelope } = await page.evaluate(async () => {
+    const cryptoModule = await import('/crypto.js');
+    const strong = cryptoModule.generateStrongPhrase();
+    const derived = await cryptoModule.deriveAccount(strong, { kdf: 'argon2id' });
+    const document = {
+      schema: 1,
+      bookmarks: [
+        {
+          id: 'old-backup',
+          url: 'https://offline.example/old-backup',
+          hostname: 'offline.example',
+          origin: 'https://offline.example',
+          name: 'Old backup',
+          category: '',
+          search: '',
+          pinned: false,
+          hideLabel: false,
+          icon: null,
+          color: null,
+          createdAt: '2024-01-01T00:00:00.000Z',
+          updatedAt: '2025-02-01T00:00:00.000Z',
+          clickCount: 2,
+          uses: { oldDevice: 4 },
+          lastClickedAt: '2025-02-01T00:00:00.000Z'
+        }
+      ],
+      tombstones: [],
+      prefs: { iconOnly: false }
+    };
+    const sealed = await cryptoModule.sealVault(derived.vaultKey, document, derived.accountId, 1);
+    return {
+      phrase: strong,
+      envelope: JSON.stringify({
+        format: 'bookmarks-sealed/1',
+        exported_at: '2025-02-01T00:00:00.000Z',
+        vault: { iv: sealed.iv, ct: sealed.ct, at: sealed.at, kdf: 'argon2id' }
+      })
+    };
+  });
+
+  await page.reload();
+  await expect(page.locator('#lock-view')).toBeVisible();
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator('#welcome-restore').click();
+  await (await chooser).setFiles({
+    name: 'older-backup.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(envelope, 'utf8')
+  });
+  await page.locator('#phrase').fill(phrase);
+  await page.locator('#restore-pending-go').click({ force: true });
+  await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('#status')).toContainText(/saved counts were kept as earlier visits/i, { timeout: 8_000 });
+  await dismissFirstRun(page);
+  await showList(page);
+  await expect.poll(async () => (await rows(page))[0]?.visits, { timeout: 15_000 }).toBe(6);
+  await expect(page.locator('#collected-legacy')).toContainText(/6 visits across 1 address/i);
+
+  /* The cleaned document was saved: a later unlock opens directly with the same 6. */
+  await page.reload();
+  await expect(page.locator('#lock-view')).toBeVisible();
+  await page.locator('#phrase').fill(phrase);
+  await page.locator('#unlock-button').click();
+  await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+  await showList(page);
+  await expect.poll(async () => (await rows(page))[0]?.visits).toBe(6);
+});
