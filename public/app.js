@@ -4491,6 +4491,10 @@ function noticeOlderCopy(report) {
   olderCopyNoticePending = true;
   const show = () => {
     if (olderCopyNoticeShown) return;
+    if (!state.key) {
+      olderCopyNoticePending = false;
+      return;
+    }
     if (activeModal) {
       setTimeout(show, 400);
       return;
