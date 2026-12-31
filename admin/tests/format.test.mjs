@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { formatTimestamp, relativeHint, tableHint, renderPage } from '../src/page.js';
+import { formatTimestamp, relativeHint, renderPage } from '../src/page.js';
 
 /* The page prints IST (UTC+05:30), fixed in the formatter, so these constants are stated in UTC
    and the expectations below add the offset by hand rather than trusting the same shift twice. */
@@ -70,66 +70,25 @@ test('the relative hint names the distance from now, in both directions', () => 
   assert.equal(relativeHint(null, T), '');
 });
 
-test('the table hint is short enough for one cell, and still names direction', () => {
-  assert.equal(tableHint(T, T), 'now');
-  assert.equal(tableHint(T, T + 5 * 60_000), '5m ago');
-  assert.equal(tableHint(T, T + 3 * 3_600_000), '3h ago');
-  assert.equal(tableHint(T, T + 3 * 86_400_000), '3d ago');
-  assert.equal(tableHint(T, T - 2 * 86_400_000), 'in 2d');
-  assert.equal(tableHint(null, T), '');
-});
-
-test('a row shows last sign-in with hours, minutes and a hint; first setup is in the detail', () => {
+test('a row shows first setup and last sign-in with hours, minutes and a hint', () => {
   const html = page();
 
-  assert.match(html, /<td data-label="Last sign-in">2023-11-16 07:30<span class="sub">1d ago<\/span><\/td>/);
-  const detail = page({}, { accountId: 'A'.repeat(22) });
-  assert.match(detail, /First setup<\/span><strong>2023-11-15 03:43/);
+  assert.match(html, /<td data-label="First setup">2023-11-15 03:43 <span class="hint">2 days ago<\/span><\/td>/);
+  assert.match(html, /<td data-label="Last sign-in">2023-11-16 07:30 <span class="hint">1 day ago<\/span><\/td>/);
+  assert.match(html, /2023-11-15 03:43 <span class="hint">2 days ago<\/span>/);
+  assert.match(html, /2023-11-16 07:30 <span class="hint">1 day ago<\/span>/);
 });
 
 test('the cloud column tells a paused copy from an idle one', () => {
   const paused = page({ pausedAt: GENERATED - 3_600_000, updatedAt: GENERATED - 7_200_000 }, {});
   assert.match(paused, /<td data-label="Cloud"><span class="chip soon">paused<\/span>/);
-  assert.match(paused, /paused 1h ago/);
+  assert.match(paused, /paused 1 hour ago/);
 
   const idle = page({ pausedAt: null, updatedAt: GENERATED - 40 * 86_400_000 }, {});
   assert.match(idle, /<td data-label="Cloud"><span class="chip expired">idle<\/span>/);
 
   const never = page({ pausedAt: null, updatedAt: null }, {});
   assert.match(never, /<td data-label="Cloud"><span class="chip unavailable">no copy<\/span>/);
-});
-
-test('the table says which places are on v1 and whether the blob is still kept', () => {
-  const v1 = page({
-    protocol: 'v1',
-    places: { total: 2, active: 1, signedIn: 1, v1: 2, v2: 0 },
-    blob: true,
-    blobRetiredAt: null
-  });
-  assert.match(v1, /v1 2 · v2 0/, 'both places report v1');
-  assert.match(v1, /blob kept/);
-
-  const lastOne = page({
-    protocol: 'v2',
-    places: { total: 2, active: 0, signedIn: 2, v1: 0, v2: 2 },
-    blob: false,
-    blobRetiredAt: GENERATED
-  });
-  assert.match(lastOne, /v1 0 · v2 2/, 'the last place switched to v2');
-  assert.match(lastOne, /blob retired/);
-});
-
-test('the request strip states the alert thresholds and the one already crossed', () => {
-  const under = page({}, {}, {
-    today: { requests: 500, reads: 400, writes: 100, conflicts: 0, throttles: 0, allowance: 100_000, usedPercent: 1, alerts: [] }
-  });
-  assert.match(under, /Alert at 70% and 90%\./);
-  assert.doesNotMatch(under, /alert at 70%/);
-
-  const crossed = page({}, {}, {
-    today: { requests: 80_000, reads: 70_000, writes: 10_000, conflicts: 0, throttles: 0, allowance: 100_000, usedPercent: 80, alerts: [70] }
-  });
-  assert.match(crossed, /alert at 70%/);
 });
 
 test('the page has no trial or read-only columns any more', () => {
@@ -140,11 +99,10 @@ test('the page has no trial or read-only columns any more', () => {
   assert.match(html, /<span class="chip active">active<\/span>/);
 });
 
-test('the detail says how the account was admitted', () => {
-  const detail = (overrides) =>
-    page(overrides, { accountId: 'A'.repeat(22) });
-  assert.match(detail({}), /Admitted<\/span><strong>invite code/, 'the detail is named');
-  assert.match(detail({ via: 'paid' }), /Admitted<\/span><strong>paid/);
+test('a row says how the account was admitted', () => {
+  assert.match(page({}), /<td data-label="Admitted">/, 'the column is named');
+  assert.match(page({ via: 'invite' }), /<td data-label="Admitted">invite code<\/td>/, 'a vault that came in on a code says so');
+  assert.match(page({ via: 'paid' }), /<td data-label="Admitted">paid<\/td>/);
 });
 
 test('the summary panel and the table share the format, and the zone is stated once', () => {
@@ -213,7 +171,7 @@ test('both tables have a caption and column scopes, and each row is headed by it
 
   assert.match(html, /<caption>Accounts on this server<\/caption>/);
   assert.match(html, /<caption>Invite codes<\/caption>/);
-  assert.equal((html.match(/scope="col"/g) ?? []).length, 15, 'ten account columns and five code columns');
+  assert.equal((html.match(/scope="col"/g) ?? []).length, 14, 'nine account columns and five code columns');
   assert.match(html, /<th scope="row"><code>abcdef<\/code><span class="sub account-id">A{22}<\/span><a class="sub detail-link"/);
   assert.match(html, /<th scope="row"><code>a1b2c3d4<\/code><\/th>/);
   /* The count is outside the scroller, so it is never clipped by a wide table on a phone. */

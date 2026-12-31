@@ -31,8 +31,7 @@ only calls their operator routes:
 
 - `GET /admin-list` on the Registry → `{ ids, count, max }`
 - `GET /admin-stats` on each Vault → `{ plan, via, units, createdAt, lastSeenAt, paidUntil,
-  vaultVersion, ctChars, storedChars, historyChars, updatedAt, capChars, sessions, places, rows,
-  traffic, protocol, blob, blobRetiredAt, disabled, pausedAt }`
+  vaultVersion, ctChars, updatedAt, capChars, sessions, disabled }`
 - `POST /admin-disable` / `POST /admin-enable` / `POST /admin-delete` / `POST /admin-cap` on a Vault, with the
   `x-admin-secret` header; the first writes a reversible switch, the last removes the account
   keys and releases the Registry slot

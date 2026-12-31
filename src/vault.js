@@ -1,10 +1,9 @@
 /**
  * Bookmarks — one Durable Object per account.
  *
- * It is a mailbox for one account: the account record and sessions, the v1 sealed blob while it is
- * still the live copy, and the v2 encrypted rows. It holds the account's auth secret — or, for an
- * account created from a phrase-derived key, only that key's public half — plus the current vault,
- * the last few versions, a single-use nonce, and the session hashes. Either credential authenticates
+ * It is a mailbox for one sealed blob. It holds the account's auth secret — or, for an account
+ * created from a phrase-derived key, only that key's public half — plus the current vault, the
+ * last few versions, a single-use nonce, and the session hashes. Either credential authenticates
  * and neither can decrypt. It never sees a bookmark, a name, a URL, an icon or a key.
  *
  * One object per account is what removes the write race: every request for that account is
@@ -18,7 +17,6 @@ import { digestHex, logEvent } from './events.js';
 import { ml_dsa44 } from '../public/vendor/pq/mldsa.js';
 import { hashCode } from './invites.js';
 import { DEFAULT_CAP_CHARS, validCap } from './caps.js';
-import { MAX_SYNC_ROWS, RowError, RowStore } from './rows.js';
 
 /* One paid unit is about ten bookmarks; 10 units is about a hundred. The cap is bytes because
    the server cannot count entries in a sealed vault. Units stay on the record for the plan and
@@ -90,10 +88,6 @@ function describeAgent(request) {
 }
 /* One sign-in is one place. The oldest are dropped rather than accumulated forever. */
 const MAX_SESSIONS = 20;
-/* The change feed's page size. A client that asks for more is answered the ceiling; a client that
-   asks for none gets a page small enough to read on a phone. */
-export const CHANGE_LIMIT = 200;
-export const MAX_CHANGE_LIMIT = 500;
 
 /* A sign-in failure is counted against the source it came from, not the account. Five wrong
    proofs from one place lock that place for fifteen minutes and leave every other place — the
@@ -234,21 +228,6 @@ async function readJson(request, max) {
   }
 }
 
-/**
- * A whole number from a query string, or null when it is not one.
- *
- * `fallback` is used when the parameter is absent or empty; a value outside the range is a
- * refusal rather than a silent clamp, so a caller that asks for a page larger than the feed
- * supports is told, not handed a different question.
- */
-function readInt(value, fallback, min, max = Number.MAX_SAFE_INTEGER) {
-  if (value === null || value === '') return fallback;
-  if (!/^\d+$/.test(value)) return null;
-  const number = Number(value);
-  if (!Number.isSafeInteger(number) || number < min || number > max) return null;
-  return number;
-}
-
 function json(body, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), {
     status,
@@ -316,11 +295,7 @@ const ROUTES = {
   '/sessions': { methods: ['GET'] },
   [SESSION_ONE]: { methods: ['DELETE'] },
   '/vault': { methods: ['GET', 'PUT'], json: true },
-  '/visits': { methods: ['GET', 'POST'], json: true },
-  '/sync': { methods: ['POST'], json: true },
-  '/changes': { methods: ['GET'] },
-  '/manifest': { methods: ['GET'] },
-  '/socket': { methods: ['GET'] }
+  '/visits': { methods: ['GET', 'POST'], json: true }
 };
 
 /** The route a path names, or null when nothing answers there. */
@@ -571,9 +546,6 @@ export class Vault {
     this.env = env;
     this.storage = ctx.storage;
     this.now = options.now ?? (() => Date.now());
-    /* The row table is opened on the first row request, not in the constructor: every existing
-       account route keeps working while the v1 blob is still the live copy. */
-    this.rows = null;
   }
 
   async fetch(request) {
@@ -605,10 +577,6 @@ export class Vault {
     if (path.startsWith(SESSION_ONE)) {
       return this.revokeSession(request, path.slice(SESSION_ONE.length));
     }
-    if (path === '/sync') return this.sync(request);
-    if (path === '/changes') return this.changes(request);
-    if (path === '/manifest') return this.manifest(request);
-    if (path === '/socket') return this.socket(request);
     /* `/vault` is the one path with two verbs, and the check above has already refused the rest. */
     if (path === '/vault') {
       return request.method === 'PUT' ? this.writeVault(request) : this.readVault(request);
@@ -1250,7 +1218,6 @@ export class Vault {
         source,
         retry_after: retryAfter
       });
-      this.countTraffic('throttles');
       return json({ error: 'locked', retryAfter }, 429);
     }
 
@@ -1265,7 +1232,6 @@ export class Vault {
         account: account.accountId,
         retry_after: retryAfter
       });
-      this.countTraffic('throttles');
       return json({ error: 'throttled', retryAfter }, 429);
     }
 
@@ -1335,9 +1301,6 @@ export class Vault {
         os: OS_NAMES.has(session.os) ? session.os : '',
         browser: BROWSER_NAMES.has(session.browser) ? session.browser : '',
         country: /^[A-Z]{2}$/.test(String(session.country ?? '')) ? session.country : '',
-        /* A place created before this build has no protocol; a place that has used v2 says so.
-           It is metadata, and it is what tells the owner which place still needs the upgrade. */
-        protocol: session.protocol === 'v2' ? 'v2' : 'v1',
         createdAt: session.createdAt ?? 0,
         lastSeenAt: session.lastSeenAt ?? session.createdAt ?? 0,
         expiresAt: session.expiresAt ?? 0,
@@ -1376,249 +1339,12 @@ export class Vault {
     return json({ error: 'not_found' }, 404);
   }
 
-  /** The lazy row table. A v1-only account never opens it. */
-  rowStore() {
-    if (!this.rows) this.rows = new RowStore(this.storage.sql);
-    return this.rows;
-  }
-
-  /** One request for the operator's daily counter; a missing SQL store just skips it. */
-  countTraffic(kind) {
-    try {
-      if (!this.storage.sql) return;
-      this.rowStore().countTraffic(kind, new Date(this.now()).toISOString().slice(0, 10));
-    } catch {
-      /* The operator page losing a count must never change the answer to a vault request. */
-    }
-  }
-
-  /** Delete every row with the account. The v1 key list does not reach SQL tables. */
-  clearRows() {
-    if (!this.storage.sql) return;
-    (this.rows ??= new RowStore(this.storage.sql)).clear();
-  }
-
-  /**
-   * Tell every connected place that the sequence moved.
-   *
-   * The message carries only the new head; the client fetches what changed since its own
-   * sequence. Sending the rows themselves would put the change feed's page size into the
-   * socket, and a closed socket is not a failed write.
-   */
-  notify(seq) {
-    if (typeof this.ctx.getWebSockets !== 'function') return;
-    const message = JSON.stringify({ type: 'change', seq });
-    for (const socket of this.ctx.getWebSockets()) {
-      try {
-        socket.send(message);
-      } catch {
-        /* The runtime will close it; the row is already stored. */
-      }
-    }
-  }
-
-  /**
-   * Push pending rows and pull what changed since the caller's sequence in one round trip.
-   *
-   * The push is conflict-free: a key keeps the higher revision and every accepted row gets the
-   * next sequence. A stale row is answered with the server's current row, so a client can adopt
-   * the winner without a second request.
-   */
-  async sync(request) {
-    const shut = await this.refuseDisabled();
-    if (shut) return shut;
-
-    const auth = await this.authorize(request);
-    if (!auth) return json({ error: 'unauthorized' }, 401);
-
-    const account = await this.storage.get('account');
-    if (!account) {
-      const gone = await this.tombstone();
-      if (gone) return this.deletedRefusal(gone);
-      return json({ error: 'no_account' }, 404);
-    }
-    await this.markV2(auth);
-
-    const body = await readJson(request, MAX_VAULT_BODY);
-    if (body.tooLarge) return json({ error: 'too_large' }, 413);
-    if (!body.value || typeof body.value !== 'object') return json({ error: 'invalid' }, 400);
-
-    const since = body.value.since ?? 0;
-    if (!Number.isInteger(since) || since < 0) return json({ error: 'bad_since' }, 400);
-    const incoming = body.value.rows ?? [];
-    if (!Array.isArray(incoming)) return json({ error: 'invalid' }, 400);
-    if (incoming.length > MAX_SYNC_ROWS) return json({ error: 'too_many_rows' }, 413);
-    this.countTraffic(incoming.length > 0 ? 'writes' : 'reads');
-
-    const store = this.rowStore();
-    let result;
-    try {
-      result = store.apply(incoming, { maxBytes: this.capChars(account) });
-    } catch (error) {
-      if (error instanceof RowError) return json({ error: error.code }, error.status);
-      throw error;
-    }
-    if (result.quota) return json({ error: 'quota', ...result.quota }, 413);
-
-    const page = store.changesSince(since, CHANGE_LIMIT);
-    /* A stale push carries the server's winner, which may be older than `since` and therefore
-       absent from the feed page. Merge both by key so a client always sees what beat it. */
-    const rows = new Map();
-    for (const row of [...page.rows, ...result.conflicts]) rows.set(row.key, row);
-    const ordered = [...rows.values()].sort((left, right) => left.seq - right.seq);
-
-    if (result.applied.length > 0) this.notify(result.head);
-
-    /* This session speaks v2. The report retires the v1 blob only when every live place does. */
-    await this.markV2(auth);
-
-    return json({
-      seq: result.head,
-      rows: ordered,
-      applied: result.applied.length,
-      next: page.next,
-      protocol: 'v2',
-      ...(since > result.head ? { reset: true } : {})
-    });
-  }
-
-  /** The rows whose last change is after `since`, one page at a time. */
-  async changes(request) {
-    const shut = await this.refuseDisabled();
-    if (shut) return shut;
-
-    const auth = await this.authorize(request);
-    if (!auth) return json({ error: 'unauthorized' }, 401);
-
-    const account = await this.storage.get('account');
-    if (!account) {
-      const gone = await this.tombstone();
-      if (gone) return this.deletedRefusal(gone);
-      return json({ error: 'no_account' }, 404);
-    }
-    await this.markV2(auth);
-
-    const url = new URL(request.url);
-    const since = readInt(url.searchParams.get('since'), 0, 0);
-    if (since === null) return json({ error: 'bad_since' }, 400);
-    const limit = readInt(url.searchParams.get('limit'), CHANGE_LIMIT, 1, MAX_CHANGE_LIMIT);
-    if (limit === null) return json({ error: 'bad_limit' }, 400);
-    this.countTraffic('reads');
-
-    const store = this.rowStore();
-    const head = store.head();
-    if (since > head) return json({ seq: head, rows: [], next: null, reset: true, protocol: 'v2' });
-
-    const page = store.changesSince(since, limit);
-    return json({ seq: head, rows: page.rows, next: page.next, protocol: 'v2' });
-  }
-
-  /** Every current row in key order, for a place that has nothing local to catch up from. */
-  async manifest(request) {
-    const shut = await this.refuseDisabled();
-    if (shut) return shut;
-
-    const auth = await this.authorize(request);
-    if (!auth) return json({ error: 'unauthorized' }, 401);
-
-    const account = await this.storage.get('account');
-    if (!account) {
-      const gone = await this.tombstone();
-      if (gone) return this.deletedRefusal(gone);
-      return json({ error: 'no_account' }, 404);
-    }
-    await this.markV2(auth);
-
-    const url = new URL(request.url);
-    const cursor = url.searchParams.get('cursor') ?? '';
-    if (cursor !== '' && !/^[A-Za-z0-9_-]{43}$/.test(cursor)) {
-      return json({ error: 'bad_cursor' }, 400);
-    }
-    const limit = readInt(url.searchParams.get('limit'), CHANGE_LIMIT, 1, MAX_CHANGE_LIMIT);
-    if (limit === null) return json({ error: 'bad_limit' }, 400);
-    this.countTraffic('reads');
-
-    const store = this.rowStore();
-    const page = store.manifest(limit, cursor);
-    return json({ seq: store.head(), rows: page.rows, next: page.next, protocol: 'v2' });
-  }
-
-  /**
-   * The socket handshake.
-   *
-   * The browser cannot set an Authorization header on a WebSocket, so the session token travels
-   * in the offered subprotocol instead: `bookmarks.v2, bearer.<token>`. It is still a header, not
-   * a URL a proxy logs. The accepted socket is hibernatable; its only job is to say that the
-   * sequence moved.
-   */
-  async socket(request) {
-    const upgraded = await this.upgradeSocket(request);
-    if (upgraded instanceof Response) return upgraded;
-    return new Response(null, {
-      status: 101,
-      webSocket: upgraded.pair[0],
-      headers: { 'sec-websocket-protocol': upgraded.protocol }
-    });
-  }
-
-  async upgradeSocket(request) {
-    const shut = await this.refuseDisabled();
-    if (shut) return shut;
-
-    const auth = await this.authorizeSocket(request);
-    if (!auth) return json({ error: 'unauthorized' }, 401);
-
-    const account = await this.storage.get('account');
-    if (!account) {
-      const gone = await this.tombstone();
-      if (gone) return this.deletedRefusal(gone);
-      return json({ error: 'no_account' }, 404);
-    }
-
-    if (typeof WebSocketPair !== 'function' || typeof this.ctx.acceptWebSocket !== 'function') {
-      return json({ error: 'unsupported' }, 501);
-    }
-
-    const pair = new WebSocketPair();
-    this.ctx.acceptWebSocket(pair[1]);
-    pair[1].send(JSON.stringify({ type: 'hello', seq: this.rowStore().head() }));
-    return { pair, protocol: 'bookmarks.v2' };
-  }
-
-  async authorizeSocket(request) {
-    const offered = (request.headers.get('sec-websocket-protocol') ?? '')
-      .split(',')
-      .map((value) => value.trim())
-      .filter(Boolean);
-    const bearer = offered.find((value) => value.startsWith('bearer.'));
-    if (!bearer) return null;
-    const token = bearer.slice('bearer.'.length);
-    if (!/^[A-Za-z0-9_-]{20,}$/.test(token)) return null;
-    return this.authorizeToken(token);
-  }
-
-  /** A ping from the page is answered with the current head; nothing else is accepted. */
-  async webSocketMessage(socket, message) {
-    try {
-      const value = JSON.parse(message);
-      if (value?.type === 'ping') {
-        socket.send(JSON.stringify({ type: 'pong', seq: this.rowStore().head() }));
-      }
-    } catch {
-      /* A malformed message is the page's mistake, not a failed object. */
-    }
-  }
-
-  async webSocketClose() {}
-  async webSocketError() {}
-
   async readVault(request) {
     const shut = await this.refuseDisabled();
     if (shut) return shut;
 
     const auth = await this.authorize(request);
     if (!auth) return json({ error: 'unauthorized' }, 401);
-    this.countTraffic('reads');
 
     const vault = await this.storage.get('vault');
     if (!vault) return json({ error: 'no_vault' }, 404);
@@ -1759,7 +1485,6 @@ export class Vault {
     const current = (await this.storage.get('vault')) ?? { version: 0 };
     if (baseVersion !== current.version) {
       /* The current blob comes back so the caller can merge and retry in one round trip. */
-      this.countTraffic('conflicts');
       return json(
         {
           error: 'conflict',
@@ -1790,7 +1515,6 @@ export class Vault {
 
     const vault = { version, iv, ct, updatedAt, ...(count === null ? {} : { iterations: count }) };
     await this.storage.put('vault', vault);
-    this.countTraffic('writes');
     /* A write is sync activity, so a pause is over. */
     await this.storage.delete(SYNC_PAUSED_KEY);
 
@@ -1899,7 +1623,6 @@ export class Vault {
        is deleted, because deleting while listing would skip entries. */
     const keys = [...(await this.storage.list())].map(([key]) => key);
     for (const key of keys) await this.storage.delete(key);
-    this.clearRows();
 
     /* The slot is owed until the Registry confirms it is back, and once the account key is gone
        this marker is the only thing that can wake the object to ask again. Both are written
@@ -1950,66 +1673,11 @@ export class Vault {
       return json({ exists: false, disabled: false }, 404);
     }
     const disabled = await this.storage.get(ADMIN_DISABLED_KEY);
-    const vault = await this.storage.get('vault');
     return json({
       exists: true,
       disabled: Boolean(disabled),
-      disabledAt: disabled?.at ?? null,
-      /* Metadata only: which sync protocol the account uses, and whether a v1 blob is still
-         readable. Neither names a bookmark. */
-      protocol: account.protocol === 'v2' ? 'v2' : 'v1',
-      blob: Boolean(vault),
-      blobRetiredAt: account.blobRetiredAt ?? null
+      disabledAt: disabled?.at ?? null
     });
-  }
-
-  /**
-   * Record that this session speaks v2, and retire the v1 blob once no live place needs it.
-   *
-   * The account protocol is metadata; the blob is the rollback copy. It is deleted only after
-   * every live session has reported v2 and the row table is not empty, so a v1 place that is
-   * still signed in keeps the copy it knows how to read.
-   */
-  async markV2(auth) {
-    const key = `session:${auth}`;
-    const session = await this.storage.get(key);
-    if (session && session.protocol !== 'v2') {
-      await this.storage.put(key, { ...session, protocol: 'v2' });
-    }
-    const account = await this.storage.get('account');
-    if (account && account.protocol !== 'v2') {
-      await this.storage.put('account', { ...account, protocol: 'v2' });
-    }
-    await this.retireBlobIfReady();
-  }
-
-  async retireBlobIfReady() {
-    const account = await this.storage.get('account');
-    if (!account) return;
-    if (!(await this.storage.get('vault'))) return;
-
-    let rowCount = 0;
-    try {
-      rowCount = Number(
-        this.storage.sql.exec('SELECT COUNT(*) AS total FROM rows').toArray()[0]?.total ?? 0
-      );
-    } catch {
-      return;
-    }
-    if (rowCount === 0) return;
-
-    const now = this.now();
-    const live = [...(await this.storage.list({ prefix: 'session:' }))].filter(
-      ([, session]) => (session.expiresAt ?? 0) > now
-    );
-    if (live.length === 0) return;
-    if (!live.every(([, session]) => session.protocol === 'v2')) return;
-
-    await this.storage.delete('vault');
-    for (const [key] of await this.storage.list({ prefix: 'history:' })) {
-      await this.storage.delete(key);
-    }
-    await this.storage.put('account', { ...account, protocol: 'v2', blobRetiredAt: now });
   }
 
   /**
@@ -2074,7 +1742,6 @@ export class Vault {
       .map(([key]) => key)
       .filter((key) => key !== REMOVAL_KEY);
     for (const key of keys) await this.storage.delete(key);
-    this.clearRows();
 
     /* The note is written after the wipe and is the one key that survives it: an operator's removal used to answer
        exactly like an id that never existed, which is the one support question the page could not answer. */
@@ -2163,21 +1830,9 @@ export class Vault {
     const now = this.now();
     /* Only live places are counted, so an expired session that has not been pruned yet does
        not inflate the number an operator reads. */
-    const live = [...(await this.storage.list({ prefix: 'session:' }))].filter(
+    const sessions = [...(await this.storage.list({ prefix: 'session:' }))].filter(
       ([, session]) => (session.expiresAt ?? 0) > now
-    );
-    const sessions = live.length;
-    const activePlaces = live.filter(
-      ([, session]) => now - (session.lastSeenAt ?? 0) <= 2 * 60 * 1000
     ).length;
-    const v2Places = live.filter(([, session]) => session.protocol === 'v2').length;
-    const rowStats = this.storage.sql
-      ? this.rowStore().stats()
-      : { rows: 0, bytes: 0, head: 0 };
-    const day = new Date(now).toISOString().slice(0, 10);
-    const traffic = this.storage.sql
-      ? this.rowStore().traffic(day)
-      : { day, reads: 0, writes: 0, conflicts: 0, throttles: 0 };
 
     return json({
       plan: account.plan ?? 'free',
@@ -2193,18 +1848,6 @@ export class Vault {
       updatedAt: vault.updatedAt ?? null,
       capChars: this.capChars(account),
       sessions,
-      places: {
-        total: sessions,
-        active: activePlaces,
-        signedIn: sessions - activePlaces,
-        v1: sessions - v2Places,
-        v2: v2Places
-      },
-      rows: rowStats,
-      traffic,
-      protocol: account.protocol === 'v2' ? 'v2' : 'v1',
-      blob: (vault.version ?? 0) > 0,
-      blobRetiredAt: account.blobRetiredAt ?? null,
       disabled: (await this.storage.get(ADMIN_DISABLED_KEY)) ?? null,
       pausedAt: (await this.storage.get(SYNC_PAUSED_KEY))?.at ?? null
     });
@@ -2399,15 +2042,8 @@ export class Vault {
     const header = request.headers.get('authorization') ?? '';
     const match = header.match(/^Bearer\s+([A-Za-z0-9_-]{20,})$/i);
     if (!match) return null;
-    return this.authorizeToken(match[1]);
-  }
 
-  /**
-   * The session behind one token, whether it arrived in an Authorization header or in the
-   * subprotocol a browser can offer on a WebSocket.
-   */
-  async authorizeToken(token) {
-    const hash = await sessionHash(token);
+    const hash = await sessionHash(match[1]);
     if (hash.length !== SESSION_HASH) return null;
 
     const session = await this.storage.get(`session:${hash}`);
