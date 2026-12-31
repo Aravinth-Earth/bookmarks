@@ -169,6 +169,27 @@ test('the account object appends sealed visit chunks in order and serves them af
   assert.equal(refused.status, 405);
 });
 
+test('the visit feed pages in order after a cursor and stops at the head', async () => {
+  const { storage, vault } = objectUnderTest();
+  await seedSession(storage);
+  for (let index = 0; index < 25; index += 1) {
+    const made = await vault.fetch(
+      request('/visits', { method: 'POST', body: { iv: 'A'.repeat(16), ct: 'a'.repeat(40) } })
+    );
+    assert.equal((await made.json()).seq, index + 1);
+  }
+
+  const first = await (await vault.fetch(request('/visits?after=0'))).json();
+  assert.equal(first.head, 25);
+  assert.deepEqual(first.chunks.map((chunk) => chunk.seq), Array.from({ length: 20 }, (_, index) => index + 1));
+
+  const second = await (await vault.fetch(request('/visits?after=20'))).json();
+  assert.deepEqual(second.chunks.map((chunk) => chunk.seq), [21, 22, 23, 24, 25]);
+
+  const done = await (await vault.fetch(request('/visits?after=25'))).json();
+  assert.deepEqual(done, { head: 25, chunks: [] });
+});
+
 test('a visit chunk needs a session and carries only an iv and a ciphertext', async () => {
   const { storage, vault } = objectUnderTest();
   await seedSession(storage);

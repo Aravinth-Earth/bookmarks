@@ -183,6 +183,12 @@ const VISIT_CHUNK_MAX_CT = 96_000;
 const VISIT_FEED_LIMIT = 20;
 const VISITS_PREFIX = 'visits:';
 const VISITS_HEAD_KEY = 'visits:head';
+/* Fixed-width sequence keys keep the object store's lexicographic order equal to numeric order, so the feed can
+   start after the caller's cursor instead of listing every chunk ever stored. */
+const VISITS_SEQ_WIDTH = 12;
+function visitChunkKey(seq) {
+  return `${VISITS_PREFIX}${String(seq).padStart(VISITS_SEQ_WIDTH, '0')}`;
+}
 
 /**
  * Read a JSON body up to `max` bytes, refusing it before the parser sees it.
@@ -1662,7 +1668,7 @@ export class Vault {
     const seq = head + 1;
     const at = this.now();
 
-    await this.storage.put(VISITS_PREFIX + seq, { seq, iv, ct, at });
+    await this.storage.put(visitChunkKey(seq), { seq, iv, ct, at });
     await this.storage.put(VISITS_HEAD_KEY, { seq, at });
     return json({ seq, at }, 201);
   }
@@ -1688,7 +1694,11 @@ export class Vault {
     const head = Number.isInteger(stored?.seq) && stored.seq >= 0 ? stored.seq : 0;
 
     const chunks = [];
-    for (const [key, value] of await this.storage.list({ prefix: VISITS_PREFIX })) {
+    for (const [key, value] of await this.storage.list({
+      prefix: VISITS_PREFIX,
+      start: visitChunkKey(floor + 1),
+      limit: VISIT_FEED_LIMIT
+    })) {
       if (key === VISITS_HEAD_KEY) continue;
       if (value && Number.isInteger(value.seq) && value.seq > floor && typeof value.iv === 'string' && typeof value.ct === 'string') {
         chunks.push({ seq: value.seq, iv: value.iv, ct: value.ct, at: value.at });
