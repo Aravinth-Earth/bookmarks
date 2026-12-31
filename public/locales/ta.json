@@ -758,7 +758,9 @@
     "that backup carries no collected history": "அந்தக் காப்புப்பிரதியில் சேகரிக்கப்பட்ட வரலாறு இல்லை",
     "An older copy is on the server": "சேவையகத்தில் பழைய நகல் ஒன்று உள்ளது",
     "If another browser is signed in to this vault, update it before making changes there. An older build does not show these earlier counts.": "இந்த வால்ட்டில் வேறு உலாவி உள்நுழைந்திருந்தால், அங்கே மாற்றங்கள் செய்வதற்கு முன் அதைப் புதுப்பிக்கவும். பழைய பதிப்பு இந்த முந்தைய எண்ணிக்கைகளைக் காட்டாது.",
-    "The older backup’s saved counts were kept as earlier visits.": "பழைய காப்புப்பிரதியின் சேமிக்கப்பட்ட எண்ணிக்கைகள் முந்தைய வருகைகளாக வைக்கப்பட்டன."
+    "The older backup’s saved counts were kept as earlier visits.": "பழைய காப்புப்பிரதியின் சேமிக்கப்பட்ட எண்ணிக்கைகள் முந்தைய வருகைகளாக வைக்கப்பட்டன.",
+    "Delete bookmarks to make room, or ask the operator to raise this vault\\'s limit. Icons are not in the server copy. This change is saved on this device; the cloud copy is not updated.": "இடம் உருவாக்கப் புக்மார்க்குகளை நீக்கவும், அல்லது இந்த வால்ட்டின் வரம்பை உயர்த்த ஆபரேட்டரைக் கேட்கவும். சின்னங்கள் சேவையக நகலில் இல்லை. இந்த மாற்றம் இந்தச் சாதனத்தில் சேமிக்கப்பட்டது; மேக நகல் புதுப்பிக்கப்படவில்லை.",
+    "The sealed vault, its history, the remembered key and this browser\\u2019s settings for the app are deleted. The phrase is not stored anywhere, so this cannot be undone here.": "மூடப்பட்ட வால்ட், அதன் வரலாறு, நினைவில் வைக்கப்பட்ட விசை மற்றும் இந்த உலாவியின் செயலி அமைப்புகள் அழிக்கப்படும். சொற்றொடர் எங்கும் சேமிக்கப்படவில்லை, எனவே இங்கே இதைச் செயல்தவிர்க்க முடியாது."
   },
   "templates": {
     "${dropped} could not be read and ${dropped === 1 ? 'was' : 'were'} left out.": {

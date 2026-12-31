@@ -43,6 +43,7 @@ function harness({ doStatus = 201, doBody = { ok: true }, registry } = {}) {
           calls.push({
             name: id.name,
             path: new URL(request.url).pathname,
+            url: request.url,
             method: request.method,
             body
           });
@@ -188,6 +189,18 @@ test('account paths are forwarded to that account and nothing else', async () =>
   assert.equal(response.status, 200);
   assert.equal(calls[0].name, ACCOUNT);
   assert.equal(calls[0].path, '/challenge');
+});
+
+test('a change feed keeps its query when it is forwarded', async () => {
+  const { env, calls } = harness({ doStatus: 200, doBody: { seq: 9, rows: [] } });
+  const response = await worker.fetch(
+    api(`/a/${ACCOUNT}/changes?since=4&limit=2`, { method: 'GET' }),
+    env
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(calls[0].path, '/changes');
+  assert.equal(new URL(calls[0].url).search, '?since=4&limit=2');
 });
 
 /* Naming a Durable Object creates it, so the id is put to the Registry before that happens. The
