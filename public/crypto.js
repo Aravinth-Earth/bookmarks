@@ -672,7 +672,8 @@ export async function openUnpadded(key, sealed, associated) {
  * at. The version is what a server cannot change without the blob refusing to open, so an older
  * ciphertext replayed under a newer number is a refusal rather than a resurrected deletion.
  */
-export function vaultAssociated(accountId, version) {  if (typeof accountId !== 'string' || accountId === '') {
+export function vaultAssociated(accountId, version) {
+  if (typeof accountId !== 'string' || accountId === '') {
     throw new Error('bookmarks: a vault blob names the account it belongs to');
   }
   if (!Number.isInteger(version) || version < 1) {

@@ -5248,13 +5248,16 @@ async function restoreHistory(raw) {
     );
     for (const row of earlierRows) {
       const beforeRow = held.get(`${row.url}\u0000${row.source}`);
-      if (
-        beforeRow &&
-        beforeRow.visits === row.visits &&
-        (beforeRow.firstSeenAt ?? null) === (row.firstSeenAt ?? null) &&
-        (beforeRow.lastSeenAt ?? null) === (row.lastSeenAt ?? null)
-      ) {
-        duplicateEarlier += 1;
+      if (beforeRow) {
+        const mergedVisits = Math.max(beforeRow.visits, row.visits);
+        const mergedFirst = [beforeRow.firstSeenAt, row.firstSeenAt].filter(Boolean).sort()[0] ?? null;
+        const mergedLast = [beforeRow.lastSeenAt, row.lastSeenAt].filter(Boolean).sort().pop() ?? null;
+        const unchanged =
+          beforeRow.visits === mergedVisits &&
+          (beforeRow.firstSeenAt ?? null) === mergedFirst &&
+          (beforeRow.lastSeenAt ?? null) === mergedLast;
+        if (unchanged) duplicateEarlier += 1;
+        else addedEarlier += 1;
       } else {
         addedEarlier += 1;
       }
