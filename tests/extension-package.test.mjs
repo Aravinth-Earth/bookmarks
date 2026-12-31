@@ -126,6 +126,22 @@ test('the development build adds the loopback bridge without changing the source
   assert.equal(dev.version, source.version, 'the development copy is the same build');
 });
 
+test('the development build for Firefox carries the event page, the add-on id and the local bridge', () => {
+  const outDir = mkdtempSync(join(tmpdir(), 'bookmarks-extension-dev-ff-'));
+  buildDevExtension({ outDir, browser: 'firefox', localOrigin: 'http://127.0.0.1:8791' });
+
+  const dev = JSON.parse(readFileSync(join(outDir, 'manifest.json'), 'utf8'));
+  const worker = readFileSync(join(outDir, 'background.js'), 'utf8');
+  const matches = dev.content_scripts.flatMap((script) => script.matches ?? []);
+
+  assert.deepEqual(dev.background.scripts, ['background.js'], 'Firefox runs the worker as an event page');
+  assert.equal(dev.background.service_worker, undefined);
+  assert.equal(dev.browser_specific_settings.gecko.id, 'bookmarks-collected-links@332321.xyz');
+  assert.ok(matches.includes('http://127.0.0.1/*'), 'the development copy carries the local vault');
+  assert.ok((dev.host_permissions ?? []).includes('http://127.0.0.1/*'));
+  assert.ok(worker.includes('"http://127.0.0.1:8791/"'), 'the toolbar opens the local server');
+});
+
 test('two builds of the same checkout are the same bytes', () => {
   const first = buildExtensionZip({ outDir: mkdtempSync(join(tmpdir(), 'bookmarks-parcel-a-')) });
   const second = buildExtensionZip({ outDir: mkdtempSync(join(tmpdir(), 'bookmarks-parcel-b-')) });
@@ -170,6 +186,18 @@ test('the release body states the parcel this checkout builds', () => {
   assert.ok(release.body.includes(String(release.files)), 'the body states the entry count');
   assert.ok(release.body.includes(release.sha256), 'the body states the SHA-256');
   assert.ok(!release.body.includes('{{'), 'no placeholder survives');
+
+  /* Both browser families are named, and the install steps point at the one guide rather than at a copy. */
+  assert.ok(release.body.includes(`bookmarks-extension-firefox-${release.version}.zip`), 'the body names the Firefox parcel');
+  assert.ok(release.body.includes('https://bookmarks.332321.xyz/docs/releases'), 'the body points at the install guide');
+  assert.ok(!release.body.includes('INSTALL.md'), 'the body does not duplicate the zip guide');
+});
+
+test('the release workflow builds and publishes both parcels', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /npm run package:extension\b/);
+  assert.match(workflow, /npm run package:extension:firefox/);
+  assert.match(workflow, /for file in bookmarks-extension-\*\.zip/);
 });
 
 /*
@@ -204,4 +232,45 @@ test('the parcel unpacks into a folder a browser can load unpacked', () => {
 
   assert.ok(wanted.length > 0, 'the manifest names the files it loads');
   for (const name of wanted) assert.ok(names.includes(name), `${name} is in the parcel`);
+});
+
+test('a Firefox parcel keeps the files and declares the event page it needs', () => {
+  const built = buildExtensionZip({
+    outDir: mkdtempSync(join(tmpdir(), 'bookmarks-parcel-firefox-')),
+    browser: 'firefox'
+  });
+  assert.equal(basename(built.file), `bookmarks-extension-firefox-${built.version}.zip`);
+
+  const entries = readZip(built.bytes);
+  assert.deepEqual(
+    entries.map((entry) => entry.name),
+    walk(EXTENSION),
+    'the same files, in the same order'
+  );
+
+  const manifestEntry = entries.find((entry) => entry.name === 'manifest.json');
+  assert.ok(manifestEntry, 'the parcel carries its manifest');
+  const manifest = JSON.parse(manifestEntry.data.toString('utf8'));
+
+  assert.deepEqual(manifest.background, { scripts: ['background.js'], type: 'module' });
+  assert.equal(manifest.minimum_chrome_version, undefined, 'Chrome-only keys are gone');
+  assert.equal(
+    manifest.browser_specific_settings.gecko.id,
+    'bookmarks-collected-links@332321.xyz'
+  );
+  assert.ok(manifest.browser_specific_settings.gecko.strict_min_version, 'a floor is named');
+  assert.deepEqual(
+    manifest.browser_specific_settings.gecko.data_collection_permissions,
+    { required: ['none'] },
+    'AMO requires every new extension to declare its data collection'
+  );
+  assert.deepEqual(
+    manifest.host_permissions,
+    ['https://bookmarks.332321.xyz/*'],
+    'the host the bridge runs on is a permission there'
+  );
+
+  /* The Chromium source manifest is not rewritten by a Firefox build. */
+  const source = JSON.parse(readFileSync(join(EXTENSION, 'manifest.json'), 'utf8'));
+  assert.equal(source.background.service_worker, 'background.js', 'the source stays the Chromium one');
 });

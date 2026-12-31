@@ -75,13 +75,6 @@ test('a sheet that asks for the phrase keeps its confirmation above the bar', ()
   );
 });
 
-test('the collected bar exclusion goes through the vault, not the bridge alone', () => {
-  const exclude = body(APP, 'excludeMany');
-  assert.match(exclude, /askKeepOrDelete\(/, 'keep or delete is asked');
-  assert.match(exclude, /setCollectorPrefs\(\s*\{\s*exclude/, 'the rule is written into the vault');
-  assert.doesNotMatch(exclude, /collectorBridge\.exclude\(/, 'the bridge-only path is what let the next push erase it');
-});
-
 test('one screen asks for an add once', () => {
   const form = body(APP, 'setAddForm');
   assert.match(form, /textContent = open \? t\('Close'\) : t\('Add'\)/);
@@ -96,30 +89,6 @@ test('the count follows the text size with the name', () => {
   }
 });
 
-test('the rules section appears when the extension answers, not only on the next render', () => {
-  const collected = body(APP, 'renderCollected');
-  assert.match(collected, /renderRules\(\)/, 'the collected paint also paints the rules');
-  assert.ok((collected.match(/renderRules\(\)/g) ?? []).length >= 2, 'both the empty and the drawn paths');
-});
-
-test('a rule can be changed, and a rule has to name a host', () => {
-  const row = body(APP, 'ruleRow');
-  assert.match(row, /text: t\('Change'\)/, 'a rule row carries Change');
-  assert.match(row, /openRuleDialog\(/, 'and it opens the same dialog');
-
-  const dialog = body(APP, 'openRuleDialog');
-  assert.match(dialog, /Name a site as a hostname/, 'an unshaped site is refused in the dialog');
-  assert.match(dialog, /Name a hostname, or a hostname and a path/, 'an exclusion takes a host, or a host and a path');
-});
-
-test('an exclusion says which target its scope will use', () => {
-  const dialog = body(APP, 'openRuleDialog');
-  assert.match(dialog, /Never collect \$\{host\} and every subdomain/, 'site scope names the host');
-  assert.match(dialog, /Never collect exactly \$\{host\}/, 'host scope says exactly');
-  assert.match(dialog, /and pages under it/, 'path scope says what it covers');
-  assert.match(dialog, /placeholders\[select\.value\]/, 'the example follows the scope');
-});
-
 test('a rule row gives its explanation the full card on a phone', () => {
   assert.match(
     CSS,
@@ -131,13 +100,6 @@ test('a rule row gives its explanation the full card on a phone', () => {
     /\.settings-rule > \.rule-tools\s*\{[^}]*grid-column: 2/,
     'the tools stay beside the site name'
   );
-});
-
-test('an exclusion can be changed without taking back its keep choice', () => {
-  const row = body(APP, 'exclusionRow');
-  assert.match(row, /text: t\('Change'\)/, 'an exclusion row carries Change');
-  assert.match(row, /openRuleDialog\(\{ mode: 'exclude'/, 'it opens the exclusion dialog');
-  assert.match(row, /\.\.\.\(rule\.keepRows \? \{ keepRows: true \} : \{\}\)/, 'the keep choice is carried over');
 });
 
 test('a preference that changes the pane status repaints it', () => {
@@ -154,11 +116,6 @@ test('two pages of one host are told apart in the pills view', () => {
   assert.match(paint, /currentView === 'pills' && repeated\.has\(pillName\(row\)\)/, 'the pill view knows which names repeat');
   const row = body(APP, 'collectedRowFor');
   assert.match(row, /disambiguate \? item\.label : host/, 'a repeated host names the page itself');
-});
-
-test('a rule removed in settings leaves the page with its rule', () => {
-  const settings = body(APP, 'openSettings');
-  assert.equal((settings.match(/row\.remove\(\)/g) ?? []).length, 2, 'the site rule and the exclusion both leave');
 });
 
 test('the collected checkbox is a 24 px target around a 13 px box', () => {
@@ -192,8 +149,8 @@ test('bulk dismiss asks first, because it cannot be undone', () => {
 
 test('an export does not close the settings page under the person', () => {
   const settings = body(APP, 'openSettings');
-  const start = settings.indexOf("heading('Export')");
-  const end = settings.indexOf("heading('Import')");
+  const start = settings.indexOf("heading(t('Export'))");
+  const end = settings.indexOf("heading(t('Import'))");
   assert.ok(start !== -1 && end > start, 'the export group is there');
   const group = settings.slice(start, end);
   assert.doesNotMatch(group, /modal\.close\(\)/, 'downloading a file does not shut the page');
@@ -222,27 +179,9 @@ test('a tab whose vault was cleared by another tab asks to create, not to unlock
   assert.match(watch, /await lockVault\(\{ broadcast: false \}\)/, 'a lock without a clear still drops the key');
 });
 
-test('the address limit the vault starts with is one the select can show', () => {
-  const app = APP;
-  assert.match(app, /const COLLECTOR_DEFAULTS = \{[^}]*maxEntries: 20000/, 'the default is 20,000');
-  const list = app.slice(app.indexOf("'Keep at most'"), app.indexOf("'No limit'", app.indexOf("'Keep at most'")));
-  assert.match(list, /\['20000', t\('20,000 addresses'\)\]/, 'and the control offers it');
-});
-
-test('the bar writes its exclusions through the one function that knows the scopes', () => {
-  const exclude = body(APP, 'excludeMany');
-  /* Site → the registrable site, path → no trailing slash: both are in `exclusionValue`, and its behaviour is
-     tested in collected.test.mjs. */
-  assert.match(exclude, /exclusionValue\(row\.url, scope\)/);
-});
-
-test('a rule saved from Settings stays on the pane that asked for it', () => {
-  const settings = body(APP, 'openSettings');
-  const site = settings.slice(settings.indexOf('async function addSiteRule'), settings.indexOf('async function addExclusion'));
-  const exclusion = settings.slice(settings.indexOf('async function addExclusion'), settings.indexOf('async function addExclusion') + 900);
-  assert.doesNotMatch(site, /modal\.close\(\)/, 'adding a site rule does not shut the page and clear its route');
-  assert.doesNotMatch(exclusion, /modal\.close\(\)/, 'nor does adding an exclusion');
-  assert.match(settings, /repaintSettings\(\)/, 'the pane is redrawn in place');
+test('the collector defaults keep the pages view and the year-long retention window', () => {
+  assert.match(APP, /const COLLECTOR_DEFAULTS = \{ level: 'pages', retentionDays: 365, autoAdd: false \}/);
+  assert.doesNotMatch(APP, /maxEntries|dailyCap|minVisits/, 'no recording rule or visit floor is left');
 });
 
 test('an extension from another protocol version is named as out of date', () => {
@@ -270,7 +209,7 @@ test('a history import with counts this page cannot read changes nothing', () =>
   assert.match(fn, /if \(!usable\)[\s\S]*?return;/, 'an unreadable answer stops before the stamp');
   assert.match(fn, /Update it, then try again/, 'and says what to do');
   /* The stamp sits after the check, so the row cannot claim the history was brought in. */
-  assert.ok(fn.indexOf('setCollectorPrefs') > fn.indexOf('if (!usable)'), 'the check runs first');
+  assert.ok(fn.indexOf('historyImportedAt') > fn.indexOf('if (!usable)'), 'the check runs first');
 });
 
 test('a stale write does not advance the version or write over the copy that won', () => {
@@ -284,7 +223,7 @@ test('a stale write does not advance the version or write over the copy that won
 
 test('the stale offer survives the next message and does not fade', () => {
   const announce = body(APP, 'announce');
-  assert.match(announce, /if \(staleWrite && action !== 'Use the newer copy'\) status\.append\(staleOfferButton\(\)\)/, 'a later message keeps the way out');
+  assert.match(announce, /if \(staleWrite && action !== t\('Use the newer copy'\)\) status\.append\(staleOfferButton\(\)\)/, 'a later message keeps the way out');
   assert.match(announce, /statusTimer = staleWrite \? 0 : setTimeout/, 'and the line does not time out while the tab is behind');
   const button = body(APP, 'staleOfferButton');
   assert.match(button, /adoptNewestCopy\(\)/, 'the offer reads the copy that won');
@@ -297,11 +236,6 @@ test('the device retry map is pruned when it is read, not when a sweep happens',
   assert.match(load, /if \(pruned\.dropped > 0\)[\s\S]*?iconStore[\s\S]*?\.remember\(/, 'and written back at once');
 });
 
-test('the ceiling sentence counts distinct addresses, not lines', () => {
-  assert.match(APP, /const placeable = Math\.max\(0, held - repeats\.length - unreadable\)/, 'a repeat or an unreadable line is not another address');
-  assert.match(APP, /so \$\{overCap\} of \$\{placeable\} do not fit/, 'the cap sentence uses it');
-});
-
 test('a vault row with a fragment is not labelled like the page without it', () => {
   assert.match(APP, /addressLabel\(bookmark\.url\)/, 'the row label comes from the one function');
   const source = readFileSync(new URL('../public/collected.js', import.meta.url), 'utf8');
@@ -311,7 +245,6 @@ test('a vault row with a fragment is not labelled like the page without it', () 
 test('the import dialog names each repeated address once and counts addresses, not lines', () => {
   assert.match(APP, /const repeatUrls = \[\.\.\.new Set\(repeats\.map\(\(repeat\) => repeat\.url\)/, 'one line per address');
   assert.match(APP, /repeatUrls\s*\.slice\(0, 2\)/, 'the example uses the unique list');
-  assert.match(APP, /held - repeats\.length - unreadable/, 'an unreadable line is not an address that could fit');
 });
 
 test('adopting the newer copy also adopts its collector preferences', () => {
@@ -347,10 +280,7 @@ test('the page never reads or empties the clipboard it asks people to paste from
 
 test('a device whose phrase is lost can start fresh, behind a warning', () => {
   const forget = body(APP, 'forgetDeviceVault');
-  assert.match(forget, /clearDeviceAndRows\(\)/, 'the vault, the device keys and the v2 rows go together');
-  const clear = body(APP, 'clearDeviceAndRows');
-  assert.match(clear, /clearDevice\(\{ vault: store \}\)/, 'the vault and the device keys go together');
-  assert.match(clear, /createRowStore\(indexedDbRowAdapter\(\)\)\.clear\(\)/, 'the encrypted rows go too');
+  assert.match(forget, /clearDevice\(\{ vault: store \}\)/, 'the vault and the device keys go together');
   assert.match(forget, /I understand this vault is deleted/, 'the risk is acknowledged before the button works');
   assert.match(APP, /forgetRow\.hidden = false/, 'the option is offered only when a vault is here');
   assert.doesNotMatch(HTML, /lock-note/, 'the unlock screen no longer repeats the recovery warning');
@@ -370,6 +300,15 @@ test('a refused restore file says where the other import lives', () => {
   assert.match(problem, /INVALID_VAULT/);
   assert.match(problem, /not a sealed backup/);
   assert.match(problem, /Settings → Import/);
+});
+
+test('only a server that says it is local starts a vault with sync on', () => {
+  assert.match(APP, /async function loadServerMode\(\)/, 'the mode is asked for');
+  const boot = body(APP, 'boot');
+  assert.match(boot, /void loadServerMode\(\);/, 'before a vault can be created');
+  const derive = body(APP, 'deriveNewVault');
+  assert.match(derive, /if \(localServer\) vaultDocument\.prefs =/, 'the default is gated by the answer');
+  assert.match(APP, /\/docs\/local/, 'the settings row points at the guide');
 });
 
 test('a new vault is asked about usage after it lands', () => {
@@ -521,4 +460,16 @@ test('a throttle or a conflict holds the next attempt', () => {
   const handle = body(APP, 'handleSyncError');
   assert.match(handle, /syncHoldUntil = Date\.now\(\)/, 'a failure sets it');
   assert.match(handle, /failure\.retryAfter \|\| 60/, 'a throttle uses the wait it named');
+});
+
+test('the new collected views report product use only, with fixed words and no network', async () => {
+  const { readFileSync } = await import('node:fs');
+  assert.match(APP, /track\('bm:collected_level', patch\.level\)/, 'the rollup choice is counted');
+  assert.match(APP, /COLLECTOR_LEVELS\.includes\(patch\.level\)/, 'only the three fixed fold level words are counted');
+  assert.match(APP, /track\('bm:insights_view'\)/, 'the insights view is counted once');
+  assert.match(APP, /track\('bm:history_import', 'done'\)/, 'a finished history import is counted');
+  for (const file of ['public/visits.js', 'public/visit-store.js']) {
+    const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /\bfetch\s*\(|XMLHttpRequest|sendBeacon|WebSocket|EventSource/, `${file} stays local`);
+  }
 });

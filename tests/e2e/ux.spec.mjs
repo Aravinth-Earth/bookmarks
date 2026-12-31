@@ -10,6 +10,7 @@
 import {
   addBookmark,
   answerUsageQuestion,
+  dismissFirstRun,
   BASE_URL,
   chooseSetting,
   closeSettings,
@@ -19,13 +20,24 @@ import {
   expect,
   lockVault,
   openSettings,
-  recordSite,
+  showCollectedAs,
   settingsItem,
   test,
   unlockVault,
   vaultRows,
   visit
 } from './fixtures.mjs';
+
+/* A new vault asks the first-run usage question a moment after it opens. These cases answer it so
+   they never race it, without changing what the next page load does. */
+async function keepUsagePrivate(page) {
+  const dialog = page.getByRole('dialog', { name: 'Help improve Bookmarks?' });
+  const seen = await dialog
+    .waitFor({ state: 'visible', timeout: 4000 })
+    .then(() => true)
+    .catch(() => false);
+  if (seen) await dialog.getByRole('button', { name: 'Keep private' }).click();
+}
 
 /* The toolbar toggle names the view it moves to, so its own words say which view is on screen now. */
 async function showListView(page) {
@@ -50,7 +62,8 @@ const rows = (page) => page.locator('#list .row:not(.row-head)');
  * "no extension" — which is exactly what a person is left guessing at too.
  */
 async function expectCollected(page, count) {
-  const collected = page.locator('#collected-list .row:not(.row-head)');
+  /* Leaf rows: a fold puts a site and a host heading above the pages, and those parents are not addresses. */
+  const collected = page.locator('#collected-list .row:not(.row-head):not([data-parent="true"])');
   try {
     await expect(collected).toHaveCount(count, { timeout: 30_000 });
   } catch {
@@ -131,11 +144,12 @@ test('a device that holds nothing explains itself, and a new vault lands on an e
   await create.click();
 
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
-  /* This flow creates the vault by hand, so the first-run usage question is answered here too. */
-  await answerUsageQuestion(page);
   await expect(page.locator('#status')).toContainText(
     'Vault created. Add a bookmark, or import a file from Settings.'
   );
+  /* This flow creates the vault by hand, so the first-run questions (usage and collection onboarding) are
+     answered here too. */
+  await dismissFirstRun(page);
   await expect(rows(page)).toHaveCount(0);
   await expect(page.locator('#empty')).toBeVisible();
   await expect(page.locator('#empty')).toContainText('Nothing here yet.');
@@ -244,6 +258,117 @@ test('the sort control reorders the rows on screen', async ({ page }) => {
     .toEqual(['Alpha', 'Mike', 'Zeta']);
 });
 
+test('manual sort keeps the added order on this device and reorders by keyboard and drag', async ({ page, context }) => {
+  const phrase = await createVault(page);
+  await keepUsagePrivate(page);
+  await addBookmark(page, { url: 'https://e2e.local/alpha', name: 'Alpha' });
+  await addBookmark(page, { url: 'https://e2e.local/mike', name: 'Mike' });
+  await addBookmark(page, { url: 'https://e2e.local/zeta', name: 'Zeta' });
+  /* The sealing write is asynchronous: let the third bookmark reach the store before the reload below. */
+  await expect(page.locator('#vault-status')).toContainText(/3 bookmarks/i);
+  await page.waitForTimeout(600);
+
+  await page.locator('#sort').selectOption('manual');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Alpha', 'Mike', 'Zeta']);
+  await expect(page.locator('#view-hint')).toBeVisible();
+
+  /* Alt+↓ on the first row moves it below the next one, says where it went, and stays after a reload. */
+  await rows(page).first().locator('.row-link').focus();
+  await page.keyboard.press('Alt+ArrowDown');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Mike', 'Alpha', 'Zeta']);
+  await expect(page.locator('#status')).toContainText('Alpha moved to position 2 of 3');
+  await expect(page.locator('#vault-status')).toContainText(/saved \d/i);
+
+  await page.reload();
+  await unlockVault(page, phrase);
+  await expect(page.locator('#sort')).toHaveValue('manual');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Mike', 'Alpha', 'Zeta']);
+
+  /* A bookmark added later takes the bottom. */
+  await addBookmark(page, { url: 'https://e2e.local/beta', name: 'Beta' });
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Mike', 'Alpha', 'Zeta', 'Beta']);
+
+  /* Pills drag too: the last pill dropped on the first takes its place. */
+  await showPillsView(page);
+  const from = await rows(page).last().boundingBox();
+  const to = await rows(page).first().boundingBox();
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 2, to.y + to.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Beta', 'Mike', 'Alpha', 'Zeta']);
+
+  /* The table rows drag too: the last row's hover grip dropped above the first takes its place. */
+  await showListView(page);
+  await rows(page).last().hover();
+  const listGrip = await rows(page).last().locator('.row-grip').boundingBox();
+  const listTo = await rows(page).first().boundingBox();
+  await page.mouse.move(listGrip.x + listGrip.width / 2, listGrip.y + listGrip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(listTo.x + listTo.width / 3, listTo.y + 2, { steps: 8 });
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Zeta', 'Beta', 'Mike', 'Alpha']);
+
+  /* Opening a row still counts the use, and in Manual the count never re-sorts the list. */
+  const [opened] = await Promise.all([
+    context.waitForEvent('page'),
+    rows(page).first().locator('.row-link').click()
+  ]);
+  await opened.close();
+  await page.waitForTimeout(1200);
+  const afterClick = await vaultRows(page);
+  /* Zeta's own add was the first visit; the click just now is the second. */
+  expect(afterClick[0].uses).toBe(2);
+  expect(afterClick.map((row) => row.name)).toEqual(['Zeta', 'Beta', 'Mike', 'Alpha']);
+});
+
+test('manual ignores a pin and keeps filtered rows in their hidden slots', async ({ page }) => {
+  await createVault(page);
+  await keepUsagePrivate(page);
+  await addBookmark(page, { url: 'https://e2e.local/beta', name: 'Beta' });
+  await addBookmark(page, { url: 'https://e2e.local/mike', name: 'Mike' });
+  await addBookmark(page, { url: 'https://e2e.local/zeta', name: 'Zeta' });
+  await showListView(page);
+
+  /* Pinning still leads the derived order, and Manual ignores it. */
+  await page.getByRole('button', { name: 'Pin Zeta' }).click();
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Zeta', 'Beta', 'Mike']);
+  await page.locator('#sort').selectOption('manual');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Beta', 'Mike', 'Zeta']);
+
+  /* A search on "ta" shows Beta and Zeta; moving Zeta above Beta leaves Mike's hidden slot alone. */
+  await page.locator('#search').fill('ta');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Beta', 'Zeta']);
+  await rows(page).last().locator('.row-link').focus();
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Zeta', 'Beta']);
+
+  await page.locator('#search').fill('');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Zeta', 'Mike', 'Beta']);
+});
+
 /* --------------------------------------------------------- 5. lock and unlock */
 
 test('locking says this device holds a vault, and the phrase opens it again', async ({ page }) => {
@@ -312,18 +437,19 @@ test('settings opens with the keyboard inside it, closes with Escape, and names 
 test('a collection setting regroups the section without a reload', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
-  /* One row per page, so the two pages are two addresses. */
-  await recordSite(page, 'addresses');
+  /* Two pages on one host: the pages fold nests them under the site and the host. */
+  await showCollectedAs(page, 'pages');
 
+  /* Two pages on one host. The default view groups them under the site, the host and each page. */
   await visit(context, '/one');
   await visit(context, '/two');
+  await expect(page.locator('#collected-count')).toContainText(/2 addresses . 2 visits/, { timeout: 30_000 });
   await expectCollected(page, 2);
-  await expect(page.locator('#collected-count')).toContainText(/2 addresses/);
 
   await page.evaluate(() => {
     window.__uxNoReload = true;
   });
-  await recordSite(page, 'hosts');
+  await chooseSetting(page, /show collected links as/i, 'hosts');
 
   await expectCollected(page, 1);
   const [row] = await collectedRows(page);
@@ -337,7 +463,7 @@ test('a collection setting regroups the section without a reload', async ({ page
 test('a collected row is approved with a message, and the bar counts what is selected', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
-  await recordSite(page, 'addresses');
+  await showCollectedAs(page, 'pages');
   await visit(context, '/approve-me');
   await visit(context, '/keep-me');
   await expectCollected(page, 2);
@@ -354,9 +480,12 @@ test('a collected row is approved with a message, and the bar counts what is sel
   await expectCollected(page, 1);
   await expect(page.locator('#collected-bar')).toBeHidden();
 
-  await page.locator('#collected-list [data-pick]').first().check();
+  /* Pick the remaining page's own row: the site and host above it are fold headings sharing the site address. */
+  await page
+    .locator('#collected-list .row[data-url="https://e2e.local/keep-me"] [data-pick]')
+    .check();
   await expect(page.locator('#collected-bar')).toBeVisible();
-  await expect(page.locator('#collected-bar-count')).toHaveText('1 of 1 selected');
+  await expect(page.locator('#collected-bar-count')).toHaveText('1 of 3 selected');
   await expect(page.locator('#collected-add')).toBeEnabled();
 
   await page.locator('#collected-add').click();
@@ -371,7 +500,7 @@ test('a collected row is approved with a message, and the bar counts what is sel
 test('switching views keeps the collected selection and the bar consistent', async ({ page, context }) => {
   await createVault(page);
   await enableCollection(page);
-  await recordSite(page, 'addresses');
+  await showCollectedAs(page, 'pages');
   await visit(context, '/first-choice');
   await visit(context, '/second-choice');
   await expectCollected(page, 2);
@@ -379,11 +508,12 @@ test('switching views keeps the collected selection and the bar consistent', asy
 
   /* Nothing is selected yet, so there is no bar. */
   await expect(page.locator('#collected-bar')).toBeHidden();
-  await page.locator('#collected-list [data-pick]').nth(1).check();
+  await page
+    .locator('#collected-list .row[data-url="https://e2e.local/second-choice"] [data-pick]')
+    .check();
   await expect(page.locator('#collected-bar')).toBeVisible();
-  await expect(page.locator('#collected-bar-count')).toHaveText('1 of 2 selected');
+  await expect(page.locator('#collected-bar-count')).toHaveText('1 of 4 selected');
   await expect(page.locator('#collected-add')).toBeEnabled();
-  await expect(page.locator('#collected-exclude')).toBeEnabled();
 
   /* Pills are for reading; the bar is list furniture. */
   await showPillsView(page);
@@ -392,64 +522,20 @@ test('switching views keeps the collected selection and the bar consistent', asy
 
   await showListView(page);
   await expect(page.locator('#collected-bar')).toBeVisible();
-  await expect(page.locator('#collected-bar-count')).toHaveText('1 of 2 selected');
+  await expect(page.locator('#collected-bar-count')).toHaveText('1 of 4 selected');
 
   const checked = await page
     .locator('#collected-list [data-pick]')
     .evaluateAll((nodes) => nodes.filter((node) => node.checked).map((node) => node.dataset.pick));
   expect(checked).toEqual(['https://e2e.local/second-choice']);
 
+  /* Select every row: the site and host rows share the site address, so their one pick covers both of them. */
   await page.locator('#collected-all').check();
-  await expect(page.locator('#collected-bar-count')).toHaveText('2 of 2 selected');
+  await expect(page.locator('#collected-bar-count')).toHaveText('3 of 4 selected');
   await expect(page.locator('#collected-add')).toBeEnabled();
 });
 
 /* ------------------------------------------------------- 10. delete and undo */
-
-test('a count change leaves a line in the bookmark sheet and in Settings, and none in localStorage', async ({
-  page,
-  context
-}) => {
-  await createVault(page);
-  await addBookmark(page, { url: 'https://e2e.local/activity', name: 'Activity' });
-  await showListView(page);
-
-  /* Two opens from the list: each is a count change, so each is a line. */
-  for (let index = 0; index < 2; index += 1) {
-    const [opened] = await Promise.all([
-      context.waitForEvent('page'),
-      page.locator('#list .row[data-id] .row-link').first().click()
-    ]);
-    await opened.close();
-    await page.waitForTimeout(50);
-  }
-  await expect.poll(async () => (await vaultRows(page))[0].uses).toBe(2);
-
-  await page.getByRole('button', { name: 'Edit Activity' }).click();
-  const sheet = page.getByRole('dialog', { name: 'Edit bookmark' });
-  const bookmarked = sheet.getByRole('list', { name: 'Activity for Activity' });
-  await expect(bookmarked).toBeVisible();
-  const lines = bookmarked.getByRole('listitem');
-  await expect(lines).toHaveCount(2);
-  await expect(lines.first()).toContainText('Opened from this list');
-  await expect(lines.first()).toContainText('this device');
-  await expect(lines.first()).toContainText('1 → 2 uses');
-  await sheet.getByRole('button', { name: 'Cancel' }).click();
-
-  /* Settings carries the same lines across bookmarks, newest first, and opening it writes none. */
-  const modal = await openSettings(page);
-  await modal.getByRole('button', { name: 'Activity', exact: true }).click();
-  const recent = modal.getByRole('list', { name: 'Recent count activity' });
-  await expect(recent).toBeVisible();
-  await expect(recent.getByRole('listitem')).toHaveCount(2);
-  await expect(recent.getByRole('listitem').first()).toContainText('Activity');
-  await expect(recent.getByRole('listitem').first()).toContainText('Opened from this list');
-  await closeSettings(page);
-
-  /* The address is in the sealed vault, not in the page's own local storage. */
-  const storage = await page.evaluate(() => JSON.stringify(localStorage));
-  expect(storage).not.toContain('e2e.local/activity');
-});
 
 test('a right-click on a bookmark counts once, as a left click does', async ({ page, context }) => {
   await createVault(page);
@@ -460,13 +546,14 @@ test('a right-click on a bookmark counts once, as a left click does', async ({ p
 
   /* A right-click never fires `click`; it must still raise the count by exactly one, even where the
      browser also emits `auxclick` for the same gesture. */
+  /* Adding the bookmark by hand already counted as one visit; the right-click is the second. */
   await link.click({ button: 'right' });
-  await expect.poll(async () => (await vaultRows(page))[0].uses).toBe(1);
+  await expect.poll(async () => (await vaultRows(page))[0].uses).toBe(2);
 
   /* The primary path is unchanged: one more open, one more use. */
   const [opened] = await Promise.all([context.waitForEvent('page'), link.click()]);
   await opened.close();
-  await expect.poll(async () => (await vaultRows(page))[0].uses).toBe(2);
+  await expect.poll(async () => (await vaultRows(page))[0].uses).toBe(3);
 });
 
 test('a deleted bookmark is offered back with Undo', async ({ page }) => {
@@ -521,4 +608,311 @@ test('import and export are reachable from Settings', async ({ page }) => {
   ]);
   expect(chooser).toBeTruthy();
   await chooser.setFiles([]).catch(() => {});
+});
+
+/* -------------------------------------------- 12. single-category bookmarks */
+
+test('a bookmark carries one category, and the category control filters and groups the list', async ({
+  page
+}) => {
+  await createVault(page);
+  await keepUsagePrivate(page);
+  await addBookmark(page, { url: 'https://e2e.local/alpha', name: 'Alpha' });
+  await addBookmark(page, { url: 'https://e2e.local/mike', name: 'Mike' });
+  await addBookmark(page, { url: 'https://e2e.local/zeta', name: 'Zeta' });
+  await showListView(page);
+  await expect(rows(page)).toHaveCount(3);
+
+  async function setCategory(name, value) {
+    await page.getByRole('button', { name: `Edit ${name}` }).click();
+    const sheet = page.getByRole('dialog', { name: 'Edit bookmark' });
+    await sheet.getByLabel('Category').fill(value);
+    await sheet.getByRole('button', { name: 'Save' }).click();
+    await expect(sheet).toBeHidden();
+  }
+
+  await setCategory('Alpha', 'Reading');
+  await setCategory('Mike', 'Reading');
+  await setCategory('Zeta', 'Work');
+
+  /* The badge follows the bookmark in the flat list. */
+  await expect(
+    page.locator('#list .row[data-id]').filter({ hasText: 'Alpha' }).locator('.row-category')
+  ).toHaveText('Reading');
+  await expect(
+    page.locator('#list .row[data-id]').filter({ hasText: 'Zeta' }).locator('.row-category')
+  ).toHaveText('Work');
+
+  const categoryOptions = () =>
+    page
+      .locator('#category option')
+      .evaluateAll((nodes) => nodes.map((node) => `${node.value}|${node.textContent}`));
+
+  await expect(page.locator('#category')).toHaveValue('all');
+  expect(await categoryOptions()).toEqual([
+    'all|All',
+    'group|Group by category',
+    'category:reading|Reading',
+    'category:work|Work'
+  ]);
+
+  /* A single category filters the flat list and keeps the sort order. */
+  await page.locator('#category').selectOption('category:reading');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Alpha', 'Mike']);
+  await expect(rows(page)).toHaveCount(2);
+
+  /* Group by category renders sections in the list view. */
+  await page.locator('#category').selectOption('group');
+  await expect(page.locator('#list')).toHaveAttribute('data-grouped', 'true');
+  await expect(page.locator('#list')).not.toHaveAttribute('role', 'table');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Alpha', 'Mike', 'Zeta']);
+  expect(await page.locator('#list > .category-heading .category-title').allTextContents()).toEqual([
+    'Reading',
+    'Work'
+  ]);
+  expect(await page.locator('#list > .category-heading .category-count').allTextContents()).toEqual([
+    '2',
+    '1'
+  ]);
+  await expect(page.locator('#list .row[data-id] .row-category').first()).toBeHidden();
+
+  /* Search still narrows each section, and sort still orders rows inside them. */
+  await page.locator('#search').fill('zeta');
+  await expect(rows(page)).toHaveCount(1);
+  expect(await page.locator('#list > .category-heading .category-title').allTextContents()).toEqual([
+    'Work'
+  ]);
+  await page.locator('#search').fill('');
+  await expect(rows(page)).toHaveCount(3);
+
+  await page.locator('#sort').selectOption('recent');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Mike', 'Alpha', 'Zeta']);
+  await page.locator('#sort').selectOption('clicks');
+
+  /* The same sections render in the pills view. */
+  await showPillsView(page);
+  await expect(page.locator('#list > .category-heading')).toHaveCount(2);
+  await expect(page.locator('#list > .category-heading .category-title').first()).toBeVisible();
+  expect(await page.locator('#list > .category-heading .category-title').allTextContents()).toEqual([
+    'Reading',
+    'Work'
+  ]);
+  await expect(rows(page)).toHaveCount(3);
+  await showListView(page);
+
+  /* Clearing a category moves the bookmark to Uncategorized and adds the option at the end. */
+  await setCategory('Zeta', '');
+  await expect(
+    page.locator('#list .row[data-id]').filter({ hasText: 'Zeta' }).locator('.row-category')
+  ).toHaveCount(0);
+  expect(await categoryOptions()).toEqual([
+    'all|All',
+    'group|Group by category',
+    'category:reading|Reading',
+    'category:|Uncategorized'
+  ]);
+
+  await page.locator('#category').selectOption('category:');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Zeta']);
+
+  await page.locator('#category').selectOption('group');
+  expect(await page.locator('#list > .category-heading .category-title').allTextContents()).toEqual([
+    'Reading',
+    'Uncategorized'
+  ]);
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Alpha', 'Mike', 'Zeta']);
+
+  /* Adding a bookmark offers the same category field, with the vault's categories as suggestions. */
+  if (!(await page.locator('#add-form').isVisible())) await page.locator('#add-toggle').click();
+  await expect(page.locator('#add-form')).toBeVisible();
+  await page.locator('#add-url').fill('https://e2e.local/beta');
+  await page.locator('#add-name').fill('Beta');
+  await page.locator('#add-category').fill('Work');
+  await page.locator('#add-form').getByRole('button', { name: /^add$/i }).click();
+  await expect(rows(page)).toHaveCount(4);
+  await expect(page.locator('#add-category')).toHaveValue('');
+  expect(await categoryOptions()).toEqual([
+    'all|All',
+    'group|Group by category',
+    'category:reading|Reading',
+    'category:work|Work',
+    'category:|Uncategorized'
+  ]);
+  expect(await page.locator('#list > .category-heading .category-title').allTextContents()).toEqual([
+    'Reading',
+    'Work',
+    'Uncategorized'
+  ]);
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Alpha', 'Mike', 'Beta', 'Zeta']);
+  await page.locator('#category').selectOption('all');
+  await expect(
+    page.locator('#list .row[data-id]').filter({ hasText: 'Beta' }).locator('.row-category')
+  ).toHaveText('Work');
+});
+
+test('the category combobox finds or creates a category, and a section Add prefills it', async ({ page }) => {
+  await createVault(page);
+  await keepUsagePrivate(page);
+  await addBookmark(page, { url: 'https://e2e.local/alpha', name: 'Alpha' });
+  await addBookmark(page, { url: 'https://e2e.local/beta', name: 'Beta' });
+  await showListView(page);
+
+  /* Typing a new label offers a clear Create choice; editing an existing one is a click away. */
+  await page.getByRole('button', { name: 'Edit Alpha' }).click();
+  let sheet = page.getByRole('dialog', { name: 'Edit bookmark' });
+  const editCategory = sheet.getByLabel('Category', { exact: true });
+  await editCategory.fill('Reading');
+  const createReading = page.locator('.category-option', { hasText: 'Create “Reading”' });
+  await expect(createReading).toBeVisible();
+  await createReading.click();
+  await expect(editCategory).toHaveValue('Reading');
+  await sheet.getByRole('button', { name: 'Save' }).click();
+
+  await page.getByRole('button', { name: 'Edit Beta' }).click();
+  sheet = page.getByRole('dialog', { name: 'Edit bookmark' });
+  const editBetaCategory = sheet.getByLabel('Category', { exact: true });
+  await editBetaCategory.focus();
+  const readingOption = page.locator('.category-option', { hasText: /^Reading$/ });
+  await expect(readingOption).toBeVisible();
+  await editBetaCategory.fill('Rea');
+  await expect(readingOption).toBeVisible();
+  await readingOption.click();
+  await expect(editBetaCategory).toHaveValue('Reading');
+  await sheet.getByRole('button', { name: 'Save' }).click();
+
+  /* Group adds straight into its own section with that category preselected. */
+  await page.locator('#category').selectOption('group');
+  await page.getByRole('button', { name: 'Add bookmark to Reading' }).click();
+  await expect(page.locator('#add-form')).toBeVisible();
+  await expect(page.locator('#add-category')).toHaveValue('Reading');
+  await page.locator('#add-url').fill('https://e2e.local/gamma');
+  await page.locator('#add-name').fill('Gamma');
+  await page.locator('#add-form').getByRole('button', { name: /^add$/i }).click();
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Alpha', 'Beta', 'Gamma']);
+
+  /* The global Add starts clean after a save; typing a new category offers Create. */
+  await page.locator('#add-toggle').click();
+  await expect(page.locator('#add-category')).toHaveValue('');
+  await page.locator('#add-category').fill('Work');
+  const createWork = page.locator('.category-option', { hasText: 'Create “Work”' });
+  await expect(createWork).toBeVisible();
+  await createWork.click();
+  await page.locator('#add-url').fill('https://e2e.local/delta');
+  await page.locator('#add-name').fill('Delta');
+  await page.locator('#add-form').getByRole('button', { name: /^add$/i }).click();
+  await expect
+    .poll(async () => (await page.locator('#list > .category-heading .category-title').allTextContents()))
+    .toEqual(['Reading', 'Work']);
+  await expect(page.locator('#add-url')).toHaveValue('');
+  await expect(page.locator('#add-name')).toHaveValue('');
+
+  /* Cancelling also clears every typed field, so the next Add starts clean. */
+  await page.locator('#add-toggle').click();
+  const addControls = await page
+    .locator('#add-form input, #add-form select, #add-form .add-actions .button')
+    .evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const box = node.getBoundingClientRect();
+        const style = getComputedStyle(node);
+        return {
+          id: node.id || node.textContent.trim(),
+          height: box.height,
+          y: box.y,
+          background: style.backgroundColor,
+          border: style.borderTopColor
+        };
+      })
+    );
+  const heights = addControls.map((control) => control.height);
+  const tops = addControls.map((control) => control.y);
+  expect(Math.max(...heights) - Math.min(...heights)).toBeLessThan(0.6);
+  expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(0.6);
+  await page.locator('#add-url').fill('https://e2e.local/stale');
+  await page.locator('#add-name').fill('Stale name');
+  await page.locator('#add-category').fill('Stale category');
+  await page.locator('#add-cancel').click();
+  await page.locator('#add-toggle').click();
+  await expect(page.locator('#add-url')).toHaveValue('');
+  await expect(page.locator('#add-name')).toHaveValue('');
+  await expect(page.locator('#add-category')).toHaveValue('');
+
+});
+
+test('manual sort moves rows in a single category and inside a grouped category', async ({ page }) => {
+  await createVault(page);
+  await keepUsagePrivate(page);
+  await addBookmark(page, { url: 'https://e2e.local/alpha', name: 'Alpha' });
+  await addBookmark(page, { url: 'https://e2e.local/mike', name: 'Mike' });
+  await addBookmark(page, { url: 'https://e2e.local/zeta', name: 'Zeta' });
+  await showListView(page);
+
+  async function setCategory(name, value) {
+    await page.getByRole('button', { name: `Edit ${name}` }).click();
+    const sheet = page.getByRole('dialog', { name: 'Edit bookmark' });
+    await sheet.getByLabel('Category').fill(value);
+    await sheet.getByRole('button', { name: 'Save' }).click();
+    await expect(sheet).toBeHidden();
+  }
+
+  await setCategory('Alpha', 'Reading');
+  await setCategory('Mike', 'Reading');
+  await setCategory('Zeta', 'Work');
+  await page.locator('#sort').selectOption('manual');
+
+  /* A single-category flat view reorders only the rows it shows. */
+  await page.locator('#category').selectOption('category:reading');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Alpha', 'Mike']);
+  await rows(page).first().locator('.row-link').focus();
+  await page.keyboard.press('Alt+ArrowDown');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Mike', 'Alpha']);
+
+  /* In the grouped view the keyboard moves a row inside its own section. */
+  await page.locator('#category').selectOption('group');
+  expect(await page.locator('#list > .category-heading .category-title').allTextContents()).toEqual([
+    'Reading',
+    'Work'
+  ]);
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Mike', 'Alpha', 'Zeta']);
+  await rows(page).nth(1).locator('.row-link').focus();
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Alpha', 'Mike', 'Zeta']);
+  await expect(page.locator('#status')).toContainText('Alpha moved to position 1 of 2 in Reading');
+
+  /* Dragging inside the section does the same and leaves the other section alone. */
+  await rows(page).first().hover();
+  const from = await rows(page).first().locator('.row-grip').boundingBox();
+  const to = await rows(page).nth(1).boundingBox();
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 3, to.y + to.height / 2 + 6, { steps: 8 });
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await vaultRows(page)).map((row) => row.name))
+    .toEqual(['Mike', 'Alpha', 'Zeta']);
+  expect(await page.locator('#list > .category-heading .category-title').allTextContents()).toEqual([
+    'Reading',
+    'Work'
+  ]);
 });

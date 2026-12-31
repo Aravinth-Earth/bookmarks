@@ -8,18 +8,19 @@
 
 export const BRIDGE_SOURCE = 'bookmarks-collector';
 export const PAGE_SOURCE = 'bookmarks-page';
-export const BRIDGE_VERSION = 2;
+export const BRIDGE_VERSION = 3;
 
 export const TYPES = Object.freeze({
   hello: 'hello',
   request: 'request',
   reply: 'reply',
   policy: 'policy',
-  promote: 'promote',
   dismiss: 'dismiss',
-  exclude: 'exclude',
   clear: 'clear',
   revoke: 'revoke',
   importHistory: 'import-history',
+  backup: 'backup',
+  restore: 'restore',
+  ack: 'ack',
   incognito: 'incognito'
 });

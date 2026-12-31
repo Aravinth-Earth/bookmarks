@@ -106,7 +106,6 @@ function toBase64Url(bytes) {
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
-export { toBase64Url };
 
 function fromBase64Url(text, what) {
   if (typeof text !== 'string' || text === '' || !/^[A-Za-z0-9_-]+$/.test(text)) {
@@ -381,9 +380,6 @@ export async function deriveAuthSecret(input) {
  * `authSecret` is the base64url plaintext. It exists only because creating an account on the
  * server sends it once; nothing writes it to this device.
  *
- * `rowKey` is the HMAC key behind the v2 row pseudonyms. It is a sibling HKDF output of the same
- * master, non-extractable, and never sent.
- *
  * `proofKey` and `proofKeyText` are the phrase's Ed25519 key pair: a non-extractable signing key
  * and its public half as text. A server that holds the text can check a proof and can never make
  * one, so an account created with it stores no credential worth stealing. They are additive
@@ -394,25 +390,20 @@ export async function deriveAuthSecret(input) {
  * the PBKDF2 salt, the vault's associated data and the local store's key, so it has to keep
  * deriving exactly what it always did.
  *
- * @returns {Promise<{accountId: string, vaultKey: CryptoKey, authKey: CryptoKey, rowKey: CryptoKey, authSecret: string, proofKey: CryptoKey, proofKeyText: string, serverId: string}>}
+ * @returns {Promise<{accountId: string, vaultKey: CryptoKey, authKey: CryptoKey, authSecret: string, proofKey: CryptoKey, proofKeyText: string, serverId: string}>}
  */
 export async function deriveAccount(input, { iterations = PBKDF2_ITERATIONS, kdf = 'pbkdf2', proofAlg } = {}) {
   const normalized = normalizePhrase(input);
   const accountId = await accountIdFromNormalized(normalized);
   const count = kdf === 'argon2id' ? 0 : workFactorOf(iterations);
   const { bits, salt } = await deriveMaster(normalized, accountId, count, kdf);
-  const [keyBits, authBits, rowBits] = await Promise.all([
+  const [keyBits, authBits] = await Promise.all([
     hkdf(bits, salt, `${LABELS.key}enc`),
-    hkdf(bits, salt, `${LABELS.auth}secret`),
-    /* The row-key HMAC is a sibling of the vault key, under its own label. The vault key is
-       non-extractable, so an HMAC of it is impossible; a second HKDF output gives the same
-       property — a key the server never sees. */
-    hkdf(bits, salt, `${LABELS.key}row`)
+    hkdf(bits, salt, `${LABELS.auth}secret`)
   ]);
-  const [vaultKey, authKey, rowKey, proof] = await Promise.all([
+  const [vaultKey, authKey, proof] = await Promise.all([
     crypto.subtle.importKey('raw', keyBits, 'AES-GCM', false, ['encrypt', 'decrypt']),
     crypto.subtle.importKey('raw', authBits, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']),
-    crypto.subtle.importKey('raw', rowBits, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']),
     deriveProofKey(bits, salt, proofAlg ?? (kdf === 'argon2id' ? 'mldsa44' : 'ed25519'))
   ]);
   return {
@@ -422,8 +413,6 @@ export async function deriveAccount(input, { iterations = PBKDF2_ITERATIONS, kdf
     kdf,
     vaultKey,
     authKey,
-    /* The HMAC behind every v2 row key; non-extractable, and never sent. */
-    rowKey,
     authSecret: toBase64Url(authBits),
     proofKey: proof.proofKey,
     proofKeyText: proof.proofKeyText,
@@ -625,54 +614,12 @@ export async function open(key, sealed, associated) {
 }
 
 /**
- * Seal one small value without the 1 KiB envelope the whole document uses.
- *
- * A sync row is a few hundred bytes; padding every count cell to a kilobyte would make the row
- * store larger than the blob it replaces. The caller still binds the row's identity and revision
- * through the associated data, so the ciphertext cannot be moved to another row or another
- * revision without failing to open.
- */
-export async function sealUnpadded(key, value, associated) {
-  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-  const ciphertext = await crypto.subtle.encrypt(
-    gcmParams(iv, associated),
-    key,
-    encoder.encode(JSON.stringify(value))
-  );
-  return { iv: toBase64Url(iv), ct: toBase64Url(new Uint8Array(ciphertext)) };
-}
-
-/** Open a value sealed by `sealUnpadded`; the GCM tag is the whole check. */
-export async function openUnpadded(key, sealed, associated) {
-  if (!sealed || typeof sealed.iv !== 'string' || typeof sealed.ct !== 'string') {
-    throw new Error('bookmarks: a sealed value carries an iv and a ct');
-  }
-  const iv = fromBase64Url(sealed.iv, 'the iv');
-  if (iv.length !== IV_BYTES) {
-    throw new Error(`bookmarks: a sealed value carries a ${IV_BYTES}-byte iv`);
-  }
-  const ciphertext = fromBase64Url(sealed.ct, 'the ciphertext');
-
-  let plaintext;
-  try {
-    plaintext = await crypto.subtle.decrypt(gcmParams(iv, associated), key, ciphertext);
-  } catch {
-    throw new Error('bookmarks: this value was not sealed under this key');
-  }
-
-  try {
-    return JSON.parse(decoder.decode(plaintext));
-  } catch {
-    throw new Error('bookmarks: a sealed value carries JSON');
-  }
-}
-
-/**
  * The associated data of a vault blob: the account it belongs to and the version it was sealed
  * at. The version is what a server cannot change without the blob refusing to open, so an older
  * ciphertext replayed under a newer number is a refusal rather than a resurrected deletion.
  */
-export function vaultAssociated(accountId, version) {  if (typeof accountId !== 'string' || accountId === '') {
+export function vaultAssociated(accountId, version) {
+  if (typeof accountId !== 'string' || accountId === '') {
     throw new Error('bookmarks: a vault blob names the account it belongs to');
   }
   if (!Number.isInteger(version) || version < 1) {

@@ -60,7 +60,7 @@
                     <button id="welcome-open" class="button button-quiet" type="button">I have a phrase</button>
                     <button id="welcome-restore" class="button button-quiet" type="button">Restore a sealed backup</button>
                 </div>
-                <p class="field-hint lock-guide" data-i18n-html><a href="/docs/start">Read the guide</a> — what the vault keeps, and what it does not.</p>
+                <p class="field-hint lock-guide" data-i18n-html><a href="/docs/start">Read the guide</a> — what the vault keeps, and what it does not. <a href="/usage/">How usage is counted</a>.</p>
             </div>
 
             <form id="lock-form" class="lock-form" novalidate>
@@ -153,7 +153,13 @@
                         <option value="lastClicked">Recently used</option>
                         <option value="recent">Recently added</option>
                         <option value="name">Name</option>
+                        <option value="manual">Manual</option>
                     </select>
+                </label>
+
+                <label class="category">
+                    <span class="visually-hidden">Filter by category</span>
+                    <select id="category"></select>
                 </label>
 
                 <button id="add-toggle" class="button add-toggle" type="button" aria-expanded="false" aria-controls="add-form" aria-label="Add a bookmark">
@@ -172,6 +178,11 @@
                 <button id="lock-button" class="button button-quiet" type="button" aria-label="Lock the vault" title="Lock the vault">
                     <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="11" width="14" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2"/></svg>
                     <span class="button-label">Lock</span>
+                </button>
+
+                <button id="insights-button" class="button button-quiet" type="button" aria-label="Insights" title="Insights — computed on this device">
+                    <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 19V5M4 19h16M8 16v-5M12 16V8M16 16v-3M20 16V6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                    <span class="button-label">Insights</span>
                 </button>
 
                 <button id="settings-button" class="button button-quiet" type="button" aria-label="Settings">
@@ -220,17 +231,23 @@
                         autocomplete="off"
                         maxlength="120">
                 </label>
-                <label class="field field-start">
-                    <span class="field-label">Starts at <em>optional</em></span>
-                    <input
-                        id="add-start"
-                        type="number"
-                        min="0"
-                        step="1"
-                        inputmode="numeric"
-                        placeholder="0"
-                        autocomplete="off">
-                </label>
+                <div class="field field-grow">
+                    <label class="field-label" for="add-category">Category <em>optional</em></label>
+                    <div class="category-combo">
+                        <input
+                            id="add-category"
+                            type="text"
+                            placeholder="No category"
+                            autocomplete="off"
+                            spellcheck="false"
+                            maxlength="32"
+                            role="combobox"
+                            aria-autocomplete="list"
+                            aria-expanded="false"
+                            aria-controls="add-category-options">
+                        <div id="add-category-options" class="category-combo-list" role="listbox" aria-label="Categories" hidden></div>
+                    </div>
+                </div>
                 <div class="add-actions">
                     <button class="button button-primary add-button" type="submit">Add</button>
                     <button id="add-cancel" class="button button-quiet" type="button">Cancel</button>
@@ -238,89 +255,40 @@
             </form>
 
             <p id="vault-status" class="vault-status" role="status" aria-live="polite"></p>
-            <div class="ledger-bar" id="ledger-bar" hidden>
-                <button class="ledger-chip" id="ledger-chip" type="button" aria-expanded="false" aria-controls="ledger">
-                    <span class="ledger-dot" aria-hidden="true"></span>
-                    <strong id="ledger-state">Live</strong>
-                    <span class="ledger-seq" id="ledger-seq">seq 0</span>
-                    <span class="ledger-chevron" aria-hidden="true">⌄</span>
-                </button>
-                <span class="ledger-hint" id="ledger-hint">Connected</span>
-            </div>
-            <section class="ledger" id="ledger" aria-label="Sync ledger" hidden>
-                <div class="ledger-seal">
-                    <span class="ledger-ring" aria-hidden="true">✓</span>
-                    <div>
-                        <strong>Sealed</strong>
-                        <p>The server holds ciphertext it cannot read.</p>
-                    </div>
-                </div>
-                <dl class="ledger-facts">
-                    <div><dt>Head sequence</dt><dd id="ledger-head">seq 0</dd></div>
-                    <div><dt>Last change</dt><dd id="ledger-last">—</dd></div>
-                    <div><dt>Waiting</dt><dd id="ledger-waiting">0</dd></div>
-                    <div><dt>Sealed size</dt><dd id="ledger-size">—</dd></div>
-                    <div><dt>Protocol</dt><dd>v2 rows</dd></div>
-                </dl>
-                <div class="ledger-places">
-                    <h3>Places</h3>
-                    <ul id="ledger-place-list"></ul>
-                </div>
-                <div class="ledger-recent">
-                    <h3>Recent changes</h3>
-                    <ol id="ledger-recent"></ol>
-                </div>
-                <p class="ledger-note">Each line is one sealed row. A change moves the head; a place that was closed catches up from its own sequence.</p>
-            </section>
             <button id="icon-suggestion" class="button button-quiet icon-suggestion" type="button" hidden></button>
 
-            <p id="view-hint" class="view-hint" data-i18n-html hidden>
-                This view opens pages. To edit or delete, switch the view to <strong>List</strong>.
+            <p id="view-hint" class="view-hint" hidden>
+                <span id="view-hint-pills" data-i18n-html>This view opens pages. To edit or delete, switch the view to <strong>List</strong>.</span>
+                <span id="view-hint-manual" hidden data-i18n-html>Drag a row to reorder, or press Alt+↑/↓ on a focused row. This order stays on this device.</span>
             </p>
 
             <ul id="list" class="list" aria-label="Bookmarks"></ul>
 
             <p id="empty" class="empty" hidden></p>
 
-            <details id="rules" class="rules" aria-labelledby="rules-title" hidden>
-                <summary id="rules-title" class="collected-title">
-                    Rules
-                    <span class="view-hint">What is counted, and what is not.</span>
-                </summary>
-                <div class="rules-body">
-                    <div class="rules-actions">
-                        <button id="rule-add" class="button button-quiet" type="button">Record a site differently</button>
-                        <button id="rule-exclude" class="button button-quiet" type="button">Never collect a site</button>
-                    </div>
-                    <div id="rules-list" class="settings-list"></div>
-                </div>
-            </details>
-
             <section id="collected" class="collected" aria-labelledby="collected-title" hidden>
                 <h2 id="collected-title" class="collected-title">
                     Collected on this device
                     <span id="collected-count" class="collected-count"></span>
                 </h2>
-                <p class="view-hint" data-i18n-html>Kept by the browser extension. Nothing here is in your vault until you add it; the <strong>⋯</strong> menu on a row can stop its site or remove it.</p>
+                <p class="view-hint" id="collected-hint" data-i18n-html>Kept by the browser extension: one row per visit with its address and time. Visits stay in this browser until you add them. The <strong>⋯</strong> menu on a row can remove it.</p>
+                <label class="collected-scope collected-level">
+                    <span class="collected-scope-label">Show</span>
+                    <select id="collected-level">
+                        <option value="pages">Domains, subdomains and pages</option>
+                        <option value="hosts">Domains and subdomains</option>
+                        <option value="domains">Domains only</option>
+                    </select>
+                </label>
 
                 <div id="collected-bar" class="collected-bar" role="group" aria-label="Selected collected links" hidden>
                     <span id="collected-bar-count" class="collected-bar-count"></span>
                     <button id="collected-add" class="button button-primary" type="button">Add to vault</button>
                     <button id="collected-dismiss" class="button button-quiet" type="button">Dismiss</button>
-                    <span class="collected-rule">
-                        <label class="collected-scope">
-                            <span class="collected-scope-label">Never collect</span>
-                            <select id="collected-scope">
-                                <option value="site">Site and subdomains</option>
-                                <option value="host">This hostname</option>
-                                <option value="path">This path</option>
-                            </select>
-                        </label>
-                        <button id="collected-exclude" class="button button-quiet" type="button">Exclude</button>
-                    </span>
                 </div>
 
                 <ul id="collected-list" class="list collected-list" data-view="pills" aria-label="Collected links"></ul>
+                <p id="collected-legacy" class="view-hint" hidden></p>
             </section>
         </section>
 
@@ -334,12 +302,26 @@
             </div>
             <div id="settings-body" class="settings-page-body"></div>
         </section>
+
+        <section id="insights-view" class="insights-page" hidden aria-label="Insights">
+            <div class="insights-page-head">
+                <button id="insights-back" class="button button-quiet settings-page-back" type="button">
+                    <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <span class="button-label">Back</span>
+                </button>
+                <h1 class="settings-page-title">Insights</h1>
+                <span class="view-hint">Computed on this device from your visits</span>
+            </div>
+            <div id="insights-body" class="insights-page-body"></div>
+        </section>
     </main>
 
     <div id="modal-root"></div>
 
     <p id="status" class="status" role="status" aria-live="polite"></p>
 
+    <script src="/e.js" defer></script>
+    <script src="/vendor/chart.umd.min.js" defer></script>
     <script type="module" src="/app.js"></script>
 </body>
 </html>

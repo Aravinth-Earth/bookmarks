@@ -18,16 +18,19 @@ import {
   closeSettings,
   createVault,
   enableCollection,
+  enterPhrase,
   expect,
+  expectSynced,
   launch,
   lockVault,
   openSettings,
   openVault,
   revealPhraseForm,
-  recordSite,
+  showCollectedAs,
   settingsItem,
   syncNow,
   test,
+  toggleSetting,
   turnOnSyncPatiently,
   vaultRows,
   visit
@@ -70,29 +73,29 @@ async function expectSplit(page, label, sentence) {
   await sheet.getByRole('button', { name: 'Cancel' }).click();
 }
 
-test('what each browser counted is added up, and nothing is counted twice', async ({ page, context }, testInfo) => {
+test('two browsers settle on the same visit counts, and nothing is counted twice', async ({ page, context }, testInfo) => {
   /* Two devices reconcile in both directions, and the server's per-source sign-in budget can make
      one of those presses wait out a window. The work is the same; the clock is not. */
   test.setTimeout(420_000);
 
-  /* ---- the first browser: a vault, a bookmark, two visits, sync on ---- */
+  /* ---- the first browser: a vault, auto-add so visits drain into the log, a bookmark and two page loads ---- */
   const phrase = await createVault(page);
-
-  await addBookmark(page, { url: 'https://e2e.local/shared', name: 'Shared' });
   await enableCollection(page);
-  /* One row per page, so a visit to this page lands on this bookmark's own address. */
-  await recordSite(page, 'addresses');
-
+  await showCollectedAs(page, 'pages');
+  /* Automatic add drains the extension's buffer into this device's visit log, which is what sync sends. */
+  await toggleSetting(page, /add collected links to the vault automatically/i);
+  await addBookmark(page, { url: 'https://e2e.local/shared', name: 'Shared' });
   await visit(context, '/shared');
   await visit(context, '/shared');
-  await expectUses(page, 'Shared', 2);
+  /* The hand add is one visit; the two page loads drained from the extension are two more. */
+  await expectUses(page, 'Shared', 3);
 
   await turnOnSyncPatiently(page, phrase);
-  await expect(page.locator('#vault-status')).toContainText(/Synced \d/i, { timeout: 30_000 });
+  await expectSynced(page, { attempts: 1 });
   await closeSettings(page);
-  await expectUses(page, 'Shared', 2);
+  await expectUses(page, 'Shared', 3);
 
-  /* ---- the sealed backup, carried to the second browser ---- */
+  /* ---- the sealed backup, carried to the second browser: the document, and the history this profile held then ---- */
   const modal = await openSettings(page);
   const download = page.waitForEvent('download');
   await (await settingsItem(modal, /sealed backup/i)).click();
@@ -100,29 +103,28 @@ test('what each browser counted is added up, and nothing is counted twice', asyn
   await (await download).saveAs(backup);
   await closeSettings(page);
 
-  /* ---- the second browser: a separate profile, the same phrase ---- */
+  /* ---- the second browser: a separate profile, the same phrase, the server's copy ---- */
   const second = await launch();
   try {
     const other = await openVault(await second.context.newPage());
-    /* The backup is the source of truth here, so restore from it rather than asking the server for
-       a copy: type the phrase, choose the file, then press the restore action it reveals. */
-    await revealPhraseForm(other);
-    await other.locator('#phrase').fill(phrase);
-    const chooser = other.waitForEvent('filechooser');
-    await other.locator('#restore-button').click();
-    await (await chooser).setFiles(backup);
-    await other.getByRole('button', { name: 'Restore this sealed backup' }).click();
-    await expect(other.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+    await enterPhrase(other, phrase);
+    const prompt = other.getByRole('dialog', { name: 'This vault is on the server' });
+    await expect(prompt, 'the copy exists on the server').toBeVisible({ timeout: 30_000 });
+    await prompt.getByRole('button', { name: 'Load from server' }).click();
     await answerUsageQuestion(other);
+    await expect(other.locator('#app-view')).toBeVisible({ timeout: 60_000 });
+    await expect(other.locator('#vault-status')).toContainText(/Synced \d/i, { timeout: 30_000 });
 
-    /* The backup carries the first browser's count, so the second one starts by reading it. */
-    await expectUses(other, 'Shared', 2);
+    /* The bookmark arrives with the sealed vault; its visits arrive as sealed chunks on the sync. */
+    await expect.poll(async () => (await vaultRows(other)).find((row) => row.name === 'Shared')?.uses, { timeout: 60_000 }).toBe(3);
 
-    /* It counts what it saw itself, once. */
+    /* Its extension reads the collector preferences that travelled with the vault (pushed on the merge): the two
+       page loads are captured, drained into its own log and counted. */
     await visit(second.context, '/shared');
-    await expectUses(other, 'Shared', 3);
+    await visit(second.context, '/shared');
+    await expectUses(other, 'Shared', 5);
 
-    /* ---- and the two are added, in both directions ---- */
+    /* ---- the chunk is pushed by the second browser, pulled by the first, and the totals agree ---- */
     await syncNow(other);
     await expect(other.locator('#vault-status')).toContainText(/Synced \d/i, { timeout: 30_000 });
     await closeSettings(other);
@@ -131,46 +133,22 @@ test('what each browser counted is added up, and nothing is counted twice', asyn
     await expect(page.locator('#vault-status')).toContainText(/Synced \d/i, { timeout: 30_000 });
     await closeSettings(page);
 
-    await expectUses(page, 'Shared', 3);
-    await expectUses(other, 'Shared', 3);
+    await expectUses(page, 'Shared', 5);
+    await expectUses(other, 'Shared', 5);
 
-    /* Reconciling again changes nothing: the same two counts, added once. A push that added its own number to the
-       other side's would read 4 here, then 5, every time someone pressed the button. */
+    /* Reconciling again changes nothing: a chunk is sent once and each visit is folded in once. */
     await syncNow(page);
     await expect(page.locator('#vault-status')).toContainText(/Synced \d/i, { timeout: 30_000 });
     await closeSettings(page);
     await syncNow(other);
     await expect(other.locator('#vault-status')).toContainText(/Synced \d/i, { timeout: 30_000 });
     await closeSettings(other);
-
-    /* A reading taken after the round trip: neither side invented a count. */
-    await expectUses(page, 'Shared', 3);
-    await expectUses(other, 'Shared', 3);
-
-    /* And each side says where its three came from: the same total, two different splits. */
-    await expectSplit(
-      page,
-      '3 uses: 2 from this device, 1 from another device',
-      '3 uses in total: 2 counted on this device, 1 on another device.'
-    );
-    await expectSplit(
-      other,
-      '3 uses: 1 from this device, 2 from other devices',
-      '3 uses in total: 1 counted on this device, 2 on other devices.'
-    );
-
-    /* The sheet also says when each contribution arrived. The first browser counted twice and
-       absorbed one visit from the second, so those are the causes it can name. */
-    await page.getByRole('button', { name: 'Edit Shared' }).click();
-    const sheet = page.getByRole('dialog', { name: 'Edit bookmark' });
-    const activity = sheet.getByRole('list', { name: 'Activity for Shared' });
-    await expect(activity).toContainText('Opened in the browser');
-    await expect(activity).toContainText('Merged from another device');
-    await sheet.getByRole('button', { name: 'Cancel' }).click();
+    await expectUses(page, 'Shared', 5);
+    await expectUses(other, 'Shared', 5);
 
     /* ---- an older sealed backup cannot erase a visit taken after it ---- */
-    /* `backup` was written when the first browser read 2, before the second one counted anything.
-       Restoring it is a merge with the vault on this device, so the total stays 3. */
+    /* `backup` was written before the second browser counted anything; restoring it merges the document and the
+       rows it carries, which are already in this device's log, so the later visits stay exactly as they are. */
     await lockVault(page);
     await page.locator('#phrase').fill(phrase);
     const restoreChooser = page.waitForEvent('filechooser');
@@ -180,12 +158,7 @@ test('what each browser counted is added up, and nothing is counted twice', asyn
     await answerUsageQuestion(page);
     await expect(page.locator('#status')).toContainText(/backup restored and merged/i);
 
-    await expectUses(page, 'Shared', 3);
-    await expectSplit(
-      page,
-      '3 uses: 2 from this device, 1 from another device',
-      '3 uses in total: 2 counted on this device, 1 on another device.'
-    );
+    await expectUses(page, 'Shared', 5);
   } finally {
     await second.close();
   }

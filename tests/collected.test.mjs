@@ -58,43 +58,6 @@ test('an address label keeps the host, drops the scheme and decodes the escapes'
   assert.equal(addressLabel('not a url'), 'not a url');
 });
 
-/* A site can ask to be recorded as a hostname or as one row, and the fold has to honour it for rows already stored. */
-const youtubeAndRest = [
-  { url: 'https://www.youtube.com/watch?v=a', host: 'www.youtube.com', visits: 4, lastSeenAt: '2026-11-09T10:00:00.000Z' },
-  { url: 'https://www.youtube.com/watch?v=b', host: 'www.youtube.com', visits: 3, lastSeenAt: '2026-11-09T11:00:00.000Z' },
-  { url: 'https://m.youtube.com/watch?v=c', host: 'm.youtube.com', visits: 2, lastSeenAt: '2026-11-09T12:00:00.000Z' },
-  { url: 'https://pikto.app/pricing', host: 'pikto.app', visits: 5, lastSeenAt: '2026-11-09T13:00:00.000Z' }
-];
-
-test('a host rule folds a site\'s pages into its hostnames, one row each', () => {
-  const levels = [{ site: 'youtube.com', level: 'host' }];
-  const rows = fold(youtubeAndRest, { level: 'addresses', order: 'visits', levels });
-
-  assert.deepEqual(
-    rows.map((row) => [row.url, row.visits]),
-    [
-      ['https://www.youtube.com/', 7],
-      ['https://pikto.app/pricing', 5],
-      ['https://m.youtube.com/', 2]
-    ]
-  );
-});
-
-test('a site rule folds everything under the name the rule was written with', () => {
-  const levels = [{ site: 'youtube.com', level: 'site' }];
-  const rows = fold(youtubeAndRest, { level: 'addresses', order: 'visits', levels });
-  assert.deepEqual(rows.filter((row) => row.url.includes('youtube')).map((row) => [row.url, row.visits]), [
-    ['https://youtube.com/', 9]
-  ]);
-});
-
-test('a rule for one site leaves every other site at its pages', () => {
-  const levels = [{ site: 'youtube.com', level: 'host' }];
-  const rows = fold(youtubeAndRest, { level: 'addresses', order: 'domain', levels });
-  assert.equal(rows.some((row) => row.url === 'https://pikto.app/pricing'), true);
-  assert.equal(rows.some((row) => row.url === 'https://notyoutube.com/'), false, 'the match is on a dot boundary');
-});
-
 test('every level sums to the same visits', () => {
   for (const level of LEVELS) {
     const visits = fold(items, { level, order: 'visits' }).reduce((sum, row) => sum + row.visits, 0);
@@ -255,31 +218,6 @@ test('`example.com.` and `example.com` are one site’s visits, not two', async 
 
   const moved = openCounts([{ url: 'https://example.com./', visits: 4 }], [{ id: 'x', url: 'https://example.com/' }], 'dev');
   assert.deepEqual(moved, [{ id: 'x', openCount: 4 }], 'a dotted count still reaches the bookmark it belongs to');
-});
-
-test('a bar exclusion writes the scope it says, not the host it was written on', async () => {
-  const { exclusionValue } = await import('../public/collected.js');
-
-  /* “Site and subdomains” from a www row used to write `www.shop.example`, which left the apex and every sibling
-     subdomain collected. */
-  assert.equal(exclusionValue('https://www.shop.example/cart', 'site'), 'shop.example');
-  assert.equal(exclusionValue('https://www.shop.example/cart', 'host'), 'www.shop.example');
-  assert.equal(exclusionValue('https://shop.example/', 'site'), 'shop.example');
-  /* A public suffix is not the site. */
-  assert.equal(exclusionValue('https://www.shop.co.uk/cart', 'site'), 'shop.co.uk');
-  assert.equal(exclusionValue('https://www.shop.github.io/x', 'site'), 'shop.github.io');
-  /* An IP is its own site, never its last two labels. */
-  assert.equal(exclusionValue('http://127.0.0.1:8788/a', 'site'), '127.0.0.1');
-
-  /* A port is not part of the name the extension compares against; it is not the site either. */
-  assert.equal(exclusionValue('http://localhost:8788/x', 'host'), 'localhost');
-  assert.equal(exclusionValue('http://localhost:8788/x', 'site'), 'localhost');
-  assert.equal(exclusionValue('http://localhost:8788/x/', 'path'), 'localhost/x');
-
-  /* A path keeps its case, loses a trailing slash, and keeps the root. */
-  assert.equal(exclusionValue('https://shop.example/Orders/', 'path'), 'shop.example/Orders');
-  assert.equal(exclusionValue('https://shop.example/', 'path'), 'shop.example/');
-  assert.equal(exclusionValue('https://Shop.Example/Orders/42?x=1', 'path'), 'shop.example/Orders/42');
 });
 
 test('a bookmark to a section shows the section in its address', () => {

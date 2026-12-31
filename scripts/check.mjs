@@ -313,7 +313,10 @@ if (extensionNames.includes('manifest.json')) {
    stylesheet, or an address assembled from parts fails the guard until someone adds the value
    here on purpose. Each entry says why it is allowed to load. */
 const pageReferences = new Map([
+  ['/e.js', 'the first-party usage counter, same origin'],
+  ['/usage/', 'the page that explains what the counter records'],
   ['/theme.js', 'applies the stored theme before the first paint'],
+  ['/vendor/chart.umd.min.js', 'vendored Chart.js build that draws the insights page, served from this origin'],
   ['/app.js', 'the page module the shell boots'],
   ['/bookmarks.css', 'the app\'s own stylesheet'],
   ['/docs/docs.css', 'the guide\'s own stylesheet'],
@@ -1114,6 +1117,22 @@ try {
   problems.push(`what the server can learn: ${error.message}`);
 }
 
+
+/* 6b. The local mode is a way to start one process, not a deploy setting. A server that admits
+   an account without a code has to be one this machine started; publishing it would open signup
+   on the hosted service. The script is the only place the flag is allowed to live. */
+try {
+  const config = readFileSync(join(root, 'wrangler.toml'), 'utf8');
+  if (/^\s*LOCAL\s*=/m.test(config)) {
+    problems.push('local mode: wrangler.toml must not declare LOCAL; `npm run local` passes it for one process');
+  }
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  if (!String(pkg.scripts?.local ?? '').includes('LOCAL:true')) {
+    problems.push('local mode: package.json has no "local" script passing LOCAL:true');
+  }
+} catch (error) {
+  problems.push(`local mode: ${error.message}`);
+}
 
 if (problems.length) {
   console.error('check failed:');

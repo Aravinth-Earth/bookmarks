@@ -18,13 +18,13 @@ export const LEGAL_PAGES = [
           'The vault is sealed in this browser with Argon2id and AES-256-GCM under a key derived from your 20-word phrase. Adding, editing, searching and importing do not contact this server at all.',
           'Hosted sync is in private testing with invited people and is off until you turn it on. When it is on, the server holds one encrypted blob and a small account record. It cannot read a bookmark, a name or a count.',
           'Usage data is optional and off until you choose. The hosting layer still processes request metadata to deliver and protect the service, as any web host does.',
-          'The extension is a separate install. It keeps visited addresses in its own local storage, never in the vault, and makes no network request.'
+          'The extension is a separate install. It keeps visited addresses in its own local storage; a row enters the vault only when you add it there, and the extension makes no network request.'
         ]
       },
       {
         heading: 'One product, three boundaries',
         body: [
-          '<div class="table-wrap"><table><thead><tr><th>layer</th><th>what it keeps</th><th>where</th><th>who can read it</th></tr></thead><tbody>' +
+          '<div class="table-wrap" tabindex="0" role="region" aria-label="Product boundaries"><table><thead><tr><th>layer</th><th>what it keeps</th><th>where</th><th>who can read it</th></tr></thead><tbody>' +
             '<tr><td>Local vault</td><td>Bookmarks, names, counts, preferences</td><td>IndexedDB in this browser, sealed</td><td>Only someone with the phrase</td></tr>' +
             '<tr><td>Hosted sync (optional)</td><td>One sealed blob; account dates, plan, size, signed-in places</td><td>This service</td><td>The blob: only someone with the phrase. The record: the operator</td></tr>' +
             '<tr><td>Extension (optional)</td><td>Addresses this browser opened, with visit counts</td><td>Extension storage on this device</td><td>Whoever uses this browser profile</td></tr>' +
@@ -52,9 +52,9 @@ export const LEGAL_PAGES = [
       {
         heading: 'Layer three: the optional extension',
         body: [
-          'The extension is a separate, opt-in install. It asks for tabs, storage and alarms. A finished page load is one visit: it records the address, how often it was seen and when it was last seen. It never records page contents, form fields, keystrokes, the clipboard or search terms. The vault\'s own address is excluded.',
+          'The extension is a separate, opt-in install. It asks for tabs, storage, alarms and unlimitedStorage, and history only for the import. A finished page load is one visit: it records the address, the UTC moment it loaded, whether it was a private window, and whether it came from a live visit or the history import. It never records page contents, form fields, keystrokes, the clipboard or search terms. The vault\'s own address is excluded.',
           'Browsing history is not read at install or on a timer. The history permission is requested only when you press “Bring in this profile\'s history”, and only for that one import.',
-          'The collected list lives in the extension\'s own local storage on this device. It is never synced, never enters the sealed vault by itself, and the extension makes no network request. Collection can be paused, exclusions can be set, and rows age out under the retention rules you choose. Removing the extension removes its list; the vault is unaffected.',
+          'The visit log lives in the extension\'s own local storage on this device. It is never synced, never enters the sealed vault by itself, and the extension makes no network request. Collection can be paused and exclusions can be set; there is no retention window and no row limit, so visits stay until removed. Rows counted by earlier versions are kept once as a marked total with no per-visit times. Removing the extension removes its log; the vault is unaffected.',
           'Private windows are left out unless you opt in.'
         ]
       },
@@ -64,14 +64,14 @@ export const LEGAL_PAGES = [
           'When you create a vault, or open an existing one after this version, the app asks once whether to share anonymous usage. “Keep private” is always available, and the choice can be changed in Settings → Usage data.',
           'The basic tier sends: a random installation id (stored locally, hashed by this server), app version, vault format, word count, a bookmark count range, sync on/off, platform class, last-active day, and a country code taken from the request by the hosting layer. The detailed tier additionally sends the exact bookmark count. No URL, bookmark name, phrase, account id, raw user agent or address is sent, and no device fingerprint is computed.',
           'The purpose is to count reporting vaults, understand active use, and plan format upgrades and hosted capacity. The legal basis is your consent. The random id is removed when you opt out or delete the vault; raw installation rows are kept for 90 days after the last sighting and daily aggregates for two years.',
-          'The operator may publish aggregate statistics, such as the number of reporting vaults and the format mix. Published figures are rounded, suppressed below a minimum group size and delayed; they never identify a person or a vault. The hosting layer’s request metadata (IP, path, timing, country) is processed by Cloudflare to deliver and protect the service and is not stored by this application.'
+          'The operator may publish aggregate statistics, such as the number of reporting vaults and the format mix. Published figures are rounded, suppressed below a minimum group size and delayed; they never identify a person or a vault. The hosting layer’s request metadata (IP, path, timing, country) is processed by Cloudflare to deliver and protect the service and is not stored by this application.',
+          'Separately from that opt-in report, this app and this guide load a first-party usage counter from this same origin (/e.js, reporting to /e). It records a page path, the name of a control that was used or a select value, a coarse event name, the date and whether the request looked like a browser or a crawler, as aggregate counters. It stores no cookie, no IP address, no user-agent, no identifier, and never a bookmark, a URL you visited, a search term, a phrase or a key. The page /usage explains it.'
         ]
       },
       {
         heading: 'What this service does not gather',
         body: [
-          'No page text from the sites you bookmark, no browsing history beyond the explicit import, no precise location, no keystrokes, no advertising identifiers, and no usage report unless you opt in. An opted-in report never includes a URL, a bookmark name, an account id or a phrase.',
-          'The portfolio and blog pages on www.332321.xyz are a different site with its own anonymous page-view counter. That script is never loaded by the application or this guide.'
+          'No page text from the sites you bookmark, no browsing history beyond the explicit import, no precise location, no keystrokes, no advertising identifiers, and no installation-linked usage report unless you opt in. An opted-in report never includes a URL, a bookmark name, an account id or a phrase. The first-party counter above has no identifier to link to a person or a vault.'
         ]
       },
       {

@@ -126,7 +126,7 @@
     "Default": "இயல்புநிலை",
     "Delete account": "கணக்கை அழி",
     "Delete and start fresh": "அழித்து புதிதாகத் தொடங்கு",
-    "Delete bookmarks to make room, or ask the operator to raise this vault\\'s limit. Icons are not in the server copy. This change is saved on this device; the cloud copy is not updated.": "இடம் உருவாக்கப் புக்மார்க்குகளை நீக்கவும், அல்லது இந்த வால்ட்டின் வரம்பை உயர்த்த ஆபரேட்டரைக் கேட்கவும். சின்னங்கள் சேவையக நகலில் இல்லை. இந்த மாற்றம் இந்தச் சாதனத்தில் சேமிக்கப்பட்டது; மேக நகல் புதுப்பிக்கப்படவில்லை.",
+    "Delete bookmarks to make room, or ask the operator to raise this vault's limit. Icons are not in the server copy. This change is saved on this device; the cloud copy is not updated.": "இடம் உருவாக்கப் புக்மார்க்குகளை நீக்கவும், அல்லது இந்த வால்ட்டின் வரம்பை உயர்த்த ஆபரேட்டரைக் கேட்கவும். சின்னங்கள் சேவையக நகலில் இல்லை. இந்த மாற்றம் இந்தச் சாதனத்தில் சேமிக்கப்பட்டது; மேக நகல் புதுப்பிக்கப்படவில்லை.",
     "Delete cloud copy": "மேல்நிலைப் பிரதியை அழி",
     "Delete cloud copy, keep this device": "மேக நகலை நீக்கு, இந்தச் சாதனத்தை வைத்திரு",
     "Delete the cloud copy?": "மேல்நிலைப் பிரதியை அழிக்கவா?",
@@ -325,7 +325,6 @@
     "Restored from a backup": "காப்புப்பிரதியிலிருந்து மீட்டெடுக்கப்பட்டது",
     "Resume now": "இப்போது தொடர்",
     "Retrying shortly": "சிறிது நேரத்தில் மீண்டும் முயற்சிக்கிறது",
-    "Rows (v2)": "வரிசைகள் (v2)",
     "Rows, sealed · the server cannot read them": "வரிசைகள், மூடப்பட்டவை · சேவையகத்தால் படிக்க முடியாது",
     "Rules": "விதிகள்",
     "Rules <span class=\"view-hint\">What is counted, and what is not.</span>": "விதிகள் <span class=\"view-hint\">எது கணக்கிடப்படுகிறது, எது இல்லை.</span>",
@@ -440,7 +439,7 @@
     "The phrase is the only key": "சொற்றொடரே ஒரே திறவுகோல்",
     "The remaining hosts were asked recently and had no icon. Try again after a week, or remove the bookmark.": "மீதமுள்ள ஹோஸ்ட்கள் சமீபத்தில் கேட்கப்பட்டன, அவற்றுக்கு ஐகான் இல்லை. ஒரு வாரம் கழித்து மீண்டும் முயற்சிக்கவும், அல்லது புக்மார்க்கை நீக்கவும்.",
     "The rule stops counting it from now on. What was already counted is a separate question — keeping it leaves the visits in the collected list; deleting them removes those rows on this device. Bookmarks in your vault are untouched either way.": "இந்த விதி இனிமேல் அதைக் கணக்கிடுவதை நிறுத்தும். ஏற்கனவே கணக்கிடப்பட்டது தனி விஷயம் — அதை வைத்திருந்தால் வருகைகள் சேகரிக்கப்பட்ட பட்டியலில் இருக்கும்; நீக்கினால் இந்தச் சாதனத்தில் அந்த வரிசைகள் அகலும். எப்படியிருந்தாலும் உங்கள் வால்ட்டில் உள்ள புக்மார்க்குகள் தொடப்படாது.",
-    "The sealed vault, its history, the remembered key and this browser\\u2019s settings for the app are deleted. The phrase is not stored anywhere, so this cannot be undone here.": "மூடப்பட்ட வால்ட், அதன் வரலாறு, நினைவில் வைக்கப்பட்ட விசை மற்றும் இந்த உலாவியின் செயலி அமைப்புகள் அழிக்கப்படும். சொற்றொடர் எங்கும் சேமிக்கப்படவில்லை, எனவே இங்கே இதைச் செயல்தவிர்க்க முடியாது.",
+    "The sealed vault, its history, the remembered key and this browser’s settings for the app are deleted. The phrase is not stored anywhere, so this cannot be undone here.": "மூடப்பட்ட வால்ட், அதன் வரலாறு, நினைவில் வைக்கப்பட்ட விசை மற்றும் இந்த உலாவியின் செயலி அமைப்புகள் அழிக்கப்படும். சொற்றொடர் எங்கும் சேமிக்கப்படவில்லை, எனவே இங்கே இதைச் செயல்தவிர்க்க முடியாது.",
     "The sealed vault, its local history, the remembered key and the settings this page keeps on this device are deleted from this browser. The bookmark list is not recoverable without a backup or the phrase.": "மூடப்பட்ட வால்ட், அதன் உள்ளூர் வரலாறு, நினைவில் வைத்திருக்கும் விசை மற்றும் இந்தப் பக்கம் இந்தச் சாதனத்தில் வைத்திருக்கும் அமைப்புகள் இந்த உலாவியிலிருந்து நீக்கப்படும். காப்புப்பிரதி அல்லது சொற்றொடர் இல்லாமல் புக்மார்க் பட்டியலை மீட்க முடியாது.",
     "The server asked for a pause": "சேவையகம் இடைநிறுத்தம் கேட்டது",
     "The server copy is full.": "சேவையக நகல் நிரம்பியுள்ளது.",
@@ -607,7 +606,6 @@
     "setting matches": "அமைப்பு பொருந்துகிறது",
     "settings match": "அமைப்புகள் பொருந்துகின்றன",
     "signed in · v1": "உள்நுழைந்துள்ளது · v1",
-    "signed in · v2": "உள்நுழைந்துள்ளது · v2",
     "sync off": "ஒத்திசைவு அணைப்பு",
     "sync on": "ஒத்திசைவு இயக்கம்",
     "that backup": "அந்தக் காப்புப்பிரதி",
@@ -625,7 +623,6 @@
     "use": "பயன்பாடு",
     "uses": "பயன்பாடுகள்",
     "v1 blob": "v1 பிளாப்",
-    "v2 rows": "v2 வரிசைகள்",
     "visit": "வருகை",
     "visits": "வருகைகள்",
     "· not saved — the change is in this tab only": "· சேமிக்கப்படவில்லை — மாற்றம் இந்த தாவலில் மட்டுமே உள்ளது",
@@ -633,7 +630,134 @@
     "· stored on this device": "· இந்தச் சாதனத்தில் சேமிக்கப்பட்டுள்ளது",
     "— two parts": "— இரண்டு பகுதிகள்",
     "“Bookmarks — collected links” is installed. It can keep the address of every page this browser opens,": "“புக்மார்க்குகள் — சேகரிக்கப்பட்ட இணைப்புகள்” நிறுவப்பட்டுள்ளது. இது இந்த உலாவி திறக்கும் ஒவ்வொரு பக்கத்தின் முகவரியையும்,",
-    "“Bookmarks — collected links” is installed. It can keep the address of every page this browser opens, and how often you opened it, so the pages you really use are here to keep.": "“புக்மார்க்குகள் — சேகரிக்கப்பட்ட இணைப்புகள்” நிறுவப்பட்டுள்ளது. இது இந்த உலாவி திறக்கும் ஒவ்வொரு பக்கத்தின் முகவரியையும், நீங்கள் அதை எத்தனை முறை திறந்தீர்கள் என்பதையும் வைத்திருக்கும், அதனால் நீங்கள் உண்மையில் பயன்படுத்தும் பக்கங்கள் வைத்திருக்க இங்கே இருக்கும்."
+    "“Bookmarks — collected links” is installed. It can keep the address of every page this browser opens, and how often you opened it, so the pages you really use are here to keep.": "“புக்மார்க்குகள் — சேகரிக்கப்பட்ட இணைப்புகள்” நிறுவப்பட்டுள்ளது. இது இந்த உலாவி திறக்கும் ஒவ்வொரு பக்கத்தின் முகவரியையும், நீங்கள் அதை எத்தனை முறை திறந்தீர்கள் என்பதையும் வைத்திருக்கும், அதனால் நீங்கள் உண்மையில் பயன்படுத்தும் பக்கங்கள் வைத்திருக்க இங்கே இருக்கும்.",
+    "+ Add": "+ சேர்",
+    "Add collected links to the vault automatically": "சேகரிக்கப்பட்ட இணைப்புகளை வால்ட்டில் தானாகச் சேர்",
+    "Allowed: a visit in a private window is counted like any other. To stop, turn off “Allow in private windows” in the browser’s extensions page.": "அனுமதிக்கப்பட்டுள்ளது: தனிப்பட்ட சாளரத்தில் உள்ள வருகை மற்றவை போலவே கணக்கிடப்படும். நிறுத்த, உலாவியின் நீட்டிப்புகள் பக்கத்தில் “தனிப்பட்ட சாளரங்களில் அனுமதி” என்பதை அணைக்கவும்.",
+    "Bring in history": "வரலாற்றைக் கொண்டுவா",
+    "Bring in this browser’s history?": "இந்த உலாவியின் வரலாற்றைக் கொண்டுவரவா?",
+    "Check again": "மீண்டும் சரிபார்",
+    "Checking whether this browser allows the extension in private windows…": "இந்த உலாவி தனிப்பட்ட சாளரங்களில் நீட்டிப்பை அனுமதிக்கிறதா என்று சரிபார்க்கிறது…",
+    "Collect and add to the vault": "சேகரித்து வால்ட்டில் சேர்",
+    "Collect, keep in the browser only": "சேகரி, உலாவியில் மட்டும் வை",
+    "Collection is on. Each new visit is saved in this vault.": "சேகரிப்பு இயக்கத்தில் உள்ளது. ஒவ்வொரு புதிய வருகையும் இந்த வால்ட்டில் சேமிக்கப்படும்.",
+    "Collection is on. Visits stay in this browser until you add them.": "சேகரிப்பு இயக்கத்தில் உள்ளது. நீங்கள் சேர்க்கும் வரை வருகைகள் இந்த உலாவியில் இருக்கும்.",
+    "Daily visits · last month": "தினசரி வருகைகள் · கடந்த மாதம்",
+    "Delete every visit the extension collected on this device. Bookmarks are untouched, and this cannot be undone.": "இந்தச் சாதனத்தில் நீட்டிப்பு சேகரித்த ஒவ்வொரு வருகையையும் நீக்கு. புக்மார்க்குகள் தொடப்படாது; இதை மீட்க முடியாது.",
+    "Domains and subdomains": "டொமைன்கள், துணை டொமைன்கள்",
+    "Domains only": "டொமைன்கள் மட்டும்",
+    "Domains, subdomains and pages": "டொமைன்கள், துணை டொமைன்கள், பக்கங்கள்",
+    "Drag a row to reorder inside its category, or press Alt+↑/↓ on a focused row. This order stays on this device.": "வகைக்குள் வரிசையை மாற்ற ஒரு வரிசையை இழுக்கவும், அல்லது கவனம் உள்ள வரிசையில் Alt+↑/↓ அழுத்தவும். இந்த வரிசை இந்தச் சாதனத்தில் இருக்கும்.",
+    "Drag a row to reorder, or press Alt+↑/↓ on a focused row. This order stays on this device.": "வரிசையை மாற்ற ஒரு வரிசையை இழுக்கவும், அல்லது கவனம் உள்ள வரிசையில் Alt+↑/↓ அழுத்தவும். இந்த வரிசை இந்தச் சாதனத்தில் இருக்கும்.",
+    "Every page in this browser’s history has an address and a time. Bringing them in keeps one row per visit with its moment, with no limit — the same rows a page you open from now on will make.": "இந்த உலாவியின் வரலாற்றில் உள்ள ஒவ்வொரு பக்கத்திற்கும் ஒரு முகவரியும் ஒரு நேரமும் உள்ளன. அவற்றைக் கொண்டுவந்தால் ஒவ்வொரு வருகைக்கும் அதன் நேரத்துடன் ஒரு வரிசை வைக்கப்படும், அளவு வரம்பு இல்லை — இனி நீங்கள் திறக்கும் பக்கமும் அதே வரிசைகளை உருவாக்கும்.",
+    "Every visit and address the extension collected on this device is deleted. Your bookmarks are untouched, and collection keeps running with the settings above.": "இந்தச் சாதனத்தில் நீட்டிப்பு சேகரித்த ஒவ்வொரு வருகையும் முகவரியும் நீக்கப்படும். உங்கள் புக்மார்க்குகள் தொடப்படாது; மேலே உள்ள அமைப்புகளுடன் சேகரிப்பு தொடர்ந்து இயங்கும்.",
+    "Group by category": "வகைப்படி தொகு",
+    "Install steps for Chrome, Brave and Firefox": "Chrome, Brave மற்றும் Firefox-க்கான நிறுவல் படிகள்",
+    "Keep": "வைத்திரு",
+    "Keep the current name": "தற்போதைய பெயரை வைத்திரு",
+    "Kept by the browser extension: one row per visit with its address and time. Automatic add is on — each new visit is saved in this vault while it is open and unlocked. The ⋯ menu on a row can remove it.": "உலாவி நீட்டிப்பால் வைக்கப்படுகிறது: முகவரியும் நேரமும் கொண்ட ஒவ்வொரு வருகைக்கும் ஒரு வரிசை. தானியங்கி சேர்ப்பு இயக்கத்தில் உள்ளது — வால்ட் திறந்து பூட்டவிழ்க்கப்பட்டிருக்கும்போது ஒவ்வொரு புதிய வருகையும் இங்கே சேமிக்கப்படும். வரிசையின் ⋯ பட்டியல் அதை நீக்கும்.",
+    "Kept by the browser extension: one row per visit with its address and time. Visits stay in this browser until you add them. The ⋯ menu on a row can remove it.": "உலாவி நீட்டிப்பால் வைக்கப்படுகிறது: முகவரியும் நேரமும் கொண்ட ஒவ்வொரு வருகைக்கும் ஒரு வரிசை. நீங்கள் சேர்க்கும் வரை வருகைகள் இந்த உலாவியில் இருக்கும். வரிசையின் ⋯ பட்டியல் அதை நீக்கும்.",
+    "Merged with the newer copy another tab saved.": "மற்றொரு தாவல் சேமித்த புதிய பிரதியுடன் இணைக்கப்பட்டது.",
+    "Move to a local server…": "உள்ளூர் சேவையகத்திற்கு நகர்த்து…",
+    "Movers vs usual": "வழக்கத்திற்கு எதிரான மாற்றங்கள்",
+    "No bookmark in this category.": "இந்த வகையில் புக்மார்க் இல்லை.",
+    "No bookmarks in that file.": "அந்தக் கோப்பில் புக்மார்க்குகள் இல்லை.",
+    "No category": "வகை இல்லை",
+    "No collected links were in that file.": "அந்தக் கோப்பில் சேகரிக்கப்பட்ட இணைப்புகள் எதுவும் இல்லை.",
+    "No visits in the last month.": "கடந்த மாதத்தில் வருகைகள் இல்லை.",
+    "No visits yet. Charts appear here once the extension records a page load; everything stays on this device.": "இன்னும் வருகைகள் இல்லை. நீட்டிப்பு ஒரு பக்கத்தை ஏற்றுவதைப் பதிவு செய்ததும் வரைபடங்கள் இங்கே தோன்றும்; எல்லாம் இந்தச் சாதனத்திலேயே இருக்கும்.",
+    "Not counted. Allow this extension in private windows in the browser’s extensions page to count them.": "கணக்கிடப்படவில்லை. அவற்றைக் கணக்கிட, உலாவியின் நீட்டிப்புகள் பக்கத்தில் இந்த நீட்டிப்பை தனிப்பட்ட சாளரங்களில் அனுமதிக்கவும்.",
+    "Not counted. To count private-window visits, allow this extension in private windows in the browser’s extensions page (brave://extensions → Details), then reload this page.": "கணக்கிடப்படவில்லை. தனிப்பட்ட சாளர வருகைகளைக் கணக்கிட, உலாவியின் நீட்டிப்புகள் பக்கத்தில் (brave://extensions → Details) இந்த நீட்டிப்பை தனிப்பட்ட சாளரங்களில் அனுமதித்து, பின்னர் இந்தப் பக்கத்தை மீண்டும் ஏற்றவும்.",
+    "Nothing moved much this week.": "இந்த வாரம் பெரிய மாற்றங்கள் எதுவும் இல்லை.",
+    "Nothing old enough to resurface yet.": "மீண்டும் மேலே வரும் அளவுக்குப் பழையது இன்னும் இல்லை.",
+    "Nothing unsaved is reopened often enough yet.": "சேமிக்கப்படாதவற்றில் அடிக்கடி மீண்டும் திறக்கப்படுவது இன்னும் இல்லை.",
+    "Open brave://extensions (or chrome://extensions) and turn on “Allow in private windows”.": "brave://extensions (அல்லது chrome://extensions) ஐத் திறந்து “தனிப்பட்ட சாளரங்களில் அனுமதி” என்பதை இயக்கவும்.",
+    "Private windows": "தனிப்பட்ட சாளரங்கள்",
+    "Private windows are allowed for this extension.": "இந்த நீட்டிப்பிற்கு தனிப்பட்ட சாளரங்கள் அனுமதிக்கப்பட்டுள்ளன.",
+    "Private windows are counted only if you allow the extension in private windows in the browser’s own extensions page.": "உலாவியின் சொந்த நீட்டிப்புகள் பக்கத்தில் நீட்டிப்பை தனிப்பட்ட சாளரங்களில் அனுமதித்தால் மட்டுமே தனிப்பட்ட சாளரங்கள் கணக்கிடப்படும்.",
+    "Profiles · last month": "சுயவிவரங்கள் · கடந்த மாதம்",
+    "Rediscover": "மீண்டும் கண்டுபிடி",
+    "Run the app on this machine and sync browser profiles through it, with no hosted copy.": "செயலியை இந்தக் கணினியில் இயக்கி, ஹோஸ்ட் செய்யப்பட்ட நகல் இல்லாமல் உலாவி சுயவிவரங்களை அதன் வழியாக ஒத்திசைக்கவும்.",
+    "Save future visits in this vault?": "வருங்கால வருகைகளை இந்த வால்ட்டில் சேமிக்கவா?",
+    "Set up collection": "சேகரிப்பை அமை",
+    "Show collected links as": "சேகரிக்கப்பட்ட இணைப்புகளை இவ்வாறு காட்டு",
+    "Sites by time of day": "நாளின் நேரப்படி தளங்கள்",
+    "Skip for now": "இப்போதைக்கு விடு",
+    "That collected link is already here.": "அந்தச் சேகரிக்கப்பட்ட இணைப்பு ஏற்கனவே இங்கே உள்ளது.",
+    "The app and the copy it syncs to are both on this machine.": "செயலியும் அது ஒத்திசைக்கும் பிரதியும் இந்தக் கணினியிலேயே உள்ளன.",
+    "The chart renderer did not load. Reload the page.": "வரைபட வரைவி ஏற்றப்படவில்லை. பக்கத்தை மீண்டும் ஏற்றவும்.",
+    "The companion extension “Bookmarks — collected links” keeps one row per visit: the address of the page and the moment it opened. It stays on this device.": "துணை நீட்டிப்பு “Bookmarks — collected links” ஒவ்வொரு வருகைக்கும் ஒரு வரிசை வைத்திருக்கும்: பக்கத்தின் முகவரி, அது திறந்த நேரம். இது இந்தச் சாதனத்திலேயே இருக்கும்.",
+    "The extension asks for the history permission on its own page, once.": "நீட்டிப்பு தனது சொந்தப் பக்கத்தில் வரலாற்று அனுமதியை ஒரு முறை கேட்கும்.",
+    "The extension in this browser is older than this page — update it from the releases page, then reload.": "இந்த உலாவியில் உள்ள நீட்டிப்பு இந்தப் பக்கத்தை விடப் பழையது — வெளியீட்டுப் பக்கத்திலிருந்து அதைப் புதுப்பித்து, பின்னர் மீண்டும் ஏற்றவும்.",
+    "This is a local server": "இது உள்ளூர் சேவையகம்",
+    "Top sites this week": "இந்த வாரத்தின் முக்கிய தளங்கள்",
+    "Unencrypted. Bookmarks, settings and collected links, readable by anyone who has the file.": "மறையாக்கம் இல்லை. புக்மார்க்குகள், அமைப்புகள், சேகரிக்கப்பட்ட இணைப்புகள் — கோப்பு யாரிடம் இருந்தாலும் படிக்கலாம்.",
+    "Use": "பயன்படுத்து",
+    "Use the new site name": "புதிய தளப் பெயரைப் பயன்படுத்து",
+    "When the vault is open and unlocked, a new visit is saved here straight away instead of waiting in the browser’s buffer.": "வால்ட் திறந்து பூட்டவிழ்க்கப்பட்டிருக்கும்போது, புதிய வருகை உலாவியின் இடையகத்தில் காத்திருக்காமல் உடனே இங்கே சேமிக்கப்படும்.",
+    "When you browse": "நீங்கள் உலாவும் நேரம்",
+    "While this vault is open and unlocked, each new page you open can be saved here straight away with its time. With automatic add off, new visits stay in this browser until you add them.": "இந்த வால்ட் திறந்து பூட்டவிழ்க்கப்பட்டிருக்கும்போது, நீங்கள் திறக்கும் ஒவ்வொரு புதிய பக்கமும் அதன் நேரத்துடன் உடனே இங்கே சேமிக்கப்படும். தானியங்கி சேர்ப்பு அணைக்கப்பட்டிருந்தால், புதிய வருகைகள் நீங்கள் சேர்க்கும் வரை இந்த உலாவியில் இருக்கும்.",
+    "Worth saving": "சேமிக்கத் தகுந்தவை",
+    "last week": "கடந்த வாரம்",
+    "link": "இணைப்பு",
+    "links": "இணைப்புகள்",
+    "page": "பக்கம்",
+    "pages": "பக்கங்கள்",
+    "this week": "இந்த வாரம்",
+    "visits this week": "இந்த வாரம் வருகைகள்",
+    "your first week": "உங்கள் முதல் வாரம்",
+    "· this device": " · இந்தச் சாதனம்",
+    "<a href=\"/docs/start\">Read the guide</a> — what the vault keeps, and what it does not. <a href=\"/usage/\">How usage is counted</a>.": "<a href=\"/docs/start\">வழிகாட்டியைப் படியுங்கள்</a> — வால்ட் எதை வைத்திருக்கிறது, எதை வைத்திருக்கவில்லை. <a href=\"/usage/\">பயன்பாடு எவ்வாறு கணக்கிடப்படுகிறது</a>.",
+    "Kept by the browser extension: one row per visit with its address and time. Visits stay in this browser until you add them. The <strong>⋯</strong> menu on a row can remove it.": "உலாவி நீட்டிப்பால் வைக்கப்படுகிறது: முகவரியும் நேரமும் கொண்ட ஒவ்வொரு வருகைக்கும் ஒரு வரிசை. நீங்கள் சேர்க்கும் வரை வருகைகள் இந்த உலாவியில் இருக்கும். வரிசையின் <strong>⋯</strong> பட்டியல் அதை நீக்கும்.",
+    "Show": "காட்டு",
+    "Manual": "கையேடு",
+    "Filter by category": "வகைப்படி வடிகட்டு",
+    "Insights": "பார்வைகள்",
+    "Computed on this device from your visits": "உங்கள் வருகைகளிலிருந்து இந்தச் சாதனத்திலேயே கணக்கிடப்பட்டது",
+    "That backup’s collected history could not be opened. Nothing was changed on this device.": "அந்தக் காப்புப்பிரதியின் சேகரிக்கப்பட்ட வரலாற்றைத் திறக்க முடியவில்லை. இந்தச் சாதனத்தில் எதுவும் மாற்றப்படவில்லை.",
+    "count": "எண்ணிக்கை",
+    "counts": "எண்ணிக்கைகள்",
+    "A backup file is the only copy if something goes wrong.": "ஏதாவது தவறு நடந்தால் காப்புப்பிரதிக் கோப்பே ஒரே நகல்.",
+    "Back up before migrating": "இடம்பெயர்வதற்கு முன் காப்புப்பிரதி எடு",
+    "Bookmarks, names, categories, settings, your phrase and sync stay as they are. No account is created or changed.": "புக்மார்க்குகள், பெயர்கள், வகைகள், அமைப்புகள், உங்கள் சொற்றொடர் மற்றும் ஒத்திசைவு அப்படியே இருக்கும். கணக்கு எதுவும் புதிதாக உருவாக்கப்படவோ மாற்றப்படவோ இல்லை.",
+    "Check the file you saved. It is read on this device and nothing is uploaded.": "நீங்கள் சேமித்த கோப்பைச் சரிபார். அது இந்தச் சாதனத்திலேயே படிக்கப்படும்; எதுவும் பதிவேற்றப்படாது.",
+    "Check your backup file": "உங்கள் காப்புப்பிரதிக் கோப்பைச் சரிபார்",
+    "Checking the backup file…": "காப்புப்பிரதிக் கோப்பு சரிபார்க்கப்படுகிறது…",
+    "Choose backup file": "காப்புப்பிரதிக் கோப்பைத் தேர்ந்தெடு",
+    "Continue to verify": "சரிபார்க்க தொடரவும்",
+    "Download one backup file before changing anything. Both choices carry this browser profile’s vault and collected history: the visit log, earlier counts and any rows the extension holds.": "எதையும் மாற்றுவதற்கு முன் ஒரு காப்புப்பிரதிக் கோப்பைப் பதிவிறக்கவும். இரண்டு விருப்பங்களுமே இந்த உலாவி சுயவிவரத்தின் வால்ட்டையும் சேகரிக்கப்பட்ட வரலாற்றையும் கொண்டு செல்லும்: வருகைப் பதிவு, முந்தைய எண்ணிக்கைகள் மற்றும் நீட்டிப்பு வைத்திருக்கும் வரிசைகள்.",
+    "Download plain text backup": "எளிய உரை காப்புப்பிரதியைப் பதிவிறக்கு",
+    "Download sealed backup": "மூடப்பட்ட காப்புப்பிரதியைப் பதிவிறக்கு",
+    "I have saved this backup file": "இந்தக் காப்புப்பிரதிக் கோப்பைச் சேமித்துவிட்டேன்",
+    "Migrate now": "இப்போது இடம்பெயர்",
+    "Migrate this vault?": "இந்த வால்ட்டை இடம்பெயர்க்கவா?",
+    "Migrating…": "இடம்பெயர்க்கப்படுகிறது…",
+    "Migration complete": "இடம்பெயர்வு முடிந்தது",
+    "Migration failed": "இடம்பெயர்வு தோல்வியடைந்தது",
+    "No backup downloaded yet.": "இன்னும் காப்புப்பிரதி பதிவிறக்கப்படவில்லை.",
+    "Nothing in your vault was replaced, and your backup file is untouched.": "உங்கள் வால்ட்டில் எதுவும் மாற்றப்படவில்லை; உங்கள் காப்புப்பிரதிக் கோப்பும் தொடப்படவில்லை.",
+    "Open vault": "வால்ட்டைத் திற",
+    "Other browser profiles keep their own collected history. Open this page in each profile to back it up and migrate it.": "மற்ற உலாவி சுயவிவரங்கள் தங்கள் சொந்தச் சேகரிக்கப்பட்ட வரலாற்றை வைத்திருக்கும். ஒவ்வொரு சுயவிவரத்திலும் இந்தப் பக்கத்தைத் திறந்து காப்புப்பிரதி எடுத்து இடம்பெயர்க்கவும்.",
+    "Start fresh from backup": "காப்புப்பிரதியிலிருந்து புதிதாகத் தொடங்கு",
+    "Stay locked": "பூட்டியே வை",
+    "That backup could not be checked. Try choosing it again.": "அந்தக் காப்புப்பிரதியைச் சரிபார்க்க முடியவில்லை. மீண்டும் தேர்ந்தெடுத்துப் பாருங்கள்.",
+    "That backup could not be opened with this vault’s phrase.": "இந்த வால்ட்டின் சொற்றொடரால் அந்தக் காப்புப்பிரதியைத் திறக்க முடியவில்லை.",
+    "That file is not a backup this page can read.": "அந்தக் கோப்பு இந்தப் பக்கம் படிக்கக்கூடிய காப்புப்பிரதி அல்ல.",
+    "That file is not a profile backup made here.": "அந்தக் கோப்பு இங்கே உருவாக்கப்பட்ட சுயவிவரக் காப்புப்பிரதி அல்ல.",
+    "The old visit history could not be verified after writing. Nothing in your vault was replaced.": "எழுதிய பிறகு பழைய வருகை வரலாற்றைச் சரிபார்க்க முடியவில்லை. உங்கள் வால்ட்டில் எதுவும் மாற்றப்படவில்லை.",
+    "The saved counts could not be verified after writing. Nothing in your vault was replaced.": "எழுதிய பிறகு சேமிக்கப்பட்ட எண்ணிக்கைகளைச் சரிபார்க்க முடியவில்லை. உங்கள் வால்ட்டில் எதுவும் மாற்றப்படவில்லை.",
+    "The saved counts could not be written to this device. Nothing in your vault was replaced.": "சேமிக்கப்பட்ட எண்ணிக்கைகளை இந்தச் சாதனத்தில் எழுத முடியவில்லை. உங்கள் வால்ட்டில் எதுவும் மாற்றப்படவில்லை.",
+    "The vault in this file does not match the vault on this device. Download a fresh backup and choose it again.": "இந்தக் கோப்பில் உள்ள வால்ட் இந்தச் சாதனத்தில் உள்ள வால்ட்டுடன் பொருந்தவில்லை. புதிய காப்புப்பிரதியைப் பதிவிறக்கி மீண்டும் தேர்ந்தெடுக்கவும்.",
+    "This device has collected new history since the backup was verified. Nothing was replaced; download a fresh backup and verify it again.": "காப்புப்பிரதி சரிபார்க்கப்பட்ட பிறகு இந்தச் சாதனம் புதிய வரலாற்றைச் சேகரித்துள்ளது. எதுவும் மாற்றப்படவில்லை; புதிய காப்புப்பிரதியைப் பதிவிறக்கி மீண்டும் சரிபார்க்கவும்.",
+    "This vault was written by an older version. Look at what will move, keep a backup, then migrate.": "இந்த வால்ட் பழைய பதிப்பால் எழுதப்பட்டது. எது நகரும் என்று பார்த்து, காப்புப்பிரதி எடுத்து, பின்னர் இடம்பெயர்க்கவும்.",
+    "Try again": "மீண்டும் முயற்சி",
+    "Your vault, phrase, account and sync were not changed. The backup file is yours to keep.": "உங்கள் வால்ட், சொற்றொடர், கணக்கு மற்றும் ஒத்திசைவு மாற்றப்படவில்லை. காப்புப்பிரதிக் கோப்பு உங்களிடம் இருக்கிறது.",
+    "that backup carries no collected history": "அந்தக் காப்புப்பிரதியில் சேகரிக்கப்பட்ட வரலாறு இல்லை",
+    "An older copy is on the server": "சேவையகத்தில் பழைய நகல் ஒன்று உள்ளது",
+    "If another browser is signed in to this vault, update it before making changes there. An older build does not show these earlier counts.": "இந்த வால்ட்டில் வேறு உலாவி உள்நுழைந்திருந்தால், அங்கே மாற்றங்கள் செய்வதற்கு முன் அதைப் புதுப்பிக்கவும். பழைய பதிப்பு இந்த முந்தைய எண்ணிக்கைகளைக் காட்டாது.",
+    "The older backup’s saved counts were kept as earlier visits.": "பழைய காப்புப்பிரதியின் சேமிக்கப்பட்ட எண்ணிக்கைகள் முந்தைய வருகைகளாக வைக்கப்பட்டன.",
+    "Delete bookmarks to make room, or ask the operator to raise this vault\\'s limit. Icons are not in the server copy. This change is saved on this device; the cloud copy is not updated.": "இடம் உருவாக்கப் புக்மார்க்குகளை நீக்கவும், அல்லது இந்த வால்ட்டின் வரம்பை உயர்த்த ஆபரேட்டரைக் கேட்கவும். சின்னங்கள் சேவையக நகலில் இல்லை. இந்த மாற்றம் இந்தச் சாதனத்தில் சேமிக்கப்பட்டது; மேக நகல் புதுப்பிக்கப்படவில்லை.",
+    "The sealed vault, its history, the remembered key and this browser\\u2019s settings for the app are deleted. The phrase is not stored anywhere, so this cannot be undone here.": "மூடப்பட்ட வால்ட், அதன் வரலாறு, நினைவில் வைக்கப்பட்ட விசை மற்றும் இந்த உலாவியின் செயலி அமைப்புகள் அழிக்கப்படும். சொற்றொடர் எங்கும் சேமிக்கப்படவில்லை, எனவே இங்கே இதைச் செயல்தவிர்க்க முடியாது."
   },
   "templates": {
     "${dropped} could not be read and ${dropped === 1 ? 'was' : 'were'} left out.": {
@@ -1190,6 +1314,136 @@
     },
     "all ${stored} stored icon${stored === 1 ? '' : 's'}": {
       "fmt": "சேமிக்கப்பட்ட அனைத்து {0} சின்னங்களையும்"
+    },
+    "${collected.length} collected links were not restored — install the extension, then import the file again.": {
+      "fmt": " {0} சேகரிக்கப்பட்ட இணைப்புகள் மீட்டெடுக்கப்படவில்லை — நீட்டிப்பை நிறுவி, பின்னர் கோப்பை மீண்டும் இறக்குமதி செய்யவும்."
+    },
+    "${collected.length} collected links were not restored — update the extension, then import the file again.": {
+      "fmt": " {0} சேகரிக்கப்பட்ட இணைப்புகள் மீட்டெடுக்கப்படவில்லை — நீட்டிப்பைப் புதுப்பித்து, பின்னர் கோப்பை மீண்டும் இறக்குமதி செய்யவும்."
+    },
+    "${counts.skipped} could not be read.": {
+      "fmt": " {0} படிக்க முடியவில்லை."
+    },
+    "${duplicate} already here.": {
+      "fmt": " {0} ஏற்கனவே இங்கே உள்ளது."
+    },
+    "${hostname} calls itself “${label}”.": {
+      "fmt": "{0} தன்னை “{1}” என்று அழைக்கிறது."
+    },
+    "Added ${added} ${added === 1 ? 'page' : 'pages'} to the vault.": {
+      "fmt": "வால்ட்டில் {0} {1} சேர்க்கப்பட்டது.",
+      "values": {
+        "1": {
+          "page": "பக்கம்",
+          "pages": "பக்கங்கள்"
+        }
+      }
+    },
+    "Create “${query}”": {
+      "fmt": "“{0}” உருவாக்கு"
+    },
+    "Earlier visits, counted before per-visit history: ${visits} across ${addresses}. They have no per-visit time and are not part of the rows or insights below.": {
+      "fmt": "முந்தைய வருகைகள், ஒவ்வொரு வருகை வரலாற்றுக்கும் முன் கணக்கிடப்பட்டவை: {1} முழுவதும் {0}. அவற்றுக்கு ஒவ்வொரு வருகை நேரமும் இல்லை; கீழே உள்ள வரிசைகளிலோ பார்வைகளிலோ அவை சேராது."
+    },
+    "Early days — ${activeDays28} of 14 active days of history. Deltas and routines sharpen as more visits accumulate.": {
+      "fmt": "ஆரம்ப நாட்கள் — வரலாற்றின் 14 செயலில் உள்ள நாட்களில் {0}. வருகைகள் கூடக் கூட மாற்றங்களும் வழக்கங்களும் தெளிவாகும்."
+    },
+    "It also holds ${collected.length} collected ${collected.length === 1 ? 'link' : 'links'}. They go back to the collected list, not the vault.": {
+      "fmt": "அதில் {0} சேகரிக்கப்பட்ட {1} உள்ளன. அவை வால்ட்டுக்கு அல்ல, சேகரிக்கப்பட்ட பட்டியலுக்கே திரும்பும்.",
+      "values": {
+        "1": {
+          "link": "இணைப்பு",
+          "links": "இணைப்புகள்"
+        }
+      }
+    },
+    "Restored ${accepted} collected ${accepted === 1 ? 'link' : 'links'}.": {
+      "fmt": " {0} சேகரிக்கப்பட்ட {1} மீட்டெடுக்கப்பட்டன.",
+      "values": {
+        "1": {
+          "link": "இணைப்பு",
+          "links": "இணைப்புகள்"
+        }
+      }
+    },
+    "That address is already kept as “${labelOf(existing)}”.": {
+      "fmt": "அந்த முகவரி ஏற்கனவே “{0}” என்கிற பெயரில் வைக்கப்பட்டுள்ளது."
+    },
+    "That file holds ${collected.length} collected ${collected.length === 1 ? 'link' : 'links'} and no bookmarks.": {
+      "fmt": "அந்தக் கோப்பில் {0} சேகரிக்கப்பட்ட {1} மட்டுமே உள்ளன, புக்மார்க்குகள் இல்லை.",
+      "values": {
+        "1": {
+          "link": "இணைப்பு",
+          "links": "இணைப்புகள்"
+        }
+      }
+    },
+    "Those ${duplicate} collected links are already here.": {
+      "fmt": "அந்த {0} சேகரிக்கப்பட்ட இணைப்புகளும் ஏற்கனவே இங்கே உள்ளன."
+    },
+    "It also holds ${historyVisits} collected ${historyVisits === 1 ? 'visit' : 'visits'} and ${historyEarlier} earlier ${historyEarlier === 1 ? 'count' : 'counts'}. They go back to the collected list, not the vault.": {
+      "fmt": "அதில் {0} சேகரிக்கப்பட்ட {1} மற்றும் {2} முந்தைய {3} உள்ளன. அவை வால்ட்டுக்கு அல்ல, சேகரிக்கப்பட்ட பட்டியலுக்கே திரும்பும்.",
+      "values": {
+        "1": {
+          "visit": "வருகை",
+          "visits": "வருகைகள்"
+        },
+        "3": {
+          "count": "எண்ணிக்கை",
+          "counts": "எண்ணிக்கைகள்"
+        }
+      }
+    },
+    "Restored ${count} collected visits.": {
+      "fmt": "{0} சேகரிக்கப்பட்ட வருகைகள் மீட்டெடுக்கப்பட்டன."
+    },
+    "Restored ${count} earlier counts.": {
+      "fmt": "{0} முந்தைய எண்ணிக்கைகள் மீட்டெடுக்கப்பட்டன."
+    },
+    "That file holds ${fileCollected} collected ${fileCollected === 1 ? 'link' : 'links'} and no bookmarks.": {
+      "fmt": "அந்தக் கோப்பில் {0} சேகரிக்கப்பட்ட {1} மட்டுமே உள்ளன, புக்மார்க்கங்கள் இல்லை.",
+      "values": {
+        "1": {
+          "link": "இணைப்பு",
+          "links": "இணைப்புகள்"
+        }
+      }
+    },
+    "${count} bookmarks carry saved counts (${uses} uses). Those counts become earlier-visit totals per address; no visit times are made up.": {
+      "fmt": "{0} புக்மார்க்குகள் சேமிக்கப்பட்ட எண்ணிக்கைகளைக் கொண்டுள்ளன ({1} பயன்பாடுகள்). அவை முகவரிக்கு ஒன்றாக முந்தைய வருகை எண்ணிக்கைகளாக மாறும்; வருகை நேரங்கள் எதுவும் கற்பனையாக உருவாக்கப்படாது."
+    },
+    "${count} rows from the old visit database move into this device’s visit log.": {
+      "fmt": "பழைய வருகை தரவுத்தளத்திலிருந்து {0} வரிசைகள் இந்தச் சாதனத்தின் வருகைப் பதிவுக்கு நகரும்."
+    },
+    "Backup matches this vault (${bookmarks} bookmarks) and this profile’s collected history (${visits} visits, ${earlier} earlier counts).": {
+      "fmt": "காப்புப்பிரதி இந்த வால்ட்டுடன் ({0} புக்மார்க்குகள்) மற்றும் இந்தச் சுயவிவரத்தின் சேகரிக்கப்பட்ட வரலாற்றுடன் ({1} வருகைகள், {2} முந்தைய எண்ணிக்கைகள்) பொருந்துகிறது."
+    },
+    "Could not write the backup: ${reason}": {
+      "fmt": "காப்புப்பிரதியை எழுத முடியவில்லை: {0}"
+    },
+    "Folded ${visits} rows from the old visit database into the visit log.": {
+      "fmt": "பழைய வருகை தரவுத்தளத்திலிருந்து {0} வரிசைகள் வருகைப் பதிவில் இணைக்கப்பட்டன."
+    },
+    "Migration failed: ${reason}": {
+      "fmt": "இடம்பெயர்வு தோல்வியடைந்தது: {0}"
+    },
+    "Moved ${uses} earlier counts across ${bookmarks} bookmarks into earlier-visit totals.": {
+      "fmt": "{1} புக்மார்க்குகளுக்கான {0} முந்தைய எண்ணிக்கைகள் முந்தைய வருகை எண்ணிக்கைகளாக நகர்த்தப்பட்டன."
+    },
+    "Saved ${name}. It is encrypted with your phrase and carries this vault and this profile’s collected history.": {
+      "fmt": "{0} சேமிக்கப்பட்டது. இது உங்கள் சொற்றொடரால் மறையாக்கப்பட்டு, இந்த வால்ட்டையும் இந்தச் சுயவிவரத்தின் சேகரிக்கப்பட்ட வரலாற்றையும் கொண்டுள்ளது."
+    },
+    "Saved ${name}. It is not encrypted; anyone who opens it can read it. It carries this vault and this profile’s collected history.": {
+      "fmt": "{0} சேமிக்கப்பட்டது. இது மறையாக்கப்படவில்லை; திறக்கும் யாரும் படிக்கலாம். இது இந்த வால்ட்டையும் இந்தச் சுயவிவரத்தின் சேகரிக்கப்பட்ட வரலாற்றையும் கொண்டுள்ளது."
+    },
+    "Starting fresh from the backup failed: ${reason}": {
+      "fmt": "காப்புப்பிரதியிலிருந்து புதிதாகத் தொடங்குவது தோல்வியடைந்தது: {0}"
+    },
+    "The collected history in this file does not match this device (${missing} supplied here, ${added} new since the file was written). Download a fresh backup and choose it again.": {
+      "fmt": "இந்தக் கோப்பில் உள்ள சேகரிக்கப்பட்ட வரலாறு இந்தச் சாதனத்துடன் பொருந்தவில்லை (இங்கே {0} வழங்கப்பட்டுள்ளன, கோப்பு எழுதப்பட்ட பிறகு {1} புதியவை). புதிய காப்புப்பிரதியைப் பதிவிறக்கி மீண்டும் தேர்ந்தெடுக்கவும்."
+    },
+    "The server copy carried saved counts on ${count} bookmarks from an older version. Those counts were kept as earlier-visit totals on this device and written back in the new shape.": {
+      "fmt": "பழைய பதிப்பிலிருந்து சேவையக நகலில் {0} புக்மார்க்குகளில் சேமிக்கப்பட்ட எண்ணிக்கைகள் இருந்தன. அவை இந்தச் சாதனத்தில் முந்தைய வருகை எண்ணிக்கைகளாக வைக்கப்பட்டு, புதிய வடிவில் திரும்ப எழுதப்பட்டன."
     }
   }
 }

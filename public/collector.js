@@ -13,14 +13,14 @@
 
 export const BRIDGE_SOURCE = 'bookmarks-collector';
 export const PAGE_SOURCE = 'bookmarks-page';
-export const BRIDGE_VERSION = 2;
+export const BRIDGE_VERSION = 3;
 
 /* Long enough for a waking service worker, short enough that a page with no extension does not sit waiting. */
 export const REPLY_TIMEOUT_MS = 1200;
 
 /** A reply as the rest of the page reads it: a snapshot, a count, or nothing. */
 export function isSnapshot(reply) {
-  return Boolean(reply) && reply.ok === true && Array.isArray(reply.items) && Boolean(reply.policy);
+  return Boolean(reply) && reply.ok === true && Array.isArray(reply.visits) && Boolean(reply.policy);
 }
 
 /**
@@ -98,12 +98,13 @@ export function createBridge({ window: host = window, timeout = REPLY_TIMEOUT_MS
   return {
     hello: () => send('hello'),
     request: () => send('request'),
-    promote: (urls) => send('promote', urls),
     dismiss: (urls) => send('dismiss', urls),
-    exclude: (entries, { keep = false } = {}) => send('exclude', { entries, keep }),
     clear: () => send('clear'),
     setPolicy: (policy) => send('policy', policy),
     importHistory: (options) => send('import-history', options),
+    backup: () => send('backup'),
+    restore: (items) => send('restore', items),
+    ack: (keys) => send('ack', keys),
     incognito: () => send('incognito'),
 
     /** Whether the last thing the extension said came from another version of the bridge. */

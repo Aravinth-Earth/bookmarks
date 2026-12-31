@@ -15,7 +15,7 @@ with enough browsing to fold (a day is plenty), the extension loaded unpacked, a
 ## 2. Granting it
 
 5. On the import tab, press **Allow history and import** and accept the browser's prompt.
-6. Expect: *N addresses brought in* with the merge, exclusion, cap and unreadable counts that apply.
+6. Expect: *N addresses brought in* with the merge, skip and unreadable counts that apply.
 7. Back in the vault (no reload needed), the collected section fills within a few seconds.
 
 ## 3. Refusing it

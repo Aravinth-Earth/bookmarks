@@ -38,8 +38,37 @@ const snapshot = {
   ok: true,
   version: BRIDGE_VERSION,
   policy: { enabled: true },
-  items: [{ url: 'https://a.example/', host: 'a.example', visits: 2 }]
+  visits: [{ url: 'https://a.example/', visitedMs: 1 }],
+  legacy: []
 };
+
+test('backup and restore use their own bridge messages', async () => {
+  const { host, posted, deliver } = fakeWindow();
+  const bridge = createBridge({ window: host });
+
+  const backup = bridge.backup();
+  assert.equal(posted[0].type, 'backup');
+  const rows = snapshot.visits;
+  deliver(answer(posted[0].id, { ok: true, items: rows }));
+  assert.deepEqual(await backup, { ok: true, items: rows });
+
+  const restore = bridge.restore(rows);
+  assert.equal(posted[1].type, 'restore');
+  assert.deepEqual(posted[1].payload, rows);
+  deliver(answer(posted[1].id, { ok: true, counts: { added: 1, merged: 0, skipped: 0 } }));
+  assert.deepEqual(await restore, { ok: true, counts: { added: 1, merged: 0, skipped: 0 } });
+});
+
+test('ack posts its own bridge message with the sequence list', async () => {
+  const { host, posted, deliver } = fakeWindow();
+  const bridge = createBridge({ window: host });
+
+  const pending = bridge.ack([1, 2]);
+  assert.equal(posted[0].type, 'ack');
+  assert.deepEqual(posted[0].payload, [1, 2]);
+  deliver(answer(posted[0].id, { ok: true, removed: 2 }));
+  assert.deepEqual(await pending, { ok: true, removed: 2 });
+});
 
 test('a request is answered by whatever the extension replies with', async () => {
   const { host, posted, deliver } = fakeWindow();
@@ -91,7 +120,8 @@ test('a reply is used only when it is actually a snapshot', () => {
   assert.equal(isSnapshot(snapshot), true);
   assert.equal(isSnapshot(null), false);
   assert.equal(isSnapshot({ error: 'refused' }), false);
-  assert.equal(isSnapshot({ ok: true, policy: {}, items: 'nope' }), false);
+  assert.equal(isSnapshot({ ok: true, policy: {}, visits: 'nope' }), false);
+  assert.equal(isSnapshot({ ok: true, policy: {}, items: [] }), false, 'an old snapshot shape is not one');
 });
 
 test('an answer that arrives after the wait asks again instead of being dropped', async () => {

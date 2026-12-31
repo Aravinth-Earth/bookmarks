@@ -2,7 +2,8 @@
  * The guide is served by the app, from one template.
  *
  * It is the one part of this origin that search engines may index, and the one part a person can read without a vault.
- * These are the pure pieces: which paths exist, and that every page comes out with its title, its nav and no script.
+ * These are the pure pieces: which paths exist, and that every page comes out with its title, its nav and only its
+ * two named scripts.
  */
 
 import test from 'node:test';
@@ -33,18 +34,28 @@ test('the index lists every page', () => {
   assert.equal(page.canonical, '/docs');
 });
 
-test('each page is one article with the nav and no script', () => {
+test('each page is one article with the nav and only its two named scripts', () => {
+  /* Allowlist, not a count: the first-party collector is the one named exception to the old one-script rule. */
+  const assertScripts = (html, label) => {
+    const scripts = [...html.matchAll(/<script\b([^>]*)>/gi)].map((tag) => tag[1]);
+    assert.equal(scripts.length, 2, `${label} carries the filter and the collector only`);
+    assert.deepEqual(
+      scripts.map((attrs) => attrs.match(/\bsrc="([^"]+)"/)?.[1] ?? null).sort(),
+      ['/docs/docs.js', '/e.js'],
+      `${label} loads no third-party, stray or inline script`
+    );
+  };
+
   for (const entry of DOCS_PAGES) {
     const page = docsPage(`/docs/${entry.slug}`);
     assert.ok(page, entry.slug);
     assert.match(page.html, /<h1>/);
     assert.match(page.html, new RegExp(`<title>${entry.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} ·`));
     assert.match(page.html, /href="\/docs\/docs\.css"/);
-    /* One script, the contents filter; a second one is how a reading page starts becoming an app. */
-    assert.equal((page.html.match(/<script/gi) ?? []).length, 1, 'the guide carries one script');
-    assert.match(page.html, /src="\/docs\/docs\.js"/);
+    assertScripts(page.html, entry.slug);
     assert.equal(page.canonical, `/docs/${entry.slug}`);
   }
+  assertScripts(docsPage('/docs').html, 'guide index');
 });
 
 test('a page carries its place in the guide and an index of its own sections', () => {
@@ -108,7 +119,10 @@ test('the wide legal table keeps its columns and scrolls instead of squeezing th
   );
 
   const page = legalPage('/legal/privacy/');
-  assert.match(page.html, /<div class="table-wrap"><table>/, 'the table sits in its own scroller');
+  assert.match(page.html, /<div class="table-wrap"[^>]*><table>/, 'the table sits in its own scroller');
+  // A scroller with no focusable child cannot be scrolled from the keyboard,
+  // so the wrapper is a named region and a tab stop (WCAG 2.1.1).
+  assert.match(page.html, /<div class="table-wrap" tabindex="0" role="region"/, 'the scroller is keyboard reachable');
 });
 
 test('the about index says that it continues sideways on a phone', async () => {
@@ -184,4 +198,29 @@ test('the releases page names the build and points at its GitHub release', async
   assert.match(page.html, new RegExp(EXTENSION_RELEASE.sha256));
   assert.match(page.html, /Load unpacked/);
   assert.equal(page.canonical, '/docs/releases');
+});
+
+test('the releases page gives one install path per browser family', async () => {
+  const { FIREFOX_RELEASE } = await import('../src/docs.js');
+  const manifest = JSON.parse(
+    (await import('node:fs')).readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8')
+  );
+  const page = docsPage('/docs/releases');
+
+  assert.ok(page);
+  assert.equal(FIREFOX_RELEASE.version, manifest.version);
+  assert.equal(FIREFOX_RELEASE.file, `bookmarks-extension-firefox-${manifest.version}.zip`);
+  assert.equal(FIREFOX_RELEASE.listing, 'https://addons.mozilla.org/addon/bookmarks-collected-links/');
+  assert.ok(page.html.includes(`href="${FIREFOX_RELEASE.download}"`), 'the page links the Firefox parcel on the same release');
+  assert.ok(page.html.includes(`href="${FIREFOX_RELEASE.listing}"`), 'the page links the published Firefox add-on');
+
+  assert.match(page.html, /Chromium-based desktop browsers/);
+  assert.match(page.html, /Chrome, Brave and Edge/);
+  assert.match(page.html, /Firefox desktop 115 or newer/);
+  assert.match(page.html, /Install from addons\.mozilla\.org/);
+  assert.match(page.html, /about:debugging#\/runtime\/this-firefox/);
+  assert.match(page.html, /Load Temporary Add-on/);
+  assert.match(page.html, /about:addons/);
+  assert.match(page.html, /Permissions/);
+  assert.match(page.html, /https:\/\/bookmarks\.332321\.xyz/);
 });

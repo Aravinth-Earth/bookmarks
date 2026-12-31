@@ -9,20 +9,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  MAX_BOOKMARKS,
+  MAX_CATEGORY_LENGTH,
   MAX_NAME_LENGTH,
   MAX_URL_LENGTH,
   SCHEMA,
   SEARCH_CLEAR_DELAY_MS,
   TOMBSTONE_DAYS,
   addBookmark,
+  categoryKey,
   createDocument,
   deleteBookmark,
   filterBookmarks,
+  listCategories,
   mergeDocuments,
   newerPrefs,
+  normalizeManualOrder,
+  normaliseCategory,
   normalizeUrl,
-  recordClick,
   searchNarrowsList,
   setBookmarkIcon,
   sortBookmarks,
@@ -49,13 +52,11 @@ function record(overrides = {}) {
     hostname: 'example.com',
     origin: 'https://example.com',
     name: 'Example',
-    clickCount: 0,
     pinned: false,
     hideLabel: false,
     icon: null,
     createdAt: created,
     updatedAt: created,
-    lastClickedAt: null,
     ...overrides
   };
 }
@@ -97,10 +98,8 @@ test('addBookmark stores the normalised URL and the defaults', () => {
   assert.equal(bookmark.hostname, 'example.com');
   assert.equal(bookmark.name, 'Example');
   assert.equal(bookmark.search, '');
-  assert.equal(bookmark.clickCount, 0);
   assert.equal(bookmark.pinned, false);
   assert.equal(bookmark.icon, null);
-  assert.equal(bookmark.lastClickedAt, null);
   assert.equal(bookmark.createdAt, iso(T1));
   assert.ok(bookmark.id);
 });
@@ -115,18 +114,13 @@ test('addBookmark refuses a duplicate URL and names the existing record', () => 
   assert.equal(document.bookmarks.length, 1, 'the refusal changes nothing');
 });
 
-test('addBookmark refuses a full vault and a bad name or count', () => {
-  const full = doc(Array.from({ length: MAX_BOOKMARKS }, (_, index) => record({ id: `id-${index}` })));
-  assert.throws(() => addBookmark(full, { url: 'extra.com' }, at(T2)), /at most 500/);
-
+test('addBookmark refuses a name that is too long', () => {
   const empty = createDocument();
   assert.throws(
     () => addBookmark(empty, { url: 'a.com', name: 'x'.repeat(MAX_NAME_LENGTH + 1) }, at(T2)),
     /characters/
   );
-  assert.throws(() => addBookmark(empty, { url: 'a.com', clickCount: -1 }, at(T2)), /whole number/);
-  assert.throws(() => addBookmark(empty, { url: 'a.com', clickCount: 1.5 }, at(T2)), /whole number/);
-  assert.doesNotReject(async () => addBookmark(empty, { url: 'a.com', clickCount: 7 }, at(T2)));
+  assert.doesNotReject(async () => addBookmark(empty, { url: 'a.com', name: 'A name' }, at(T2)));
 });
 
 test('updateBookmark changes only what it is given, and re-checks a changed URL', () => {
@@ -145,10 +139,6 @@ test('updateBookmark changes only what it is given, and re-checks a changed URL'
     (error) => error.code === 'DUPLICATE'
   );
   assert.throws(() => updateBookmark(second, 'missing', { name: 'x' }, at(T2)), /no bookmark/);
-  assert.throws(
-    () => updateBookmark(second, target.id, { clickCount: -3 }, at(T2)),
-    /whole number/
-  );
 });
 
 test('updateBookmark sets and clears hideLabel in one patch', () => {
@@ -158,7 +148,6 @@ test('updateBookmark sets and clears hideLabel in one patch', () => {
 
   assert.equal(after.hideLabel, true);
   assert.equal(after.name, bookmark.name, 'the name is untouched');
-  assert.equal(after.clickCount, bookmark.clickCount, 'the count is untouched');
   assert.equal(after.updatedAt, iso(T2));
   assert.equal(hidden.bookmarks.length, 1);
 
@@ -183,21 +172,10 @@ test('deleteBookmark removes the record and leaves a tombstone', () => {
   assert.throws(() => deleteBookmark(document, 'missing', at(T2)), /no bookmark/);
 });
 
-test('recordClick increments the count and stamps the moment', () => {
-  const { document, bookmark } = seed();
-  const clicked = recordClick(document, bookmark.id, at(T2)).bookmarks[0];
-
-  assert.equal(clicked.clickCount, 1);
-  assert.equal(clicked.lastClickedAt, iso(T2));
-  assert.equal(clicked.updatedAt, iso(T2));
-  assert.throws(() => recordClick(document, 'missing', at(T2)), /no bookmark/);
-});
-
 test('togglePin flips the flag and nothing else', () => {
   const { document, bookmark } = seed();
   const pinned = togglePin(document, bookmark.id, at(T2)).bookmarks[0];
   assert.equal(pinned.pinned, true);
-  assert.equal(pinned.clickCount, bookmark.clickCount);
 
   const unpinned = togglePin(togglePin(document, bookmark.id, at(T2)), bookmark.id, at(T3))
     .bookmarks[0];
@@ -264,11 +242,12 @@ test('sortBookmarks orders by each mode, with pinned first where names do not ma
   document = addBookmark(document, { url: 'b.com', name: 'Beta' }, at(T1)).document;
   document = addBookmark(document, { url: 'a.com', name: 'Alpha' }, at(T2)).document;
   document = addBookmark(document, { url: 'c.com', name: 'Gamma' }, at(T3)).document;
-  document = recordClick(document, document.bookmarks[0].id, at(T3));
 
+  /* `clicks` and `lastClicked` are about visits, which the document does not hold: this module orders them by name,
+     and the page re-orders them from the visit rows. */
   assert.deepEqual(
     sortBookmarks(document, 'clicks').map((bookmark) => bookmark.name),
-    ['Beta', 'Alpha', 'Gamma']
+    ['Alpha', 'Beta', 'Gamma']
   );
   assert.deepEqual(
     sortBookmarks(document, 'recent').map((bookmark) => bookmark.name),
@@ -280,7 +259,7 @@ test('sortBookmarks orders by each mode, with pinned first where names do not ma
   );
   assert.deepEqual(
     sortBookmarks(document, 'lastClicked').map((bookmark) => bookmark.name),
-    ['Beta', 'Alpha', 'Gamma']
+    ['Alpha', 'Beta', 'Gamma']
   );
 
   const pinned = togglePin(document, document.bookmarks[1].id, at(T3));
@@ -288,6 +267,53 @@ test('sortBookmarks orders by each mode, with pinned first where names do not ma
   assert.equal(sortBookmarks(pinned, 'name')[0].name, 'Alpha', 'the name order is unaffected');
 
   assert.throws(() => sortBookmarks(document, 'random'), /sort mode/);
+});
+
+test('sortBookmarks in manual keeps the stored order, appends the rest oldest first and ignores pins', () => {
+  let document = createDocument();
+  document = addBookmark(document, { url: 'b.com', name: 'Beta' }, at(T1)).document;
+  document = addBookmark(document, { url: 'a.com', name: 'Alpha' }, at(T2)).document;
+  document = addBookmark(document, { url: 'c.com', name: 'Gamma' }, at(T3)).document;
+  const [beta, alpha, gamma] = document.bookmarks;
+
+  assert.deepEqual(
+    sortBookmarks(document, 'manual').map((bookmark) => bookmark.name),
+    ['Beta', 'Alpha', 'Gamma'],
+    'no stored order is the order they were added, oldest first'
+  );
+
+  const order = [gamma.id, beta.id, alpha.id];
+  assert.deepEqual(
+    sortBookmarks(document, 'manual', order).map((bookmark) => bookmark.name),
+    ['Gamma', 'Beta', 'Alpha']
+  );
+
+  /* A bookmark the list has never seen lands after the ordered ones, in age order. */
+  const pinned = togglePin(document, alpha.id, at(T3));
+  assert.deepEqual(
+    sortBookmarks(pinned, 'manual', order).map((bookmark) => bookmark.name),
+    ['Gamma', 'Beta', 'Alpha'],
+    'a pin does not lift a row out of the order the person dragged'
+  );
+  assert.deepEqual(
+    sortBookmarks(pinned, 'manual', [gamma.id]).map((bookmark) => bookmark.name),
+    ['Gamma', 'Beta', 'Alpha']
+  );
+});
+
+test('normalizeManualOrder drops ids the vault no longer holds and appends new ones', () => {
+  let document = createDocument();
+  document = addBookmark(document, { url: 'b.com', name: 'Beta' }, at(T1)).document;
+  document = addBookmark(document, { url: 'a.com', name: 'Alpha' }, at(T2)).document;
+  document = addBookmark(document, { url: 'c.com', name: 'Gamma' }, at(T3)).document;
+  const [beta, alpha, gamma] = document.bookmarks;
+
+  assert.deepEqual(
+    normalizeManualOrder(document.bookmarks, [gamma.id, 'gone', gamma.id]),
+    [gamma.id, beta.id, alpha.id],
+    'unknown ids are dropped, duplicates collapse and the unknown remainder keeps its age order'
+  );
+  assert.deepEqual(normalizeManualOrder(document.bookmarks, []), [beta.id, alpha.id, gamma.id]);
 });
 
 test('mergeDocuments unions two devices with no shared bookmark', () => {
@@ -300,24 +326,21 @@ test('mergeDocuments unions two devices with no shared bookmark', () => {
   assert.equal(statistics.removed, 0);
 });
 
-test('merge takes the newer fields, the larger click count and the earlier creation', () => {
-  const left = record({ id: 'a', name: 'Old', updatedAt: iso(T1), clickCount: 2 });
+test('merge takes the newer fields and the earlier creation', () => {
+  const left = record({ id: 'a', name: 'Old', updatedAt: iso(T1) });
   const right = record({
     id: 'a',
     name: 'New',
     updatedAt: iso(T2),
-    clickCount: 5,
-    createdAt: iso(T2),
-    lastClickedAt: iso(T2)
+    createdAt: iso(T2)
   });
 
   const { document, statistics } = mergeDocuments(doc([left]), doc([right]), at(T3));
   const merged = document.bookmarks[0];
 
   assert.equal(merged.name, 'New', 'the later edit wins the field');
-  assert.equal(merged.clickCount, 5, 'clicks take the larger side');
   assert.equal(merged.createdAt, iso(T1), 'creation takes the earlier side');
-  assert.equal(merged.lastClickedAt, iso(T2));
+  assert.equal(merged.updatedAt, iso(T2));
   assert.equal(statistics.updated, 1);
 });
 
@@ -416,7 +439,7 @@ test('newerPrefs keeps a preference the winning copy has never carried', () => {
     iconOnly: false,
     view: 'pills',
     updatedAt: T1,
-    collector: { enabled: true, minVisits: 1, sites: [], exclude: [] }
+    collector: { enabled: true, sites: [], exclude: [] }
   };
   const newerWithoutIt = { iconOnly: false, view: 'pills', sort: 'name', updatedAt: T2 };
 
@@ -454,116 +477,152 @@ test('no operation mutates the document it was given', () => {
   addBookmark(document, { url: 'second.com' }, at(T2));
   updateBookmark(document, bookmark.id, { name: 'Changed' }, at(T2));
   deleteBookmark(document, bookmark.id, at(T2));
-  recordClick(document, bookmark.id, at(T2));
   togglePin(document, bookmark.id, at(T2));
 
   assert.equal(JSON.stringify(document), before);
 });
 
 
-test('a bookmark counts every use: the ones opened here and the ones opened in the browser', async () => {
-  const { addBookmark, recordUses, useCount } = await import('../public/bookmarks.js');
+/* ---- single-category support ----------------------------------------------------------------- */
 
-  const document = { schema: 1, bookmarks: [], tombstones: [], prefs: { iconOnly: false } };
-  const { document: added, bookmark } = addBookmark(document, { url: 'https://a.example/x', name: 'A' });
-
-  assert.deepEqual(bookmark.uses, {}, 'a new bookmark has been opened nowhere');
-  assert.equal(useCount(bookmark), 0);
-
-  const counted = recordUses(added, bookmark.id, 'device-one', 4);
-  assert.equal(useCount(counted.bookmarks[0]), 4);
-  assert.equal(recordUses(counted, bookmark.id, 'device-one', 4), counted, 'the same total is not a change');
-  assert.equal(recordUses(counted, bookmark.id, 'device-one', 2), counted, 'a smaller total is ignored');
-
-  /* A second device has its own slot, and the two are added: 4 here and 3 there is seven uses. */
-  const both = recordUses(counted, bookmark.id, 'device-two', 3);
-  assert.equal(useCount(both.bookmarks[0]), 7);
-  assert.equal(recordUses(both, bookmark.id, 'device-two', 3), both, 'and the same slot twice is not');
+test('normaliseCategory trims, collapses whitespace and refuses non-strings', () => {
+  assert.equal(normaliseCategory('  Hello   world  '), 'Hello world');
+  assert.equal(normaliseCategory('a\tb\n  c'), 'a b c');
+  assert.equal(normaliseCategory(''), '');
+  assert.equal(normaliseCategory('   '), '');
+  for (const value of [null, undefined, 42, true, {}, []]) {
+    assert.equal(normaliseCategory(value), '', `${String(value)} is not a category`);
+  }
+  /* Cleaning does not enforce the cap; that is the caller's job. */
+  assert.equal(normaliseCategory('x'.repeat(100)).length, 100);
 });
 
-test('a count splits into what this device saw and what the others saw', async () => {
-  const { addBookmark, recordUses, useSplit } = await import('../public/bookmarks.js');
-
-  const document = { schema: 1, bookmarks: [], tombstones: [], prefs: { iconOnly: false } };
-  const { document: added, bookmark } = addBookmark(document, { url: 'https://a.example/x', name: 'A' });
-  assert.deepEqual(useSplit(bookmark, 'device-one'), { here: 0, elsewhere: 0, total: 0 });
-
-  const counted = recordUses(added, bookmark.id, 'device-one', 4);
-  assert.deepEqual(useSplit(counted.bookmarks[0], 'device-one'), { here: 4, elsewhere: 0, total: 4 });
-
-  /* The same vault read from either device: the total is shared, the split is not. */
-  const both = recordUses(counted, bookmark.id, 'device-two', 3);
-  assert.deepEqual(useSplit(both.bookmarks[0], 'device-one'), { here: 4, elsewhere: 3, total: 7 });
-  assert.deepEqual(useSplit(both.bookmarks[0], 'device-two'), { here: 3, elsewhere: 4, total: 7 });
-
-  /* The old single number and the old unnamed slot belong to the device asking. */
-  const legacy = { ...both.bookmarks[0], uses: { legacy: 2, other: 1 }, clickCount: 5 };
-  assert.deepEqual(useSplit(legacy, 'device-one'), { here: 7, elsewhere: 1, total: 8 });
+test('categoryKey is the lowercased normalised form, empty for uncategorised', () => {
+  assert.equal(categoryKey('  Reading   Room '), 'reading room');
+  assert.equal(categoryKey('READING'), 'reading');
+  assert.equal(categoryKey(''), '');
+  assert.equal(categoryKey('   '), '');
+  assert.equal(categoryKey(null), '');
+  assert.equal(categoryKey(undefined), '');
 });
 
-test('a merge adds two devices\' slots and keeps the larger number inside one slot', async () => {
-  const { mergeBookmark, useCount } = await import('../public/bookmarks.js');
+test('addBookmark stores a category, and updateBookmark sets, changes and clears it', () => {
+  const { document, bookmark } = addBookmark(
+    createDocument(),
+    { url: 'example.com', name: 'Example', category: '  Reading   Room ' },
+    at(T1)
+  );
+  assert.equal(bookmark.category, 'Reading Room');
+  assert.equal(document.bookmarks[0].category, 'Reading Room');
 
-  const base = {
-    id: 'a',
-    url: 'https://a.example/',
-    clickCount: 1,
-    uses: { one: 4, two: 1 },
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z'
-  };
-  const other = { ...base, uses: { one: 2, two: 6 }, updatedAt: '2026-01-02T00:00:00.000Z' };
-  const merged = mergeBookmark(base, other);
+  const changed = updateBookmark(document, bookmark.id, { category: 'Tech' }, at(T2));
+  assert.equal(changed.bookmarks[0].category, 'Tech');
+  assert.equal(changed.bookmarks[0].name, bookmark.name, 'the other fields are untouched');
 
-  assert.deepEqual(merged.uses, { one: 4, two: 6 }, 'the larger number inside each slot');
-  assert.equal(useCount(merged), 11, 'and the total is their sum, plus the one click');
-
-  /* A merge is idempotent: the same two sides again is the same answer, which is what stops a count from growing
-     every time the same blob is merged. */
-  assert.deepEqual(mergeBookmark(merged, other).uses, { one: 4, two: 6 });
-
-  /* A document that only ever had one number keeps it, in a slot of its own. */
-  const legacy = { ...base, uses: undefined, openCount: 7 };
-  assert.deepEqual(mergeBookmark(legacy, other).uses, { legacy: 7, one: 2, two: 6 });
+  const cleared = updateBookmark(changed, bookmark.id, { category: '' }, at(T3));
+  assert.equal(cleared.bookmarks[0].category, '', 'an empty string clears the category');
 });
 
-test('two devices that counted the same bookmark add up, and merging again adds nothing', async () => {
-  const { mergeDocuments, useCount } = await import('../public/bookmarks.js');
+test('a category longer than 32 characters is refused on add and on update', () => {
+  assert.equal(MAX_CATEGORY_LENGTH, 32);
+  const tooLong = 'x'.repeat(MAX_CATEGORY_LENGTH + 1);
 
-  const device = (deviceId, count, updatedAt) => ({
-    schema: 1,
-    bookmarks: [
-      {
-        id: 'same',
-        url: 'https://a.example/',
-        hostname: 'a.example',
-        origin: 'https://a.example',
-        name: 'A',
-        search: '',
-        clickCount: 0,
-        uses: { [deviceId]: count },
-        pinned: false,
-        hideLabel: false,
-        icon: null,
-        color: null,
-        createdAt: '2026-01-01T00:00:00.000Z',
-        updatedAt,
-        lastClickedAt: null
-      }
-    ],
-    tombstones: [],
-    prefs: { iconOnly: false }
-  });
+  assert.throws(
+    () => addBookmark(createDocument(), { url: 'example.com', category: tooLong }, at(T1)),
+    (error) => error.code === 'INVALID_CATEGORY' && /32 characters/.test(error.message)
+  );
+  const { document, bookmark } = seed();
+  assert.throws(
+    () => updateBookmark(document, bookmark.id, { category: tooLong }, at(T2)),
+    (error) => error.code === 'INVALID_CATEGORY' && /32 characters/.test(error.message)
+  );
+  assert.equal(document.bookmarks[0].category, '', 'a refusal changes nothing');
+  assert.equal(bookmark.category, '');
+  assert.doesNotThrow(() =>
+    addBookmark(createDocument(), { url: 'example.com', category: 'x'.repeat(MAX_CATEGORY_LENGTH) }, at(T1))
+  );
+});
 
-  const laptop = device('laptop', 3, '2026-01-02T00:00:00.000Z');
-  const phone = device('phone', 2, '2026-01-03T00:00:00.000Z');
+test('filterBookmarks finds a bookmark by its category, case-insensitively', () => {
+  const { document } = addBookmark(
+    createDocument(),
+    { url: 'example.com', name: 'Example', category: 'Reading' },
+    at(T1)
+  );
+  assert.equal(filterBookmarks(document, 'reading').length, 1);
+  assert.equal(filterBookmarks(document, 'READING').length, 1);
+  assert.equal(filterBookmarks(document, 'nothing').length, 0);
+});
 
-  const once = mergeDocuments(laptop, phone).document;
-  assert.equal(useCount(once.bookmarks[0]), 5, 'three on one device and two on the other');
+test('listCategories groups by key, counts, picks a label and sorts, excluding the uncategorised', () => {
+  const bookmarks = [
+    record({ id: '1', category: 'Reading' }),
+    record({ id: '2', category: 'reading' }),
+    record({ id: '3', category: '  Reading  ' }),
+    record({ id: '4', category: 'Tech' }),
+    record({ id: '5', category: '' }),
+    record({ id: '6' }),
+    record({ id: '7', category: '   ' })
+  ];
+  const before = JSON.stringify(bookmarks);
 
-  const twice = mergeDocuments(once, phone).document;
-  assert.equal(useCount(twice.bookmarks[0]), 5, 'merging the same device again adds nothing');
+  assert.deepEqual(listCategories(bookmarks), [
+    { key: 'reading', label: 'Reading', count: 3 },
+    { key: 'tech', label: 'Tech', count: 1 }
+  ]);
+  assert.equal(JSON.stringify(bookmarks), before, 'the records are not mutated');
+});
 
-  const third = mergeDocuments(twice, device('tablet', 4, '2026-01-04T00:00:00.000Z')).document;
-  assert.equal(useCount(third.bookmarks[0]), 9, 'a third device brings its own count');
+test('listCategories breaks a label tie by base order, then code point, and a list tie by key', () => {
+  /* Equal frequency and equal base order: the exact spelling 'Reading' sorts before 'reading'. */
+  assert.deepEqual(
+    listCategories([
+      record({ id: 'a', category: 'reading' }),
+      record({ id: 'b', category: 'Reading' })
+    ]),
+    [{ key: 'reading', label: 'Reading', count: 2 }]
+  );
+
+  /* 'cafe' and 'café' compare equal at base sensitivity, so the list falls to key order. */
+  assert.deepEqual(
+    listCategories([
+      record({ id: 'a', category: 'café' }),
+      record({ id: 'b', category: 'cafe' })
+    ]),
+    [
+      { key: 'cafe', label: 'cafe', count: 1 },
+      { key: 'café', label: 'café', count: 1 }
+    ]
+  );
+
+  assert.deepEqual(listCategories([]), []);
+  assert.deepEqual(listCategories([record({ id: 'a', category: '' })]), []);
+});
+
+test('a merge keeps the newer category, and an explicit clear wins', async () => {
+  const { mergeBookmark } = await import('../public/bookmarks.js');
+  const older = record({ id: 'a', category: 'Old', updatedAt: iso(T1) });
+  const newer = record({ id: 'a', category: 'New', updatedAt: iso(T2) });
+
+  assert.equal(mergeBookmark(older, newer).category, 'New');
+  assert.equal(mergeBookmark(newer, older).category, 'New', 'whichever side is newer');
+
+  const cleared = record({ id: 'a', category: '', updatedAt: iso(T2) });
+  assert.equal(mergeBookmark(older, cleared).category, '', 'an explicit empty string clears');
+});
+
+test('a merge preserves a category the newer old-shape record does not carry', async () => {
+  const { mergeBookmark } = await import('../public/bookmarks.js');
+  /* A build with no category key at all must not drop the label the other side holds, whichever
+     side of the call it is on. */
+  const oldShape = record({ id: 'a', updatedAt: iso(T2) });
+  const withCategory = record({ id: 'a', updatedAt: iso(T1), category: 'Kept' });
+
+  assert.equal(mergeBookmark(withCategory, oldShape).category, 'Kept');
+  assert.equal(mergeBookmark(oldShape, withCategory).category, 'Kept');
+  assert.equal(
+    mergeBookmark(record({ updatedAt: iso(T1) }), record({ updatedAt: iso(T2) })).category,
+    '',
+    'two old-shape records normalise to an empty category'
+  );
 });

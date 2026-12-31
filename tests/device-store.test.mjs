@@ -20,9 +20,10 @@ import {
   DEVICE_KEYS,
   ICON_TRIES_DAYS,
   ICON_TRIES_KEY,
+  MANUAL_ORDER_KEY,
+  MANUAL_SORT_KEY,
   PAUSE_KEY,
   SIZE_KEY,
-  SYNC_PROTOCOL_KEY,
   THEME_KEY,
   VIEW_KEY,
   clearDeviceStorage,
@@ -164,7 +165,7 @@ test('a sweep that cannot reach storage is not an error', () => {
 test('the page lists every key a clear has to reach, and the device name outlives it', () => {
   assert.deepEqual(
     [...DEVICE_KEYS],
-    [ICON_TRIES_KEY, VIEW_KEY, SIZE_KEY, THEME_KEY, PAUSE_KEY, COLLECTED_ICON_KEY, DETACHED_KEY, ICON_CACHE_VERSION_KEY, SYNC_PROTOCOL_KEY],
+    [ICON_TRIES_KEY, VIEW_KEY, SIZE_KEY, MANUAL_ORDER_KEY, MANUAL_SORT_KEY, THEME_KEY, PAUSE_KEY, COLLECTED_ICON_KEY, DETACHED_KEY, ICON_CACHE_VERSION_KEY],
     'a key absent from this list is a key a clear cannot reach'
   );
   assert.equal(
@@ -173,27 +174,6 @@ test('the page lists every key a clear has to reach, and the device name outlive
     'the device name outlives a wipe: a new name would count the same visits twice'
   );
   assert.equal(ICON_TRIES_KEY, 'bookmarks-icon-tries');
-});
-
-test('the sync protocol is v1 unless this device opted in', async () => {
-  const { syncProtocol } = await import('../public/device-store.js');
-  const map = new Map();
-  const storage = {
-    getItem: (key) => (map.has(key) ? map.get(key) : null)
-  };
-
-  assert.equal(syncProtocol(storage), 'v1');
-  map.set(SYNC_PROTOCOL_KEY, 'v2');
-  assert.equal(syncProtocol(storage), 'v2');
-  assert.equal(
-    syncProtocol({
-      getItem() {
-        throw new Error('denied');
-      }
-    }),
-    'v1',
-    'a profile that cannot read storage stays on the engine it had'
-  );
 });
 
 test('a device names itself once, keeps the name, and is cleared with the rest', async () => {
@@ -286,7 +266,7 @@ test('the host-to-timestamp map is device state, not a vault edit', () => {
   for (const name of prefKeys) {
     /* The name has to be one device-store.js exports, and its value has to be on the clear list:
        a preference written under a key nobody else knows is a key a clear cannot reach. */
-    const value = { VIEW_KEY, SIZE_KEY, THEME_KEY, ICON_TRIES_KEY, COLLECTED_ICON_KEY }[name];
+    const value = { VIEW_KEY, SIZE_KEY, MANUAL_ORDER_KEY, MANUAL_SORT_KEY, THEME_KEY, ICON_TRIES_KEY, COLLECTED_ICON_KEY }[name];
     assert.ok(value, `${name} is not a device key this page shares`);
     assert.equal(DEVICE_KEYS.includes(value), true, `${name} is written where a clear cannot reach it`);
   }

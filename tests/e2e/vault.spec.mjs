@@ -23,8 +23,8 @@ test('a new vault opens on an empty list and says so', async ({ page }) => {
   expect(phrase.split(' ')).toHaveLength(20);
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(0);
   await expect(page.locator('#empty')).toContainText(/nothing here yet/i);
-  /* An empty vault says nothing on the status line; the sentence arrives with the first bookmark. */
-  await expect(page.locator('#vault-status')).toBeEmpty();
+  /* An empty vault leaves the count line blank: the empty state already says there are none. */
+  await expect(page.locator('#vault-status')).toHaveText('');
 });
 
 test('a bookmark is added, found by search, and is still there after a lock and unlock', async ({ page }) => {
@@ -79,11 +79,13 @@ test('the pills view is for reading and the list is for editing', async ({ page 
   await expect(page.locator('#list .row-head')).toBeVisible();
 });
 
-test('the settings screen opens, and closes with Escape', async ({ page }) => {
+test('the settings page opens, its panes are reachable, and Back closes it', async ({ page }) => {
   await createVault(page);
 
-  const modal = await openSettings(page);
-  await expect(await settingsItem(modal, /collected links|collect links/i)).toBeVisible();
+  const body = await openSettings(page);
+  await body.locator('.settings-nav-item').filter({ hasText: /^Collected links$/i }).click();
+  await expect(body.locator('.settings-pane')).toContainText(/collect links on this device/i);
+  await expect(await settingsItem(body, /collect links on this device/i)).toBeVisible();
   await closeSettings(page);
 });
 

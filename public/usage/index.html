@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How usage is counted — Bookmarks</title>
+<style>
+:root{--bg:#fbfaf7;--ink:#1a1a17;--dim:#5d5d55;--line:#e2ded3;--acc:#2f5d50;
+--serif:Georgia,"Iowan Old Style","Times New Roman",serif;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+@media (prefers-color-scheme: dark){:root{--bg:#14140f;--ink:#ecebe3;--dim:#a3a29a;--line:#2c2c25;--acc:#9bc4b6}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 var(--sans)}
+main{max-width:620px;margin:0 auto;padding:56px 24px 80px}
+h1{font:400 32px/1.2 var(--serif);margin:0 0 8px;letter-spacing:-.01em}
+.lede{font:400 15px/1.6 var(--serif);font-style:italic;color:var(--dim);margin:0 0 28px}
+h2{font:400 11px/1 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--dim);
+margin:32px 0 10px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+p{margin:0 0 14px}
+ul{margin:0 0 14px;padding-left:20px}
+li{margin:0 0 8px}
+code{font:13px var(--mono);background:color-mix(in srgb,var(--ink) 7%,transparent);padding:1px 5px;border-radius:3px}
+strong{font-weight:600}
+a{color:var(--acc)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+blockquote{margin:0 0 14px;padding:2px 0 2px 16px;border-left:2px solid var(--acc);color:var(--dim);font-style:italic}
+footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);font:11px/1.8 var(--mono);color:var(--dim)}
+</style>
+</head>
+<body>
+<main>
+  <h1>How usage is counted</h1>
+  <p class="lede">This page counts two things: that a page was opened, and that an element was clicked. Nothing else.</p>
+
+  <h2>Recorded</h2>
+  <ul>
+    <li>The page path, for example <code>/</code> or <code>/docs/start</code>.</li>
+    <li>The name of the element, such as <code>#add-toggle</code> or <code>#unlock-button</code>.</li>
+    <li>Which site it belongs to, the tracker version, and the date in UTC.</li>
+    <li>Whether the request looked like a browser or a bot.</li>
+  </ul>
+
+  <h2>Not recorded</h2>
+  <ul>
+    <li>Your IP address, browser, operating system, screen size, language, or location.</li>
+    <li>The page you came from, or where you went next.</li>
+    <li>Anything you type, any phrase, any bookmark, any vault content.</li>
+    <li>A cookie, a session, or any identifier. There is no account to attach it to.</li>
+  </ul>
+
+  <h2>How it is stored</h2>
+  <p>As a counter, not a log. One row reads:</p>
+  <blockquote>2026-12-12 · bookmarks · / · click · #add-toggle · human · +1</blockquote>
+  <p>There is a tally; there is no record of you. Two rows cannot be joined into one person, because nothing exists to join on.</p>
+
+  <h2>Why</h2>
+  <p>To know which parts of this tool are used, which are broken, and which nobody has opened in a year. The vault stays sealed either way; this counts the buttons around it, never what is inside.</p>
+
+  <h2>Your control</h2>
+  <p>The request is blocked like any other. If you block it, the counts go down and nothing else happens — there is no fallback, and nothing to re-identify.</p>
+
+  <footer>
+    There is no way to opt out of being counted, and also nothing to opt out of: the counter does not know who you are.<br>
+    <a href="/">Back to the vault</a>
+  </footer>
+</main>
+</body>
+</html>

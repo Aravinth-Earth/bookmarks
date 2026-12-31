@@ -4,10 +4,10 @@
  * Two jobs: serve the static app through the ASSETS binding while adding the site's security
  * headers, and hand /api/* to the handlers below.
  *
- * Nothing here can read a vault. A bookmark, a name, a count and an icon arrive as ciphertext
- * sealed in the browser under a key derived from a phrase this process never sees — the v1 blob or
- * the v2 rows. The account id and the auth secret are the only account-shaped values it holds, and
- * neither opens anything.
+ * Nothing here can read a vault. A bookmark, a name, a click count and an icon arrive as one
+ * AES-GCM blob sealed in the browser under a key derived from a phrase this process never sees.
+ * The account id and the auth secret are the only account-shaped values it holds, and neither
+ * opens anything.
  */
 
 import { aboutPage } from './about.js';
@@ -16,7 +16,7 @@ import { localeFor, localisePage } from './i18n.js';
 import { legalPage } from './legal.js';
 import { logEvent } from './events.js';
 import { cachedVerdict, rememberVerdict } from './dns-cache.js';
-import { MAX_ACCOUNT_BODY, MAX_SMALL_BODY, MAX_VAULT_BODY } from './vault.js';
+import { MAX_ACCOUNT_BODY, MAX_SMALL_BODY, MAX_VAULT_BODY, MAX_VISIT_BODY } from './vault.js';
 
 /* The app is the whole of its own origin: the page sits at `/`, so there is no prefix to strip and
    no path to redirect. The path it was first served under is an unknown path here now, and the
@@ -247,16 +247,12 @@ async function sourceDigest(request, accountId) {
 }
 
 /** The caller's request again, at the object, carrying the source the Worker decided on. */
-function forwardTo(stub, target, request, source) {
-  /* A WebSocket upgrade is forwarded as the request itself: the runtime's handshake rides on
-     headers a reconstructed Request would have to preserve byte for byte, and this route reads
-     no source. Every other route gets the source header, set here rather than trusted from the
-     caller. */
-  if (new URL(target).pathname === '/socket') {
-    return stub.fetch(new Request(target, request));
-  }
-
+function forwardTo(stub, target, request, source, { local = false } = {}) {
   const headers = new Headers(request.headers);
+  /* A caller can send any header, so the admission is removed first and only the Worker's own
+     answer puts it back: a public request must not be able to claim it came from this machine. */
+  headers.delete('x-local-admission');
+  if (local) headers.set('x-local-admission', '1');
   headers.set('x-vault-source', source);
 
   const init = { method: request.method, headers };
@@ -306,8 +302,8 @@ function notFound() {
          font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   main { max-width: 42rem; margin: 0 auto; padding: 3rem 1.25rem; }
   h1 { margin: 0 0 0.5rem; font-size: 2rem; }
-  p { color: #9198a1; }
-  a { color: #4c8dff; }
+  p { color: #989ea7; }
+  a { color: #649dff; }
 </style>
 </head>
 <body>
@@ -392,10 +388,7 @@ const ROUTE_CLASS = {
   '/sessions': 'vault',
   '/status': 'signin',
   '/vault': 'vault',
-  '/sync': 'vault',
-  '/changes': 'vault',
-  '/manifest': 'vault',
-  '/socket': 'vault',
+  '/visits': 'vault',
   '/usage': 'usage',
   [ICON_PATH]: 'fetch',
   [TITLE_PATH]: 'fetch'
@@ -1553,7 +1546,9 @@ async function handleApi(request, env, url) {
        caller's mistake worth reporting instead of answering with the same JSON. The answer names
        liveness only; the version lives in the repository, not on a public endpoint. */
     if (request.method !== 'GET') return methodNotAllowed(['GET']);
-    return json({ ok: true });
+    /* A server started on this machine with LOCAL=true says so, and only then does a new vault
+       begin with sync on. Nothing else is named: no version, no account. */
+    return json(isLocalServer(env, url) ? { ok: true, local: true } : { ok: true });
   }
 
   if (path === '/usage') {
@@ -1616,8 +1611,10 @@ async function handleApi(request, env, url) {
        refusal — and a network fault is what makes a client retry the whole blob. The declared
        length is therefore refused here, before anything is sent on. The object's own check stays
        as the backstop, because a caller can omit the length or lie about it. */
-    const cap = forward === '/vault' || forward === '/sync'
+    const cap = forward === '/vault'
       ? MAX_VAULT_BODY
+      : forward === '/visits'
+        ? MAX_VISIT_BODY
       : forward === '/account'
           ? MAX_ACCOUNT_BODY
           : MAX_SMALL_BODY;
@@ -1647,10 +1644,12 @@ async function handleApi(request, env, url) {
 
       const stub = env.VAULTS.get(env.VAULTS.idFromName(accountId));
       const target = new URL(`https://vault${forward}`, 'https://vault');
-      /* The object's feed routes read their page from the query, and `forward` is only the path.
-         Carrying the caller's search here keeps `?since=` and `?cursor=` intact. */
+      /* The visit feed reads its cursor from the query, and `forward` is only the path: carrying the caller's
+         search here keeps `?after=` intact. */
       target.search = url.search;
-      return forwardTo(stub, target, request, await sourceDigest(request, accountId));
+      return forwardTo(stub, target, request, await sourceDigest(request, accountId), {
+        local: isLocalServer(env, url)
+      });
     });
   }
 
@@ -1664,6 +1663,15 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 function onItsOwnHost(hostname) {
   return hostname === APP_HOST || LOOPBACK_HOSTS.has(hostname);
+}
+
+/* The one moment a server admits an account without an invite: it was started for this machine
+   (`LOCAL=true`) and the request arrived on loopback. Both halves are required, so a deployed
+   Worker with the var set still answers the public host with the invite it always asked for.
+   The value is accepted as the string the CLI writes or the boolean a config may hold. */
+function isLocalServer(env, url) {
+  const mode = env?.LOCAL;
+  return (mode === 'true' || mode === true) && LOOPBACK_HOSTS.has(url.hostname);
 }
 
 export default {

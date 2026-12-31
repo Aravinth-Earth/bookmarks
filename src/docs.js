@@ -18,26 +18,36 @@
  * `scripts/package-extension.mjs` prints those values from the build a release must attach.
  */
 const EXTENSION_REPO = 'Aravinth-Earth/bookmarks';
-const EXTENSION_VERSION = '0.2.15';
+const EXTENSION_VERSION = '0.2.23';
 const EXTENSION_TAG = `extension-v${EXTENSION_VERSION}`;
 const EXTENSION_FILE = `bookmarks-extension-${EXTENSION_VERSION}.zip`;
+const FIREFOX_FILE = `bookmarks-extension-firefox-${EXTENSION_VERSION}.zip`;
 
 export const EXTENSION_RELEASE = {
   version: EXTENSION_VERSION,
-  date: '2026-11-30',
+  date: '2026-12-27',
   file: EXTENSION_FILE,
-  bytes: 87230,
-  sha256: 'e65b33fab11b0a86ebf8fd699dcde38ba83c984ea78387b41b0fea5673ce66fc',
+  bytes: 79180,
+  sha256: 'f74832975435b5e2b3fe3f98d4d91d9cf08eebf01d4597fcff61daffd21abae5',
   tag: EXTENSION_TAG,
   page: `https://github.com/${EXTENSION_REPO}/releases/tag/${EXTENSION_TAG}`,
   download: `https://github.com/${EXTENSION_REPO}/releases/download/${EXTENSION_TAG}/${EXTENSION_FILE}`
+};
+
+/* The same source files with the Firefox manifest; it shares the release tag and the version. */
+export const FIREFOX_RELEASE = {
+  version: EXTENSION_VERSION,
+  file: FIREFOX_FILE,
+  download: `https://github.com/${EXTENSION_REPO}/releases/download/${EXTENSION_TAG}/${FIREFOX_FILE}`,
+  listing: 'https://addons.mozilla.org/addon/bookmarks-collected-links/'
 };
 
 /** A short, visible aside inside an article: the thing a reader should not miss before the detail. */
 const callout = (html) => `<div class="callout"><p>${html}</p></div>`;
 
 /** A literal example, kept as preformatted text so a URL or a line of JSON cannot be mistaken for prose. */
-const example = (text) => `<pre><code>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</code></pre>`;
+const example = (text) => `<pre tabindex="0" role="region" aria-label="Example">` +
+  `<code>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</code></pre>`;
 
 /** A cross-link to another guide page, written as a sentence rather than a bare URL. */
 const read = (slug, label) => `<a href="/docs/${slug}">${label}</a>`;
@@ -60,7 +70,7 @@ export const DOCS_PAGES = [
       {
         heading: 'The extension: what you visited, before you decide',
         body: [
-          'The extension is a second, separate install. It keeps a <strong>collected</strong> list on this device of the addresses you open, with how often. It never writes to your vault by itself; you add a collected row to the vault, or you ignore it. The current build and the four steps that install it are on the <a href="/docs/releases">releases page</a>.',
+          'The extension is a second, separate install. It keeps a <strong>collected</strong> list on this device of the addresses you open, with how often. It never writes to your vault by itself; you add a collected row to the vault, or you ignore it. The current build and the install steps for Chromium-based browsers and Firefox are on the <a href="/docs/releases">Releases page</a>.',
           'It also does the counting for addresses you open anywhere in the browser — a bookmark opened from the address bar, a page you reload — so the vault’s counts reflect real use, not only clicks inside this app.',
           '<em>Optional. Without it the app still works; you simply type every address yourself and only clicks inside the app count.</em>'
         ]
@@ -155,7 +165,7 @@ export const DOCS_PAGES = [
   {
     slug: 'collected',
     title: 'The extension',
-    lede: 'A separate install, downloadable from this server, that keeps a local list of the addresses you open and counts visits to the bookmarks you already have. Nothing leaves the device, and nothing enters the vault by itself.',
+    lede: 'A separate install — the Firefox add-on from addons.mozilla.org, or the Chromium parcel from the Releases page — that keeps a local list of the addresses you open and counts visits to the bookmarks you already have. Nothing leaves the device, and nothing enters the vault by itself.',
     sections: [
       {
         heading: 'What it does, part by part',
@@ -284,7 +294,7 @@ export const DOCS_PAGES = [
   {
     slug: 'releases',
     title: 'Releases',
-    lede: 'The extension is a folder of files, not an app-store listing: this is the current build, its checksum, and the four steps that put it in a desktop browser.',
+    lede: 'Where the extension comes from and how to put it in a desktop browser: one install path for Chromium-based browsers (Chrome, Brave, Edge) and one for Firefox 115 or newer. The current build and its checksums are below.',
     sections: [
       {
         heading: 'The current build',
@@ -296,14 +306,16 @@ export const DOCS_PAGES = [
             `<tr><td>SHA-256</td><td><code class="digest">${EXTENSION_RELEASE.sha256}</code></td></tr>` +
             '</tbody></table>',
           `<a class="button" href="${EXTENSION_RELEASE.download}" rel="noopener">Download ${EXTENSION_RELEASE.file}</a>`,
-          'The file is attached to the GitHub release, and GitHub serves the bytes. This page names the version, the size and the digest above so the download can be checked. Opening it does not install anything: it is the folder, zipped. Chrome, Brave and Edge on a desktop take it; a phone browser does not, and the vault works without it.'
+          'The file is attached to the GitHub release, and GitHub serves the bytes. This page names the version, the size and the digest above so the download can be checked. Opening it does not install anything: it is the folder, zipped.',
+          `The same release carries <a href="${FIREFOX_RELEASE.download}" rel="noopener">${FIREFOX_RELEASE.file}</a>, the same files with the Firefox manifest, with a <code>.sha256</code> file beside it. Firefox installs from <a href="${FIREFOX_RELEASE.listing}" rel="noopener">addons.mozilla.org</a>; that parcel is for a developer load. A phone browser takes neither parcel, and the vault works without the extension.`
         ]
       },
       {
-        heading: 'Installing it',
+        heading: 'Install in Chromium-based desktop browsers',
         body: [
+          'Works in Chrome, Brave and Edge on desktop (Chromium 116 or newer).',
           '<ol>' +
-            '<li>Unzip it into a folder you will keep. The folder <em>is</em> the install: move or delete it and the extension stops working.</li>' +
+            '<li>Download the zip above and unzip it into a folder you will keep. The folder <em>is</em> the install: move or delete it and the extension stops working.</li>' +
             '<li>Open <code>brave://extensions</code> (or <code>chrome://extensions</code>, or <code>edge://extensions</code>).</li>' +
             '<li>Turn on <strong>Developer mode</strong>, top right.</li>' +
             '<li>Press <strong>Load unpacked</strong> and pick the unzipped folder.</li>' +
@@ -312,10 +324,19 @@ export const DOCS_PAGES = [
         ]
       },
       {
+        heading: 'Install in Firefox desktop',
+        body: [
+          `Works in Firefox desktop 115 or newer, including the extended support release. Install it from <a href="${FIREFOX_RELEASE.listing}" rel="noopener">addons.mozilla.org</a>; Firefox updates it from there.`,
+          `<a class="button" href="${FIREFOX_RELEASE.listing}" rel="noopener">Install from addons.mozilla.org</a>`,
+          'After install, open <code>about:addons</code>, select <strong>Bookmarks — collected links</strong> → <strong>Permissions</strong>, and allow access to <code>https://bookmarks.332321.xyz</code>. The bridge does not run until this is allowed, and the vault cannot see the collected list without it.',
+          'To try a parcel without installing it, unzip the Firefox parcel above, open <code>about:debugging#/runtime/this-firefox</code>, press <strong>Load Temporary Add-on…</strong> and pick <code>manifest.json</code>; Firefox removes temporary add-ons when it restarts.'
+        ]
+      },
+      {
         heading: 'Checking the file',
         body: [
-          'A download is a file from the internet, and this page is where it is named. Compare what arrived with the digest above:',
-          `<pre><code>sha256sum bookmarks-extension-${EXTENSION_RELEASE.version}.zip</code></pre>`,
+          'A download is a file from the internet, and this page is where it is named. Compare what arrived with the digest above; each zip in the release has a <code>.sha256</code> file beside it:',
+          `<pre><code>sha256sum bookmarks-extension-${EXTENSION_RELEASE.version}.zip bookmarks-extension-firefox-${EXTENSION_RELEASE.version}.zip</code></pre>`,
           'The same value, forty-eight hex pairs, means the bytes are the ones shipped. A different one means the file is not this build, whatever it is called.'
         ]
       },
@@ -326,9 +347,77 @@ export const DOCS_PAGES = [
         ]
       },
       {
-        heading: 'Why there is no store listing',
+        heading: 'Where it is listed',
         body: [
-          'A listing asks for a publisher account and a review, and it puts the extension in front of people who were not invited to a small test. Until then the build is attached to a GitHub release, and this page names the exact one: the version, the size and the SHA-256 above. Download it from that release, then compare the digest — a different value means the file is not this build, whatever it is called.'
+          `Firefox: <a href="${FIREFOX_RELEASE.listing}" rel="noopener">Bookmarks — collected links</a> on addons.mozilla.org, version ${FIREFOX_RELEASE.version}.`,
+          'Chromium-based desktop browsers: there is no Chrome Web Store listing yet; the Chromium parcel on the GitHub release is loaded unpacked as above.'
+        ]
+      }
+    ]
+  },
+  {
+    slug: 'local',
+    title: 'Run it on this machine',
+    lede: 'Every browser profile on one computer can share one vault, with the app and its sync server both running on that computer. Nothing is sent anywhere.',
+    sections: [
+      {
+        heading: 'What you are running',
+        body: [
+          'The app is a page and a Worker. Self-hosting puts both on your machine: open <code>http://127.0.0.1:8787/</code> and the page, the API and the sealed copy all live there. Your phrase still derives the key in the browser; the local server holds a sealed blob it cannot read.',
+          'It is a second, separate home for a vault. The copy at <a href="https://bookmarks.332321.xyz/">bookmarks.332321.xyz</a> is not involved, and nothing syncs between the two.'
+        ]
+      },
+      {
+        heading: 'Start it',
+        body: [
+          'Node 20 or newer, then:',
+          '<pre><code>git clone https://github.com/Aravinth-Earth/bookmarks.git\ncd bookmarks\nnpm ci\nnpm run local</code></pre>',
+          'The last command prints <code>http://127.0.0.1:8787/</code>. The server runs the project’s guard and test suite before it answers, so the first start takes about a minute. Open <strong>127.0.0.1</strong>, not <code>localhost</code>: they are different origins, and the local extension is built for the first.',
+          'The server keeps its state in <code>.wrangler/local-state</code>. That folder is the server’s only store — back it up like any other file you would miss.'
+        ]
+      },
+      {
+        heading: 'The first vault',
+        body: [
+          'Open the URL and choose <strong>Create a vault</strong>. On a server started with <code>npm run local</code>, sync is already on and no invite code is asked: the server is yours and it is on your disk.',
+          'The phrase is shown once and is not stored anywhere. Write it down before the last step.'
+        ]
+      },
+      {
+        heading: 'A second browser profile',
+        body: [
+          'Install nothing. Open <code>http://127.0.0.1:8787/</code> in the other profile, choose <strong>I have a phrase</strong>, and enter the same words. The app asks the local server whether that account exists and offers to load its copy.',
+          'That is the whole of it. Every profile keeps its own copy on the device and reconciles through the local server; counts merge per device, exactly as they do with two devices on the hosted service.'
+        ]
+      },
+      {
+        heading: 'Bring an existing vault over',
+        body: [
+          'A vault created at <a href="https://bookmarks.332321.xyz/">bookmarks.332321.xyz</a> cannot be opened at <code>127.0.0.1</code>: browser storage belongs to one origin. Move it with a file:',
+          '<ol>' +
+            '<li>On the hosted app: <strong>Settings → Advanced → Sealed backup</strong>. The download is encrypted with your phrase.</li>' +
+            '<li>On the local app: <strong>Restore a sealed backup</strong>, then enter the same phrase.</li>' +
+            '<li>Sync is already on in the restored copy, so the local server receives it on the next reconcile.</li>' +
+            '</ol>',
+          'A plain JSON export also works — create a vault locally, then <strong>Settings → Import</strong> — but that file is readable by anyone who opens it. The sealed backup is the one to use.'
+        ]
+      },
+      {
+        heading: 'The extension, locally',
+        body: [
+          'The shipped extension bridges the hosted origin only. For a local server, build the development copy:',
+          '<pre><code>npm run extension:dev</code></pre>',
+          'That writes <code>dist/extension-dev</code> with one extra match, <code>http://127.0.0.1/*</code>. Load that folder unpacked (Developer mode → Load unpacked) and the toolbar opens the local vault. Remove the hosted copy from the same profile first: two unpacked copies are two extensions, and both would count visits.',
+          'It is the same collector as the hosted one: the list stays on the device, and nothing reaches the vault until you add a row.'
+        ]
+      },
+      {
+        heading: 'Keeping it honest',
+        body: [
+          'The server answers on loopback only. Binding it to <code>0.0.0.0</code> would put an HTTP server on your network, and the app’s cryptography needs a secure context — a bare LAN address is not one. For one machine, nothing else is needed.',
+          'Changing the port or the host makes a different origin, and a different vault. Pick one and keep it.',
+          'Deleting <code>.wrangler/local-state</code> deletes the server’s copy. The copies on your devices are still there: the next sync from any profile recreates the account and uploads that profile’s copy.',
+          'Stopping the server does not stop the app: every profile still opens its own copy, and sync catches up when the server is back.'
         ]
       }
     ]
@@ -397,6 +486,7 @@ const slugOf = (text) =>
 export const DOC_GROUPS = Object.freeze([
   { title: 'Start here', slugs: ['overview', 'start'] },
   { title: 'Using the vault', slugs: ['sync', 'faq'] },
+  { title: 'On your own machine', slugs: ['local'] },
   { title: 'The optional extension', slugs: ['collected', 'rules', 'releases'] }
 ]);
 
@@ -524,6 +614,7 @@ function pageHtml(page, index) {
   </main>
   ${tocHtml(page)}
 </div>
+<script src="/e.js" defer></script>
 <script src="/docs/docs.js" type="module"></script>
 <footer>
   <p>This guide describes the vault at <a href="https://bookmarks.332321.xyz/">bookmarks.332321.xyz</a>. The phrase is the only key; there is no recovery.</p>
@@ -564,6 +655,7 @@ function indexHtml() {
     </ul>
   </main>
 </div>
+<script src="/e.js" defer></script>
 <script src="/docs/docs.js" type="module"></script>
 <footer>
   <p>This guide describes the vault at <a href="https://bookmarks.332321.xyz/">bookmarks.332321.xyz</a>. The phrase is the only key; there is no recovery.</p>

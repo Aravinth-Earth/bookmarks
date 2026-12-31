@@ -96,19 +96,32 @@ async function fillCollected(page) {
   await page.evaluate((items) => {
     const BRIDGE_SOURCE = 'bookmarks-collector';
     const PAGE_SOURCE = 'bookmarks-page';
-    const BRIDGE_VERSION = 2;
+    const BRIDGE_VERSION = 3;
+    /* The mock snapshot carries the visits each item's count stands for, one row per visit. */
+    let seq = 0;
+    const visits = [];
+    for (const item of items) {
+      for (let index = 0; index < item.visits; index += 1) {
+        seq += 1;
+        visits.push({
+          seq,
+          url: item.url,
+          host: item.host,
+          visitedMs: Date.parse(item.lastSeenAt ?? '2026-01-01T00:00:00.000Z') + index,
+          private: false,
+          source: 'capture'
+        });
+      }
+    }
     const snapshot = {
       ok: true,
       items,
+      visits,
+      seq,
       policy: {
         enabled: true,
         includeIncognito: false,
-        levels: [],
-        exclude: [],
-        retentionDays: 60,
-        maxEntries: 2000,
-        dailyCap: 0,
-        minVisits: 1
+        exclude: []
       }
     };
 
@@ -139,6 +152,9 @@ async function seed(page) {
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(BOOKMARKS.length);
 
   await fillCollected(page);
+  /* The table is measured one row per address, so choose the flat rollup after the section appears. */
+  await expect(page.locator('#collected')).toBeVisible({ timeout: 20_000 });
+  await page.locator('#collected-level').selectOption('pages');
   await expectCollectedCount(page, COLLECTED.length);
   await settle(page);
 }
@@ -286,7 +302,8 @@ async function tableBoxes(page, selector) {
               }))
             }
           : null,
-        rows: body.map((row) => ({ row: box(row), cells: cellsOf(row) }))
+        /* A folded row indents by depth, so only rows at the top depth share the header's column tracks. */
+        rows: body.map((row) => ({ row: box(row), depth: Number(row.dataset.depth ?? 0), cells: cellsOf(row) }))
       };
     })()`
   );
@@ -446,9 +463,10 @@ test('the table keeps its five columns apart and readable, in the vault and the 
       }
 
       /* The header has to sit over the column it names, or the table reads as five unnamed boxes. */
+      const topRows = table.rows.filter((entry) => (entry.depth ?? 0) === 0);
       if (table.head) {
         for (const cell of table.head.cells) {
-          const match = table.rows[0].cells.find((body) => body.key === cell.key);
+          const match = topRows[0]?.cells.find((body) => body.key === cell.key);
           if (!match) continue;
           note(
             Math.abs(cell.left - match.left) <= 1,
@@ -457,9 +475,10 @@ test('the table keeps its five columns apart and readable, in the vault and the 
         }
       }
 
-      /* One column, one place: every row puts the same cell at the same x, so the eye can follow it down. */
+      /* One column, one place: every row at the top depth puts the same cell at the same x. A folded child row indents
+         by its depth on purpose, which is why only those rows are compared. */
       for (const key of ['name', 'address', 'uses', 'last-used', 'actions']) {
-        const lefts = table.rows.map((entry) => entry.cells.find((cell) => cell.key === key)?.left).filter((left) => left !== undefined);
+        const lefts = topRows.map((entry) => entry.cells.find((cell) => cell.key === key)?.left).filter((left) => left !== undefined);
         if (lefts.length < 2) continue;
         const spread = Math.max(...lefts) - Math.min(...lefts);
         note(spread <= 1, `${where} ${section}: the ${key} column starts between ${Math.min(...lefts)} and ${Math.max(...lefts)} (${spread.toFixed(1)}px apart)`);
@@ -523,7 +542,7 @@ test('pills wrap inside their container instead of overflowing it', async ({ pag
   }
 });
 
-test('the settings page fits the viewport and never scrolls sideways', async ({ page }) => {
+test('the settings page fits the viewport at every width, without sideways scroll', async ({ page, context }) => {
   await seed(page);
 
   for (const viewport of VIEWPORTS) {
@@ -533,29 +552,32 @@ test('the settings page fits the viewport and never scrolls sideways', async ({ 
     if (!(await settings.locator('.settings-item').count())) await settings.locator('.settings-nav-item').first().click();
     await settle(page);
 
-    const fitted = await page.evaluate(
+    const panel = await page.evaluate(
       `(() => {${BOX}
-        const root = document.documentElement;
         const view = document.querySelector('#settings-view');
+        const body = document.querySelector('#settings-body');
+        const pane = document.querySelector('#settings-body .settings-pane');
+        const last = [...document.querySelectorAll('#settings-body .settings-item')].pop();
         return {
           viewport: { width: innerWidth, height: innerHeight },
-          document: { scrollWidth: root.scrollWidth, clientWidth: root.clientWidth },
-          view: box(view)
+          doc: { scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth },
+          view: box(view),
+          body: box(body),
+          pane: pane ? box(pane) : null,
+          last: last ? box(last) : null
         };
       })()`
     );
 
     const where = `${viewport.name} ${viewport.width}x${viewport.height}`;
-
-    expect(
-      fitted.document.scrollWidth,
-      `${where}: the page is ${fitted.document.scrollWidth} wide in a ${fitted.document.clientWidth} viewport`
-    ).toBeLessThanOrEqual(fitted.document.clientWidth + 1);
-    expect(fitted.view.left, `${where}: Settings starts at ${fitted.view.left}`).toBeGreaterThanOrEqual(-0.5);
-    expect(
-      fitted.view.right,
-      `${where}: Settings ends at ${fitted.view.right}, viewport is ${fitted.viewport.width}`
-    ).toBeLessThanOrEqual(fitted.viewport.width + 0.5);
+    expect(panel.doc.scrollWidth, `${where}: the page scrolls sideways`).toBeLessThanOrEqual(panel.doc.clientWidth + 1);
+    expect(panel.body.left, `${where}: settings body starts at ${panel.body.left}`).toBeGreaterThanOrEqual(0);
+    expect(panel.body.right, `${where}: settings body ends at ${panel.body.right}, viewport is ${panel.viewport.width}`).toBeLessThanOrEqual(panel.viewport.width + 0.5);
+    expect(panel.body.scrollWidth, `${where}: settings body scrolls sideways`).toBeLessThanOrEqual(panel.body.clientWidth + 1);
+    if (panel.pane) {
+      expect(panel.pane.left, `${where}: the pane starts at ${panel.pane.left}`).toBeGreaterThanOrEqual(0);
+      expect(panel.pane.right, `${where}: the pane ends at ${panel.pane.right}`).toBeLessThanOrEqual(panel.viewport.width + 0.5);
+    }
 
     await closeSettings(page);
   }
@@ -576,6 +598,10 @@ test('the collected bulk bar and header row sit above the rows, never on top of 
       await page.evaluate(() => document.querySelector('#collected-all')?.click());
       await settle(page);
     }
+
+    /* The bar appears for a selection: tick one address row, then measure where it sits. */
+    await page.locator('#collected-list .row[data-kind="address"] [data-pick]').first().check();
+    await settle(page);
 
     const bar = await page.evaluate(
       `(() => {${BOX}

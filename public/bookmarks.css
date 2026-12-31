@@ -443,6 +443,28 @@ body:has(#lock-view:not([hidden])) {
     font-size: var(--font-size-xs, 0.7rem);
 }
 
+/* The new site's own title, offered beside the name field when the edited address moved. One
+   line of text and two small choices; nothing is replaced until Use is pressed. */
+.title-hint {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.5rem;
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+}
+
+.title-hint-text {
+    flex: 1 1 100%;
+    min-width: 0;
+}
+
+/* The choices keep the ordinary button height and padding: a small-text button that shrank its
+   own target was easy to miss with a thumb. */
+.title-hint-action {
+    font-size: var(--font-size-xs, 0.7rem);
+}
+
 .phrase-input {
     font-family: var(--font-mono, ui-monospace, monospace);
     font-size: var(--font-size-md, 1rem);
@@ -453,6 +475,7 @@ body:has(#lock-view:not([hidden])) {
 
 input[type='text'],
 input[type='search'],
+input[type='number'],
 textarea,
 select {
     width: 100%;
@@ -462,6 +485,19 @@ select {
     border: 1px solid var(--border, #21262d);
     border-radius: var(--radius-md, 6px);
     font: inherit;
+}
+
+/* A count is typed, not stepped: keep number fields looking exactly like the other fields in the
+   row, without the browser's native spinner box stealing width or painting its own grey well. */
+input[type='number'] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+}
+
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+    margin: 0;
+    -webkit-appearance: none;
 }
 
 input::placeholder {
@@ -564,6 +600,8 @@ a:focus-visible {
     top: 0;
     z-index: 5;
     display: flex;
+    /* A zoomed page or a narrow window wraps its controls instead of pushing them past the edge. */
+    flex-wrap: wrap;
     gap: var(--space-2, 0.5rem);
     align-items: center;
     padding: var(--space-2, 0.5rem) 0;
@@ -631,11 +669,13 @@ a:focus-visible {
     cursor: pointer;
 }
 
-.sort {
+.sort,
+.category {
     flex: 0 0 auto;
 }
 
-.sort select {
+.sort select,
+.category select {
     width: auto;
     min-width: 8.5rem;
 }
@@ -732,15 +772,22 @@ a:focus-visible {
 
 .add {
     display: grid;
-    /* Address and Name stay the wide columns; Starts at and the actions take one control's worth each, so all
-       four controls share a row instead of pushing the buttons onto a second line. */
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) minmax(6rem, 8rem) auto;
+    /* Address, Name, Category and Initial uses share one row with both actions aligned to the
+       same control height, so nothing wraps onto a second line at desktop width. */
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) minmax(0, 1.1fr) minmax(6rem, 7.5rem) auto;
     gap: var(--space-2, 0.5rem);
     align-items: end;
     padding: var(--space-4, 1rem) 0;
 }
 
-/* The grid gives a starting count one control's width; min-width lets it shrink rather than overflow. */
+/* Every control in Add uses the same 2.5rem height, so labels, inputs and buttons line up. */
+.add input,
+.add select {
+    height: 2.5rem;
+    padding-top: 0;
+    padding-bottom: 0;
+}
+
 .field-start {
     min-width: 0;
 }
@@ -753,13 +800,16 @@ a:focus-visible {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    /* On a narrow tablet the two buttons wrap inside their column rather than narrowing the address fields. */
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: var(--space-2, 0.5rem);
 }
 
+.add-actions .button,
 .add-button {
-    min-height: 2.4rem;
+    height: 2.5rem;
+    min-height: 2.5rem;
+    padding-top: 0;
+    padding-bottom: 0;
 }
 
 .add-toggle {
@@ -906,6 +956,95 @@ a:focus-visible {
     padding-left: 0.5rem;
 }
 
+/* A grouped section heading spans the list's own width and is not a table row. */
+.category-heading {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2, 0.5rem);
+    margin: 0;
+    padding: 0.55rem var(--space-1, 0.25rem) 0.15rem;
+    border-bottom: 1px solid color-mix(in srgb, var(--border, #21262d) 55%, transparent);
+}
+
+.category-title {
+    margin: 0;
+    color: var(--text-secondary, #8b949e);
+    font-size: var(--font-size-xs, 0.72rem);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.category-count {
+    color: var(--text-muted, #8b949e);
+    font-size: var(--font-size-xs, 0.7rem);
+    font-variant-numeric: tabular-nums;
+}
+
+/* A section's own Add action, the same quiet size as its heading. */
+.category-add {
+    margin-left: auto;
+    min-height: 1.75rem;
+    padding: 0 0.55rem;
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-md, 6px);
+    background: transparent;
+    color: var(--text-secondary, #8b949e);
+    font: inherit;
+    font-size: var(--font-size-xs, 0.72rem);
+    cursor: pointer;
+}
+
+.category-add:hover {
+    color: var(--text-primary, #e6edf3);
+    background: var(--bg-hover, #1c2128);
+}
+
+/* One category field, used in the Add form and the edit sheet: existing categories filter as
+   the person types, and a clear Create choice appears only when the text matches none. */
+.category-combo {
+    position: relative;
+    min-width: 0;
+}
+
+.category-combo-list {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(100% + 2px);
+    z-index: 30;
+    max-height: 11rem;
+    overflow: auto;
+    padding: 0.2rem;
+    background: var(--bg-elevated, #161b22);
+    border: 1px solid var(--border-strong, #30363d);
+    border-radius: var(--radius-md, 6px);
+    box-shadow: 0 8px 20px rgb(0 0 0 / 35%);
+}
+
+.category-option {
+    display: block;
+    width: 100%;
+    padding: 0.35rem 0.45rem;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-primary, #c9d1d9);
+    font: inherit;
+    font-size: 0.8rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.category-option:hover,
+.category-option[aria-selected='true'] {
+    background: var(--bg-hover, #1c2128);
+}
+
+.category-option.combo-new {
+    color: var(--accent, #58a6ff);
+}
+
 .row-head .clicks,
 .clicks {
     text-align: right;
@@ -1006,6 +1145,146 @@ a:focus-visible {
     background: var(--bg-hover, #1c2128);
 }
 
+/* Manual order: list rows lift from a small grip that fades in over their own inset on
+   hover/focus — no reserved column, no text shift. Pills keep their existing shape and are
+   their own handle. The dragged row stays as a quiet placeholder while a floating copy follows
+   the pointer, and rows that shift make room with a short transform. */
+.row-grip {
+    display: none;
+}
+
+.list[data-manual='true'] .row {
+    position: relative;
+}
+
+.list[data-manual='true'] .row-grip {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 0.85rem;
+    height: calc(100% - 0.4rem);
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted, #8b949e);
+    opacity: 0;
+    cursor: grab;
+    transform: translateY(-50%);
+    transition:
+        opacity 120ms ease,
+        color 120ms ease,
+        background-color 120ms ease;
+}
+
+.list[data-manual='true'] .row-grip::after {
+    content: '';
+    position: absolute;
+    inset: 0 -4px;
+}
+
+.list[data-manual='true'] .row-grip svg {
+    width: 0.625rem;
+    height: 1rem;
+    fill: currentColor;
+}
+
+.list[data-manual='true'] .row:hover .row-grip,
+.list[data-manual='true'] .row:focus-within .row-grip {
+    opacity: 0.78;
+}
+
+.list[data-manual='true'] .row-grip:hover {
+    opacity: 1;
+    color: var(--accent, #58a6ff);
+    background: color-mix(in srgb, var(--accent, #58a6ff) 12%, transparent);
+}
+
+/* The pill's existing shape, name and count stay untouched — the pill itself is the drag handle. */
+.list[data-manual='true'][data-view='pills'] .row-grip {
+    display: none;
+}
+
+.list[data-view='pills'][data-manual='true'] .row,
+.list[data-view='pills'][data-manual='true'] .row .row-link {
+    cursor: grab;
+}
+
+.list[data-manual='true'] .row .row-actions button {
+    cursor: pointer;
+}
+
+.list.is-reordering,
+.list.is-reordering .row {
+    user-select: none;
+    cursor: grabbing;
+}
+
+.list.is-reordering .row-grip,
+.list.is-reordering[data-view='pills'] .row,
+.list.is-reordering[data-view='pills'] .row .row-link {
+    cursor: grabbing;
+}
+
+.list .row.is-dragging {
+    background: var(--bg-inset, #0d1117);
+    box-shadow: inset 0 0 0 1px var(--border, #21262d);
+}
+
+.list:not([data-view='pills']) .row.is-dragging > *:not(.row-grip) {
+    opacity: 0.28;
+}
+
+.list .row.is-dragging .row-grip {
+    opacity: 0;
+}
+
+.list[data-view='pills'] .row.is-dragging {
+    opacity: 0.35;
+}
+
+.list .row.drag-ghost {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 1000;
+    margin: 0;
+    pointer-events: none;
+    cursor: grabbing;
+    transform-origin: top left;
+    background: var(--bg-elevated, #161b22);
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 8px);
+    box-shadow: 0 12px 28px rgb(0 0 0 / 35%);
+    opacity: 0.97;
+}
+
+.list .row.drag-ghost .row-grip {
+    display: none;
+}
+
+.list .row.drag-ghost .row-link,
+.list .row.drag-ghost .row-actions {
+    pointer-events: none;
+}
+
+@media (hover: none) {
+    .list[data-manual='true'] .row-grip {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .list .row,
+    .list[data-manual='true'] .row-grip {
+        transition: none !important;
+    }
+}
+
 .row.flash {
     animation: row-flash 1.4s ease;
 }
@@ -1068,6 +1347,26 @@ a:focus-visible {
     font-size: 1em;
 }
 
+/* The bookmark's category rides beside the name; grouped rows carry a section heading instead. */
+.row-category {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 8rem;
+    padding: 0.05rem 0.4rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    border: 1px solid color-mix(in srgb, var(--border-strong, #30363d) 70%, transparent);
+    border-radius: var(--radius-full, 999px);
+    color: var(--text-muted, #8b949e);
+    font-size: calc(var(--bookmark-font-size, 1rem) * 0.68);
+    line-height: 1.4;
+}
+
+.list[data-grouped='true'] .row-category {
+    display: none;
+}
+
 .row-host {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1079,7 +1378,8 @@ a:focus-visible {
 /* The name sits beside the tile inside the link, so hiding it leaves the tile on its own. The
    link keeps its accessible name from aria-label. Only the pills view drops the label: the list
    is a table, and its Name column stays filled whatever the bookmark's own setting says. */
-.list[data-view='pills'] .row.icon-only .row-name {
+.list[data-view='pills'] .row.icon-only .row-name,
+.list[data-view='pills'] .row.icon-only .row-category {
     display: none;
 }
 
@@ -1288,6 +1588,19 @@ body.adding #empty button {
 
 .list[data-view='pills'] .row-name {
     max-width: 15rem;
+}
+
+/* Pills keep only what they need: the site, the name and the count. A category lives in the list
+   view (room for it) or in the section heading when grouped. */
+.list[data-view='pills'] .row-category {
+    display: none;
+}
+
+/* A heading breaks the pill flow onto its own full-width line. */
+.list[data-view='pills'] .category-heading {
+    flex: 0 0 100%;
+    width: 100%;
+    padding: 0.35rem 0 0.1rem;
 }
 
 .list[data-view='pills'] .clicks {
@@ -2502,13 +2815,15 @@ body.modal-open {
         flex: 1 1 100%;
     }
 
-    /* One select and four icon buttons: a second select made a crowded, clipped row. */
-    .sort {
+    /* The selects share the row above the icon buttons; the buttons keep their thumb-sized squares. */
+    .sort,
+    .category {
         flex: 1 1 auto;
         min-width: 0;
     }
 
-    .sort select {
+    .sort select,
+    .category select {
         width: 100%;
         min-width: 0;
         height: 2.5rem;
@@ -2683,6 +2998,10 @@ body.modal-open {
 
     .row > .row-link {
         padding: 0.1rem 0;
+    }
+
+    .row-category {
+        max-width: 5.5rem;
     }
 
     /* The collected row indents a grouped child through its link; with the link no longer spanning columns, the
@@ -3617,262 +3936,425 @@ body.settings-open .masthead {
     }
 }
 
-/* ---------------------------------------------------------------- the ledger
- *
- * The v2 state, in the sequence-first shape the owner chose: one chip under the list's line, and
- * a panel whose facts, places and recent changes are read only when the chip is opened. The chip
- * is the only always-visible part; the list keeps the page.
- */
-.ledger-bar {
+/* ---------------------------------------------------------- collected insights */
+
+.collected-insights {
+    margin-top: 1.5rem;
+    padding-top: 1rem;
+    border-top: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border, #21262d));
+}
+
+.insights-head {
     display: flex;
     align-items: center;
-    gap: 0.6rem;
+    justify-content: space-between;
+    gap: 0.75rem;
     flex-wrap: wrap;
-    margin: 0 0 var(--space-2, 0.5rem);
 }
 
-.ledger-bar[hidden] {
-    display: none;
+.insight-group {
+    margin-top: 1rem;
 }
 
-.ledger-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    min-height: 2.2rem;
-    padding: 0.15rem 0.6rem;
-    border: 1px solid var(--border, #21262d);
-    border-radius: var(--radius-full, 999px);
-    background: var(--bg-inset, #0d1117);
-    color: var(--text-muted, #8b949e);
-    font: inherit;
-    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-    font-size: var(--font-size-xs, 0.72rem);
-    cursor: pointer;
-}
-
-.ledger-chip:hover {
-    border-color: var(--border-strong, #30363d);
-}
-
-.ledger-chip strong {
-    color: var(--text-primary, #c9d1d9);
+.insight-title {
+    font-size: 0.8rem;
     font-weight: 600;
-}
-
-.ledger-chip[data-state="queued"] .ledger-dot,
-.ledger-chip[data-state="waiting"] .ledger-dot {
-    background: var(--warning, #d29922);
-    box-shadow: 0 0 0 3px rgb(210 153 34 / 16%);
-}
-
-.ledger-chip[data-state="offline"] .ledger-dot {
-    background: var(--text-muted, #8b949e);
-    box-shadow: none;
-}
-
-.ledger-dot {
-    width: 0.5rem;
-    height: 0.5rem;
-    border-radius: 50%;
-    background: var(--success, #3fb950);
-    box-shadow: 0 0 0 3px rgb(63 185 80 / 16%);
-    flex: none;
-}
-
-.ledger-seq,
-.ledger-hint {
-    color: var(--text-muted, #8b949e);
-    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-    font-variant-numeric: tabular-nums;
-    font-size: var(--font-size-xs, 0.72rem);
-}
-
-.ledger-chevron {
-    opacity: 0.7;
-}
-
-.ledger {
-    display: grid;
-    grid-template-columns: minmax(12rem, 0.9fr) minmax(0, 1.3fr);
-    gap: 0.9rem 1.2rem;
-    margin: 0 0 var(--space-3, 0.75rem);
-    padding: 0.9rem 1rem;
-    border: 1px solid var(--border, #21262d);
-    border-radius: var(--radius-lg, 10px);
-    background: var(--bg-inset, #0d1117);
-}
-
-.ledger[hidden] {
-    display: none;
-}
-
-.ledger-seal {
-    display: flex;
-    align-items: center;
-    gap: 0.7rem;
-}
-
-.ledger-seal strong {
-    display: block;
-    color: var(--text-primary, #c9d1d9);
-    font-size: var(--font-size-sm, 0.85rem);
-}
-
-.ledger-seal p {
-    margin: 0.1rem 0 0;
-    color: var(--text-muted, #8b949e);
-    font-size: var(--font-size-xs, 0.72rem);
-    line-height: 1.35;
-}
-
-.ledger-ring {
-    display: grid;
-    place-items: center;
-    width: 2.4rem;
-    height: 2.4rem;
-    flex: none;
-    border: 1px dashed var(--success, #3fb950);
-    border-radius: 50%;
-    background: rgb(63 185 80 / 8%);
-    color: var(--success, #3fb950);
-    font-size: 0.95rem;
-}
-
-.ledger-facts {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 0.3rem 0.8rem;
-    margin: 0;
-    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-    font-size: var(--font-size-xs, 0.72rem);
-}
-
-.ledger-facts div {
-    display: contents;
-}
-
-.ledger-facts dt {
-    color: var(--text-muted, #8b949e);
-}
-
-.ledger-facts dd {
-    margin: 0;
-    text-align: right;
-    color: var(--text-primary, #c9d1d9);
-    font-variant-numeric: tabular-nums;
-}
-
-.ledger-places h3,
-.ledger-recent h3 {
-    margin: 0 0 0.35rem;
-    color: var(--text-muted, #8b949e);
-    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-    font-size: 0.6rem;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
-    font-weight: 600;
-}
-
-.ledger-places ul,
-.ledger-recent ol {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-}
-
-.ledger-place {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 0.15rem 0.6rem;
-    padding: 0.35rem 0;
-    border-top: 1px solid var(--border, #21262d);
-    font-size: var(--font-size-xs, 0.74rem);
-}
-
-.ledger-place:first-child {
-    border-top: 0;
-}
-
-.ledger-place small {
-    display: block;
-    color: var(--text-muted, #8b949e);
-    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-    font-size: 0.66rem;
-}
-
-.ledger-place .place-badge {
-    align-self: center;
-    font-size: 0.6rem;
     letter-spacing: 0.06em;
     text-transform: uppercase;
-    padding: 0.1rem 0.4rem;
-    border: 1px solid var(--border-strong, #30363d);
-    border-radius: var(--radius-full, 999px);
-    color: var(--text-muted, #8b949e);
+    color: var(--text-muted, #9198a1);
+    margin: 0 0 0.4rem;
+}
+
+.insight-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.25rem;
+}
+
+.insight-row {
+    display: grid;
+    grid-template-columns: minmax(6rem, 1fr) minmax(4rem, 2fr) auto;
+    align-items: center;
+    gap: 0.6rem;
+    font-size: 0.85rem;
+}
+
+.insight-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.ledger-place .place-badge.active {
-    color: var(--success, #3fb950);
-    border-color: rgb(63 185 80 / 40%);
-    background: rgb(63 185 80 / 8%);
+.insight-bar {
+    display: block;
+    height: 0.5rem;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    overflow: hidden;
 }
 
-.ledger-recent li {
+.insight-fill {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--accent, #58a6ff);
+}
+
+.insight-matrix {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+}
+
+.insight-matrix th,
+.insight-matrix td {
+    padding: 0.25rem 0.4rem;
+    text-align: left;
+    border-bottom: 1px solid color-mix(in srgb, var(--border, #21262d) 60%, transparent);
+}
+
+.insight-matrix td.clicks,
+.insight-matrix th.clicks {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.insight-card {
+    margin-top: 0.75rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid color-mix(in srgb, var(--border, #21262d) 75%, transparent);
+    border-radius: 0.6rem;
+    background: color-mix(in srgb, var(--bg-elevated, #161b22) 55%, transparent);
+}
+
+.insight-card-accent {
+    border-color: color-mix(in srgb, var(--accent, #58a6ff) 45%, transparent);
+}
+
+.insight-headline {
     display: flex;
+    align-items: center;
     justify-content: space-between;
-    gap: 0.6rem;
-    padding: 0.28rem 0;
-    border-top: 1px dashed var(--border, #21262d);
-    color: var(--text-muted, #8b949e);
-    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-    font-size: 0.68rem;
+    gap: 1rem;
+    flex-wrap: wrap;
 }
 
-.ledger-recent li:first-child {
-    border-top: 0;
+.insight-headline-main {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.45rem;
 }
 
-.ledger-recent li b {
-    color: var(--text-primary, #c9d1d9);
-    font-weight: 500;
+.insight-big {
+    font-size: 2rem;
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
 }
 
-.ledger-note {
+.insight-unit {
+    font-size: 0.9rem;
+    color: var(--text-muted, #9198a1);
+}
+
+.insight-verdict {
+    flex-basis: 100%;
+    font-size: 0.85rem;
+    color: var(--text-muted, #9198a1);
+}
+
+.insight-spark {
+    display: flex;
+    align-items: flex-end;
+    gap: 3px;
+    height: 2.4rem;
+    width: 6.5rem;
+}
+
+.insight-spark-bar {
+    flex: 1;
+    border-radius: 2px 2px 0 0;
+    background: color-mix(in srgb, var(--accent, #58a6ff) 70%, transparent);
+}
+
+.insight-spark-bar:last-child {
+    background: var(--accent, #58a6ff);
+}
+
+.insight-mover {
+    display: grid;
+    grid-template-columns: minmax(6rem, 1fr) auto;
+    gap: 0.15rem 0.6rem;
+    align-items: baseline;
+    padding: 0.2rem 0;
+}
+
+.insight-mover .view-hint {
     grid-column: 1 / -1;
     margin: 0;
+}
+
+.insight-delta {
+    font-variant-numeric: tabular-nums;
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.insight-delta.is-up { color: #3fb950; }
+.insight-delta.is-down { color: #f0883e; }
+
+.insight-surprise {
+    margin: 0;
+    font-size: 0.95rem;
+}
+
+.insight-actions {
+    display: grid;
+    gap: 0.6rem;
+}
+
+.insight-card-action {
+    margin-top: 0;
+}
+
+.insight-action {
+    margin-top: 0.5rem;
+}
+
+.insight-group {
+    margin-top: 0.75rem;
+    border-top: 1px solid color-mix(in srgb, var(--border, #21262d) 55%, transparent);
     padding-top: 0.5rem;
-    border-top: 1px solid var(--border, #21262d);
-    color: var(--text-muted, #8b949e);
-    font-size: var(--font-size-xs, 0.7rem);
-    line-height: 1.4;
 }
 
-@media (max-width: 720px) {
-    .ledger {
-        grid-template-columns: 1fr;
+.insight-group > summary {
+    cursor: pointer;
+    list-style-position: inside;
+}
+
+.insight-line {
+    margin: 0.3rem 0;
+    font-size: 0.88rem;
+}
+
+.insight-row {
+    grid-template-columns: minmax(8rem, 1fr) auto auto;
+}
+
+.rhythm-grid {
+    display: grid;
+    gap: 2px;
+    margin: 0.5rem 0;
+    overflow-x: auto;
+}
+
+.rhythm-row {
+    display: grid;
+    grid-template-columns: 2.4rem repeat(24, minmax(0.7rem, 1fr));
+    gap: 2px;
+    align-items: center;
+}
+
+.rhythm-day {
+    font-size: 0.7rem;
+    color: var(--text-muted, #9198a1);
+}
+
+.rhythm-cell {
+    display: block;
+    height: 0.75rem;
+    border-radius: 2px;
+    background: var(--accent, #58a6ff);
+}
+
+.insights-search {
+    width: 100%;
+    margin-top: 0.4rem;
+    padding: 0.45rem 0.6rem;
+    border-radius: 0.4rem;
+    border: 1px solid var(--border, #30363d);
+    background: var(--bg-inset, #0d1117);
+    color: inherit;
+    font: inherit;
+}
+
+.insight-search-results {
+    margin-top: 0.4rem;
+}
+
+/* ---------------------------------------------------------- insights page */
+
+.insights-page {
+    max-width: 1320px;
+    margin: 0 auto;
+    padding: 1.25rem clamp(1rem, 3vw, 2rem) 4rem;
+}
+
+.insights-page-head {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    flex-wrap: wrap;
+    margin-bottom: 1rem;
+}
+
+.insights-page-head .view-hint {
+    margin: 0 0 0 auto;
+}
+
+.insights-page-body {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 1rem;
+    align-items: stretch;
+}
+
+.insight-panel {
+    grid-column: span 4;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 0.9rem 1rem;
+    border: 1px solid color-mix(in srgb, var(--border, #30363d) 75%, transparent);
+    border-radius: 0.75rem;
+    background: color-mix(in srgb, var(--bg-elevated, #161b22) 55%, transparent);
+}
+
+.insight-panel.is-4 { grid-column: span 4; }
+.insight-panel.is-6 { grid-column: span 6; }
+.insight-panel.is-8 { grid-column: span 8; }
+.insight-panel.is-full { grid-column: 1 / -1; }
+
+.insight-panel-title {
+    margin: 0 0 0.5rem;
+    font-size: 0.74rem;
+    font-weight: 600;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--text-muted, #9198a1);
+}
+
+.insight-panel-note {
+    margin: 0 0 0.4rem;
+    font-size: 0.8rem;
+    color: var(--text-muted, #9198a1);
+}
+
+.insight-canvas {
+    position: relative;
+    width: 100%;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.insight-hero {
+    flex-direction: row;
+    align-items: stretch;
+    gap: 1rem;
+    flex-wrap: wrap;
+}
+
+.insight-hero-kpi {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-width: 11rem;
+    max-width: 18rem;
+}
+
+.insight-big {
+    font-size: 3rem;
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+}
+
+.insight-unit {
+    margin-top: 0.35rem;
+    font-size: 0.9rem;
+    color: var(--text-muted, #9198a1);
+}
+
+.insight-verdict {
+    margin-top: 0.35rem;
+    font-size: 0.82rem;
+    color: var(--text-muted, #9198a1);
+    text-wrap: balance;
+}
+
+.insight-hero-chart {
+    flex: 1 1 260px;
+    min-height: 190px;
+    position: relative;
+}
+
+.insight-banner {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.75rem;
+    border-color: color-mix(in srgb, var(--accent, #58a6ff) 45%, transparent);
+    padding: 0.7rem 1rem;
+}
+
+.insight-banner-mark {
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: 50%;
+    background: var(--accent, #58a6ff);
+    color: #0d1117;
+    font-weight: 700;
+    font-size: 0.85rem;
+}
+
+.insight-banner-text {
+    font-size: 0.92rem;
+}
+
+.insight-action-list {
+    list-style: none;
+    margin: 0.2rem 0 0;
+    padding: 0;
+    display: grid;
+    gap: 0.45rem;
+}
+
+.insight-action-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 0.55rem;
+    align-items: center;
+    font-size: 0.85rem;
+}
+
+.insight-action-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.insight-action-meta {
+    color: var(--text-muted, #9198a1);
+    font-size: 0.75rem;
+    white-space: nowrap;
+}
+
+.insight-add {
+    padding: 0.15rem 0.55rem;
+    font-size: 0.75rem;
+    min-height: 1.75rem;
+}
+
+@media (max-width: 900px) {
+    .insight-panel,
+    .insight-panel.is-4,
+    .insight-panel.is-6,
+    .insight-panel.is-8 {
+        grid-column: 1 / -1;
     }
-
-    .ledger-note {
-        grid-column: auto;
-    }
-
-    .ledger-facts {
-        border-top: 1px solid var(--border, #21262d);
-        padding-top: 0.6rem;
-    }
-}
-
-/* A settings row that states a fact has no hover or action affordance. */
-.settings-item.settings-static {
-    cursor: default;
-}
-
-.settings-item.settings-static:hover {
-    border-color: var(--border, #21262d);
-}
-
-.field-hint.count-breakdown {
-    margin-top: -0.25rem;
 }

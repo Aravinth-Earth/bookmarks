@@ -657,7 +657,14 @@ export class SyncClient {
       token: this.token,
       /* The count the box was sealed at rides with it: the blob cannot be opened without knowing it, and a device
          that has to fetch this copy first has no local record to ask. */
-      body: { baseVersion, iv: sealed.iv, ct: sealed.ct, ...(Number.isInteger(sealed.iterations) ? { iterations: sealed.iterations } : {}) }
+      /* A PBKDF2 vault sends its work count so a new device derives at the same one. An argon2id vault has no count
+         (its cost is the memory and passes, not an iteration number), so it sends none. */
+      body: {
+        baseVersion,
+        iv: sealed.iv,
+        ct: sealed.ct,
+        ...(Number.isInteger(sealed.iterations) && sealed.iterations > 0 ? { iterations: sealed.iterations } : {})
+      }
     });
 
     if (response.status === 401) {
@@ -682,46 +689,33 @@ export class SyncClient {
     return { conflict: false, version: response.payload.version, updatedAt: response.payload.updatedAt };
   }
 
-  /**
-   * Push pending rows and pull what changed since `since` in one round trip.
-   *
-   * The body is `{ since, rows }`; the answer is `{ seq, rows, next, applied, protocol }`. `next`
-   * is the sequence to continue the pull from when the feed page was full, or null when the
-   * answer already reaches the head.
-   */
-  async syncRows({ since = 0, rows = [] } = {}) {
+  /** Append one sealed visit chunk. The answer names the sequence number the server gave it. */
+  async pushVisitChunk(sealed) {
     this.requireSession();
-    const response = await this.request(`/a/${this.accountId}/sync`, {
+    const response = await this.request(`/a/${this.accountId}/visits`, {
       method: 'POST',
       token: this.token,
-      body: { since, rows }
+      body: { iv: sealed.iv, ct: sealed.ct }
     });
 
     if (response.status === 401) {
       this.token = null;
       throw new SyncError('UNAUTHORIZED', t('The session expired.'));
     }
-    if (response.status === 429) throw throttle(response);
-    if (response.status === 413) {
-      throw new SyncError('QUOTA', t('The server copy is full.'), {
-        status: 413,
-        limit: Number(response.payload?.limit) || null,
-        used: Number(response.payload?.used) || null
-      });
-    }
     if (!response.ok) {
-      throw new SyncError('SYNC_FAILED', t('Could not sync the rows.'), {
+      if (response.status === 429) throw throttle(response);
+      throw new SyncError('VISIT_PUSH_FAILED', 'Could not save visits to the server.', {
         status: response.status
       });
     }
-    return response.payload;
+    return { seq: response.payload.seq, at: response.payload.at };
   }
 
-  /** The rows whose last change is after `since`, one page at a time. */
-  async changes(since = 0, limit = 200) {
+  /** The sealed visit chunks after a cursor, oldest first. */
+  async pullVisitChunks(after = 0) {
     this.requireSession();
     const response = await this.request(
-      `/a/${this.accountId}/changes?since=${encodeURIComponent(since)}&limit=${encodeURIComponent(limit)}`,
+      `/a/${this.accountId}/visits?after=${encodeURIComponent(String(after))}`,
       { token: this.token }
     );
 
@@ -729,34 +723,15 @@ export class SyncClient {
       this.token = null;
       throw new SyncError('UNAUTHORIZED', t('The session expired.'));
     }
-    if (response.status === 429) throw throttle(response);
     if (!response.ok) {
-      throw new SyncError('CHANGES_FAILED', t('Could not read the changes.'), {
+      if (response.status === 429) throw throttle(response);
+      throw new SyncError('VISIT_PULL_FAILED', 'Could not read visits from the server.', {
         status: response.status
       });
     }
-    return response.payload;
-  }
-
-  /** Every current row in key order, for a place that has nothing local. */
-  async manifest(cursor = '', limit = 200) {
-    this.requireSession();
-    const response = await this.request(
-      `/a/${this.accountId}/manifest?cursor=${encodeURIComponent(cursor)}&limit=${encodeURIComponent(limit)}`,
-      { token: this.token }
-    );
-
-    if (response.status === 401) {
-      this.token = null;
-      throw new SyncError('UNAUTHORIZED', t('The session expired.'));
-    }
-    if (response.status === 429) throw throttle(response);
-    if (!response.ok) {
-      throw new SyncError('MANIFEST_FAILED', t('Could not read the vault.'), {
-        status: response.status
-      });
-    }
-    return response.payload;
+    const chunks = Array.isArray(response.payload?.chunks) ? response.payload.chunks : [];
+    const head = Number.isInteger(response.payload?.head) ? response.payload.head : 0;
+    return { head, chunks };
   }
 
   /**

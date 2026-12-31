@@ -272,7 +272,7 @@ test('a row is reachable by keyboard and named in both views', async ({ page }) 
     }
 
     await page.locator('#search').focus();
-    const stops = await walkTabStops(page, 12);
+    const stops = await walkTabStops(page, 18);
     const names = stops.map((stop) => stop.name);
 
     expect(names, `row links reachable in the ${view} view`).toEqual(
@@ -332,7 +332,7 @@ test('the list view draws a table header that a screen reader can read as one', 
   /* Name, Address, Uses and Last used are drawn as a header row over the values; the same four names must arrive as
      column headers inside a table, or the four columns are a stream of unlabelled text. */
   await expect.soft(page.getByRole('table', { name: 'Bookmarks' })).toHaveCount(1);
-  await expect.soft(page.getByRole('columnheader')).toHaveText(['Name', 'Address', 'Uses', 'Last used']);
+  await expect.soft(page.getByRole('columnheader')).toHaveText(['Name', 'Address', 'Visits', 'Last used']);
 });
 
 /* Known defect: aria-pressed is written only in the pressed position, and the name flips as well. */
@@ -519,61 +519,16 @@ test('the settings page names every control, including the collected-link ones',
   }
 
   for (const wanted of [
-    'Group by domain',
-    'Include private windows',
+    'Show collected links as',
+    'Private windows',
+    'Pause collecting',
     'Keep collected links for',
-    'Keep at most',
-    'New addresses a day',
-    'Show rows seen at least',
-    'Add a site rule',
-    'Exclude a site or a page',
     'Clear collected links'
   ]) {
     expect(
       names.some((name) => name.startsWith(wanted)),
       `Settings names "${wanted}" (panes: ${seen.join(' | ')}; names: ${names.filter((name) => name !== '').slice(0, 30).join(' | ')})`
     ).toBe(true);
-  }
-});
-
-test('the site-rule and exclusion dialogs name their field and their scope, and give focus back', async ({
-  page
-}) => {
-  await createVault(page);
-  await addBookmark(page, { url: 'https://example.com/one', name: 'One' });
-
-  const cases = [
-    {
-      item: /^Add a site rule/,
-      title: 'Record a site differently',
-      field: 'Site',
-      scope: 'How to record this site'
-    },
-    {
-      item: /^Exclude a site or a page/,
-      title: 'Never collect this',
-      field: 'Site, hostname or path',
-      scope: 'What to exclude'
-    }
-  ];
-
-  for (const { item, title, field, scope } of cases) {
-    const modal = await openSettings(page);
-    const opener = await settingsItem(modal, item);
-    await opener.click();
-
-    const dialog = page.getByRole('dialog', { name: title });
-    await expect(dialog, `${title} is a named dialog`).toBeVisible();
-    await expect(page.getByRole('textbox', { name: field }), `${title} focuses its field`).toBeFocused();
-    await expect(page.getByRole('combobox', { name: scope }), `${title} names its scope`).toBeVisible();
-    expect(await unnamedControls(page), `unnamed controls in ${title}`).toEqual([]);
-
-    /* Cancel leaves the dialog and puts the keyboard back on the Settings row that started it.
-       (Escape is known to close Settings behind the dialog as well; that is an app defect, not this
-       test's subject.) */
-    await dialog.getByRole('button', { name: 'Cancel' }).click();
-    await expect(dialog).toHaveCount(0);
-    await expect(opener, `${title} gives focus back`).toBeFocused();
   }
 });
 

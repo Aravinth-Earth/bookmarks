@@ -21,7 +21,7 @@ function stub(routes) {
   const calls = [];
   const fetch = async (url, options = {}) => {
     const path = new URL(url, 'https://example.test').pathname;
-    calls.push({ url, path, method: options.method ?? 'GET', body: options.body, headers: options.headers });
+    calls.push({ path, method: options.method ?? 'GET', body: options.body, headers: options.headers });
     const route = routes[path];
     if (!route) return new Response('{}', { status: 404 });
     const [status, payload] = route;
@@ -70,29 +70,6 @@ function creationServer({
   };
   return { fetch, bodies };
 }
-
-test('the v2 row routes send their body and their query', async () => {
-  const account = ACCOUNT.accountId;
-  const server = stub({
-    [`/api/a/${account}/sync`]: [200, { seq: 3, rows: [], next: null }],
-    [`/api/a/${account}/changes`]: [200, { seq: 3, rows: [], next: null }],
-    [`/api/a/${account}/manifest`]: [200, { seq: 3, rows: [], next: null }]
-  });
-  const client = new SyncClient({ fetch: server.fetch });
-  client.accountId = account;
-  client.token = 't'.repeat(32);
-
-  const pushed = await client.syncRows({ since: 1, rows: [{ key: 'k' }] });
-  assert.equal(pushed.seq, 3);
-  assert.equal(server.calls[0].method, 'POST');
-  assert.deepEqual(JSON.parse(server.calls[0].body), { since: 1, rows: [{ key: 'k' }] });
-
-  await client.changes(2, 50);
-  assert.equal(new URL(server.calls[1].url, 'https://example.test').search, '?since=2&limit=50');
-
-  await client.manifest('abc', 25);
-  assert.equal(new URL(server.calls[2].url, 'https://example.test').search, '?cursor=abc&limit=25');
-});
 
 test('the device kind is one word, and unknown when it cannot be told', () => {
   assert.ok(['mobile', 'desktop', 'unknown'].includes(clientKind()));
@@ -282,6 +259,11 @@ test('every request that carries a body declares it is JSON', async () => {
      this copy first has no local record to ask. */
   const pushed = JSON.parse(calls.find((call) => call.path.endsWith('/vault')).body);
   assert.equal(pushed.iterations, 600_000);
+
+  /* An argon2id vault carries no PBKDF2 count: a zero (or missing) count is not sent at all. */
+  await client.push(1, { iv: 'a'.repeat(16), ct: 'b'.repeat(8), iterations: 0 });
+  const zeroed = JSON.parse(calls.filter((call) => call.path.endsWith('/vault')).pop().body);
+  assert.equal(zeroed.iterations, undefined, 'a zero count is left off the wire');
 
   const carrying = calls.filter((call) => call.body !== undefined);
   assert.ok(carrying.length >= 4, 'creation twice, sign-in and a save each send a body');

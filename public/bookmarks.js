@@ -6,14 +6,17 @@
  * clock beyond the `now` a caller passes in.
  *
  * `mergeDocuments` is the rule that lets two devices converge without the server ever seeing a
- * bookmark. It is last-write-wins per field, `clickCount` takes the larger side because a click
- * happened or it did not, and a deletion is a tombstone that outlives the record it removed.
+ * bookmark. It is last-write-wins per field, and a deletion is a tombstone that outlives the record it removed.
+ * A bookmark is a marker — its address, name, category, pin or colour — and carries no counts: visits are rows of
+ * their own, kept beside the document, and every count a view shows is counted from them.
  */
 
 export const SCHEMA = 1;
-export const MAX_BOOKMARKS = 500;
 export const MAX_URL_LENGTH = 2048;
 export const MAX_NAME_LENGTH = 120;
+/* A category is one short label, not prose: it caps the pill the list draws and the key the
+   categories view groups by. */
+export const MAX_CATEGORY_LENGTH = 32;
 /* How long the field and the filtered list stay as they are after a bookmark is opened from a
    search. A search exists to find one bookmark; once it is open, the filter is no longer what
    the person is reading. */
@@ -22,21 +25,11 @@ export const SEARCH_CLEAR_DELAY_MS = 5000;
    against a tombstone list that grows forever. */
 export const TOMBSTONE_DAYS = 180;
 
-/* The audit log is a ring, not a history: the vault is small and sealed, and a line kept for
-   every count change since the beginning would grow without bound inside it. */
-export const MAX_ACTIVITY = 100;
-export const ACTIVITY_DAYS = 90;
-/* A log is a small part of the vault, not most of it. At roughly 280 characters for a full
-   line with a real address, 24,000 characters is about 80 lines; a shorter address holds more,
-   up to the 100-line cap. The oldest lines fall first. */
-export const MAX_ACTIVITY_CHARS = 24_000;
 /* The whole document, as JSON, that still seals inside the hosted copy. The copy is 1,000,000
    ciphertext characters (`ACCOUNT_MAX_CT_CHARS`); a 1 KiB-padded plaintext plus the GCM tag
    becomes 4/3 as many base64url characters, so 750,000 plaintext bytes is the ceiling. The
-   envelope and the padding bucket need a little of that, and this leaves a margin. The size is
-   the whole document, not only the log: a large vault leaves the log less room, and `fitActivity`
-   drops the oldest lines until both fit. tests/activity.test.mjs checks this against the real
-   server cap. */
+   envelope and the padding bucket need a little of that, and this leaves a margin. The icon maps
+   are trimmed to fit (`fitDocument`), so the seal is never refused for what the pictures took. */
 export const FREE_DOCUMENT_BYTES = 740_000;
 /* The collected rows' pictures live inside the sealed document, so they need a bound of their
    own against it: how many hosts may keep one, and how many bytes those pictures may take. A
@@ -54,24 +47,9 @@ export const MAX_COLLECTED_ICON_BYTES = 24_000;
    that walked a large history would fill the vault with retry stamps and make the seal the thing
    that refuses a save. */
 export const MAX_ICON_TRIES = 512;
-export const ACTIVITY_CAUSES = Object.freeze([
-  'click',
-  'open',
-  'merge',
-  'restore',
-  'import',
-  'history-import'
-]);
-
-const ACTIVITY_MS = ACTIVITY_DAYS * 24 * 60 * 60 * 1000;
-const ACTIVITY_CAUSE_SET = new Set(ACTIVITY_CAUSES);
-/* The name a count change is filed under when the caller did not say who was looking. It is not
-   a device id and names nobody; it only keeps the event shape whole. */
-const UNSETTLED_DEVICE = 'unsettled';
-
 const TOMBSTONE_MS = TOMBSTONE_DAYS * 24 * 60 * 60 * 1000;
-const SORTS = new Set(['clicks', 'recent', 'name', 'lastClicked']);
-const PATCHABLE = new Set(['name', 'url', 'clickCount', 'pinned', 'hideLabel', 'icon', 'color']);
+const SORTS = new Set(['clicks', 'recent', 'name', 'lastClicked', 'manual']);
+const PATCHABLE = new Set(['name', 'url', 'pinned', 'hideLabel', 'icon', 'color', 'category']);
 
 function fail(code, message) {
   const error = new Error(`bookmarks: ${message}`);
@@ -147,6 +125,67 @@ export function normalizeUrl(input) {
   return { url: parsed.href, hostname: parsed.hostname, origin: parsed.origin };
 }
 
+/**
+ * A category as the app stores it: a short label with its edges trimmed and its interior runs of
+ * whitespace folded to one space. Anything that is not a string — null and undefined included — is
+ * no category at all. Length is left to the caller, so add and edit refuse it the same way.
+ */
+export function normaliseCategory(value) {
+  if (typeof value !== 'string') return '';
+  return String(value).trim().replace(/\s+/g, ' ');
+}
+
+/** The key a category groups under: its lowercased, normalised form; empty means uncategorised. */
+export function categoryKey(value) {
+  return normaliseCategory(value).toLocaleLowerCase();
+}
+
+/** Code-point order, for where locale comparison has already said two strings are equal. */
+function compareCodePoints(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+/** Order the spellings of one category by use, then the locale's base order, then exact code points. */
+function compareCategoryVariants(left, right) {
+  return right[1] - left[1] ||
+    left[0].localeCompare(right[0], undefined, { sensitivity: 'base' }) ||
+    compareCodePoints(left[0], right[0]);
+}
+
+/**
+ * The distinct categories a set of bookmarks names, each with a display label, a grouping key and a
+ * count. Uncategorised bookmarks are left out. The label is the spelling used most often for that
+ * key; a tie goes to the spelling that sorts first, so the same vault always shows the same label.
+ * The records it reads are never changed.
+ */
+export function listCategories(bookmarks) {
+  const groups = new Map();
+  for (const bookmark of Array.isArray(bookmarks) ? bookmarks : []) {
+    const key = categoryKey(bookmark?.category);
+    if (key === '') continue;
+    const variant = normaliseCategory(bookmark?.category);
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, variants: new Map() };
+      groups.set(key, group);
+    }
+    group.variants.set(variant, (group.variants.get(variant) ?? 0) + 1);
+  }
+
+  return [...groups.values()]
+    .map(({ key, variants }) => {
+      const entries = [...variants.entries()];
+      let count = 0;
+      for (const [, used] of entries) count += used;
+      return { key, label: entries.sort(compareCategoryVariants)[0][0], count };
+    })
+    .sort(
+      (left, right) =>
+        left.label.localeCompare(right.label, undefined, { sensitivity: 'base' }) ||
+        compareCodePoints(left.key, right.key)
+    );
+}
+
 function isIso(value) {
   return typeof value === 'string' && !Number.isNaN(Date.parse(value));
 }
@@ -169,7 +208,6 @@ export function createDocument() {
     schema: SCHEMA,
     bookmarks: [],
     tombstones: [],
-    activity: [],
     prefs: { iconOnly: false }
   };
 }
@@ -276,6 +314,10 @@ export function fitCollectedIcons(
 
   if (first === 0 && usable.length === hosts.length) return document;
   return fitted;
+}
+
+function documentBytes(value) {
+  return new TextEncoder().encode(JSON.stringify(value)).length;
 }
 
 /** One map entry as the JSON will carry it, quotes, colon and comma included. */
@@ -387,9 +429,6 @@ function nextId() {
  */
 export function addBookmark(document, input, now = Date.now) {
   assertDocument(document, 'the document');
-  if (document.bookmarks.length >= MAX_BOOKMARKS) {
-    throw fail('LIMIT', `a vault holds at most ${MAX_BOOKMARKS} bookmarks`);
-  }
 
   const { url, hostname, origin } = normalizeUrl(input?.url);
   const existing = findByUrl(document, url);
@@ -404,24 +443,9 @@ export function addBookmark(document, input, now = Date.now) {
     throw fail('INVALID_NAME', `a name is at most ${MAX_NAME_LENGTH} characters`);
   }
 
-  const clickCount = input?.clickCount ?? 0;
-  if (!Number.isInteger(clickCount) || clickCount < 0) {
-    throw fail('INVALID_CLICKS', 'a click count is a whole number, zero or more');
-  }
-
-  /* Opens made in the browser are counted by the extension, on each device separately, and mirrored here: a
-     bookmark's uses are the sum of what every device saw. Each device writes only its own slot, so a merge can add
-     them up without ever adding the same visit twice. */
-  const uses = normaliseUses(input?.uses);
-
-  /* A document written before the slots existed carries one number and no device name; it becomes the slot called
-     `legacy`, which keeps the count and never grows. */
-  if (Object.keys(uses).length === 0 && input?.openCount !== undefined) {
-    const openCount = input.openCount;
-    if (!Number.isInteger(openCount) || openCount < 0) {
-      throw fail('INVALID_CLICKS', 'an open count is a whole number, zero or more');
-    }
-    if (openCount > 0) uses[LEGACY_DEVICE] = openCount;
+  const category = normaliseCategory(input?.category);
+  if (category.length > MAX_CATEGORY_LENGTH) {
+    throw fail('INVALID_CATEGORY', `a category is at most ${MAX_CATEGORY_LENGTH} characters`);
   }
 
   const at = iso(now);
@@ -431,19 +455,17 @@ export function addBookmark(document, input, now = Date.now) {
     hostname,
     origin,
     name,
+    category,
     /* A hidden search term from an imported library (the retired app's `actual_name`). It is
        never rendered: a pill that used to be icon-only stays icon-only, but searching for the
        site's real title still finds it. */
     search: typeof input?.search === 'string' ? input.search.trim() : '',
-    clickCount,
-    uses,
     pinned: Boolean(input?.pinned),
     hideLabel: Boolean(input?.hideLabel),
     icon: input?.icon ?? null,
     color: input?.color ?? null,
     createdAt: at,
-    updatedAt: at,
-    lastClickedAt: null
+    updatedAt: at
   };
 
   return {
@@ -452,358 +474,15 @@ export function addBookmark(document, input, now = Date.now) {
   };
 }
 
-/** The slot a count from a build that kept one number instead of one per device lands in. */
-export const LEGACY_DEVICE = 'legacy';
-
 /**
- * Per-device counts, cleaned: a device name that is not a name and a count that is not a whole number are refused,
- * a zero is not stored, and anything that is not an object is no counts at all.
+ * Keep the document inside the size the sealed copy allows: the two icon maps are trimmed to their own budgets,
+ * oldest first, so a vault that filled up on pictures loses pictures rather than bookmarks.
  */
-export function normaliseUses(input) {
-  const source = input && typeof input === 'object' ? input : {};
-  const uses = {};
-  for (const [device, count] of Object.entries(source)) {
-    if (typeof device !== 'string' || device === '') {
-      throw fail('INVALID_CLICKS', 'a device count is filed under a device name');
-    }
-    if (!Number.isInteger(count) || count < 0) {
-      throw fail('INVALID_CLICKS', 'a device count is a whole number, zero or more');
-    }
-    if (count > 0) uses[device] = count;
-  }
-  return uses;
-}
-
-/** Two devices' counts, slot by slot, keeping the larger of each: each slot only ever rises on its own device. */
-export function mergeUses(left, right) {
-  const merged = { ...normaliseUses(left) };
-  for (const [device, count] of Object.entries(normaliseUses(right))) {
-    if ((merged[device] ?? 0) < count) merged[device] = count;
-  }
-  return merged;
-}
-
-/** A bookmark's counts, including a number carried by a document written before the slots existed. */
-function usesOf(bookmark) {
-  const uses = normaliseUses(bookmark?.uses);
-  if (Object.keys(uses).length === 0 && Number.isInteger(bookmark?.openCount)) {
-    if (bookmark.openCount > 0) uses[LEGACY_DEVICE] = bookmark.openCount;
-  }
-  return uses;
-}
-
-/**
- * Record what one device has seen.
- *
- * The extension's count is that device's running total, so this is a mirror and never an addition: the same total
- * arriving twice leaves the bookmark where it was, and a lower total is ignored. Two devices never write each
- * other's slot, which is what lets a merge add the slots up.
- */
-export function recordUses(document, id, deviceId, count, now = Date.now) {
-  assertDocument(document, 'the document');
-  if (typeof deviceId !== 'string' || deviceId === '') {
-    throw fail('INVALID_CLICKS', 'a device count needs a device');
-  }
-  if (!Number.isInteger(count) || count < 0) {
-    throw fail('INVALID_CLICKS', 'a device count is a whole number, zero or more');
-  }
-
-  const at = findIndex(document, id);
-  const current = document.bookmarks[at];
-  const uses = usesOf(current);
-  if ((uses[deviceId] ?? 0) >= count) return document;
-
-  const updated = { ...current, uses: { ...uses, [deviceId]: count }, updatedAt: iso(now) };
-  const bookmarks = [...document.bookmarks];
-  bookmarks[at] = updated;
-
-  const event = activityEvent(
-    {
-      device: deviceId,
-      bookmarkId: id,
-      url: current.url,
-      cause: 'open',
-      before: useCount(current),
-      after: useCount(updated),
-      slot: { device: deviceId, before: uses[deviceId] ?? 0, after: count }
-    },
-    now
-  );
-
-  return appendActivity({ ...document, bookmarks }, [event], now);
-}
-
-/**
- * Record how many times the browser has opened this bookmark, for a document from a build that had one number and
- * no device names. Kept for that caller; nothing in the page uses it.
- */
-export function setOpenCount(document, id, count, now = Date.now) {
-  return recordUses(document, id, LEGACY_DEVICE, count, now);
-}
-
-/** How many times a bookmark has been used: opened from this list, or opened in the browser. */
-export function useCount(bookmark) {
-  const opened = Object.values(usesOf(bookmark)).reduce((total, count) => total + count, 0);
-  const clicks = Number.isInteger(bookmark?.clickCount) ? bookmark.clickCount : 0;
-  return clicks + opened;
-}
-
-/**
- * How a bookmark's uses divide between this profile and the other ones that share the vault.
- *
- * The device ids are random and name nothing, so the honest split is two-way: what this profile
- * counted, and what every other slot counted. The legacy single number belongs to the device whose
- * build wrote it, which is the one asking, so it counts as "here" and so does the old unnamed slot.
- */
-export function useSplit(bookmark, device) {
-  const uses = usesOf(bookmark);
-  let here = bookmark?.clickCount ?? 0;
-  let elsewhere = 0;
-  for (const [id, count] of Object.entries(uses)) {
-    if (id === device || id === LEGACY_DEVICE) here += count;
-    else elsewhere += count;
-  }
-  return { here, elsewhere, total: here + elsewhere };
-}
-
-/**
- * A click this browser is already counting, written as this device's open.
- *
- * A click in the vault opens the page in this browser, and an extension that is collecting counts that same load.
- * Writing both would count one visit twice: the click raises `clickCount`, and the alignment step then raises this
- * device's slot to the extension's total, which already includes the load. Recording the click as the device's open
- * keeps the visit at one, keeps the "opened here" side of the split, and still stamps `lastClickedAt` so the list can
- * sort by it. A browser with no collector goes on writing `recordClick`, where the click is the only count there is.
- */
-export function recordOpenHere(document, id, device, now = Date.now) {
-  assertDocument(document, 'the document');
-  if (typeof device !== 'string' || device === '') throw fail('INVALID_CLICKS', 'an open needs a device');
-
-  const at = findIndex(document, id);
-  const current = document.bookmarks[at];
-  const uses = usesOf(current);
-  const before = uses[device] ?? 0;
-  const clickedAt = iso(now);
-
-  const updated = {
-    ...current,
-    uses: { ...uses, [device]: before + 1 },
-    lastClickedAt: clickedAt,
-    updatedAt: clickedAt
-  };
-  const bookmarks = [...document.bookmarks];
-  bookmarks[at] = updated;
-
-  const event = activityEvent(
-    {
-      device,
-      bookmarkId: id,
-      url: current.url,
-      cause: 'open',
-      before: useCount(current),
-      after: useCount(updated),
-      slot: { device, before, after: before + 1 }
-    },
-    now
-  );
-
-  return appendActivity({ ...document, bookmarks }, [event], now);
-}
-
-/* --------------------------------------------------------------- the activity log */
-
-/**
- * One line about one count change.
- *
- * It is stored inside the sealed document, never beside it: `device` names the device that saw
- * the change and `slot` names the device whose count moved where that is known, so a merge can
- * say "another device counted this" without pretending the visit happened here. The two totals
- * are the sum the person reads on the row, before and after.
- *
- * A URL is kept because a line without an address cannot be checked against anything. Nothing
- * in this shape is written anywhere except the vault blob.
- */
-function normaliseEvent(input) {
-  if (!input || typeof input !== 'object') return null;
-
-  const { id, at, device, bookmarkId, url, cause, before, after } = input;
-  if (typeof id !== 'string' || id === '') return null;
-  if (!isIso(at)) return null;
-  if (typeof device !== 'string' || device === '') return null;
-  if (typeof bookmarkId !== 'string' || bookmarkId === '') return null;
-  if (typeof url !== 'string') return null;
-  if (!ACTIVITY_CAUSE_SET.has(cause)) return null;
-  if (!Number.isInteger(before) || before < 0) return null;
-  if (!Number.isInteger(after) || after < 0) return null;
-
-  let slot = null;
-  if (input.slot && typeof input.slot === 'object') {
-    const moved = input.slot;
-    if (
-      typeof moved.device === 'string' &&
-      moved.device !== '' &&
-      Number.isInteger(moved.before) &&
-      moved.before >= 0 &&
-      Number.isInteger(moved.after) &&
-      moved.after >= 0
-    ) {
-      slot = { device: moved.device, before: moved.before, after: moved.after };
-    }
-  }
-
-  return { id, at, device, bookmarkId, url, cause, before, after, slot };
-}
-
-/**
- * The log as the vault holds it: newest first, one entry per id, at most `MAX_ACTIVITY` lines,
- * nothing older than `ACTIVITY_DAYS`, and no larger than the vault's room for it. A vault
- * written before the log existed has no `activity`, which reads as no lines rather than an
- * error.
- */
-export function normaliseActivity(input, now = Date.now) {
-  if (!Array.isArray(input)) return [];
-
-  const stamp = typeof now === 'function' ? now() : now;
-  const cutoff = stamp - ACTIVITY_MS;
-  const kept = new Map();
-  for (const raw of input) {
-    const event = normaliseEvent(raw);
-    if (!event) continue;
-    if (Date.parse(event.at) < cutoff) continue;
-
-    /* The id is what makes a merge idempotent; when two copies disagree about one id, the later
-       observation is the one kept, and equal stamps keep the first seen. */
-    const seen = kept.get(event.id);
-    if (!seen || event.at > seen.at) kept.set(event.id, event);
-  }
-
-  const newest = [...kept.values()].sort(compareActivity).slice(0, MAX_ACTIVITY);
-
-  /* The size bound is applied newest first: an old line falls before a recent one, and the
-     newest line is kept even when it is the only one that would exceed the budget. */
-  const bounded = [];
-  let chars = 0;
-  for (const event of newest) {
-    const size = JSON.stringify(event).length + 1;
-    if (bounded.length > 0 && chars + size > MAX_ACTIVITY_CHARS) break;
-    bounded.push(event);
-    chars += size;
-  }
-  return bounded;
-}
-
-function compareActivity(left, right) {
-  return right.at.localeCompare(left.at) || right.id.localeCompare(left.id);
-}
-
-/** The document's size as the sealed envelope will carry it: UTF-8 bytes of its JSON. */
-function documentBytes(value) {
-  return new TextEncoder().encode(JSON.stringify(value)).length;
-}
-
-/**
- * Drop the oldest lines until the whole document fits the free hosted copy.
- *
- * The icon maps are trimmed to their own budgets first: the attempts lose their oldest stamps and
- * the pictures their oldest hosts, so a vault that filled up on icons loses icons rather than the
- * log, and the size measured below is the size that will be sealed.
- *
- * The log budget above bounds the log on its own; this bounds it against everything else in the
- * vault. A library already near the cap leaves little room, and a log is the part that can go —
- * bookmarks are never cut. The newest line is kept as long as it fits at all; a document whose
- * bookmarks alone are over the cap is returned with an empty log rather than pretending to fix
- * something the log did not cause.
- */
-export function fitActivity(document, { maxBytes = FREE_DOCUMENT_BYTES } = {}) {
+export function fitDocument(document, { maxBytes = FREE_DOCUMENT_BYTES } = {}) {
   const attempts = fitIconTries(document, { maxDocumentBytes: maxBytes });
-  const fitted = fitCollectedIcons(attempts, { maxDocumentBytes: maxBytes });
-  const activity = Array.isArray(fitted.activity) ? fitted.activity : [];
-  if (activity.length === 0) return fitted;
-
-  let bytes = documentBytes(fitted);
-  if (bytes <= maxBytes) return fitted;
-
-  const kept = [...activity];
-  while (kept.length > 0 && bytes > maxBytes) {
-    /* One event plus the comma that separated it from the next; the oldest is last. */
-    bytes -= documentBytes(kept.pop()) + 1;
-  }
-  return { ...fitted, activity: kept };
+  return fitCollectedIcons(attempts, { maxDocumentBytes: maxBytes });
 }
 
-/** Build one event for the log, refusing a shape that could not be read back. */
-export function activityEvent(input, now = Date.now) {
-  const event = normaliseEvent({
-    id: input?.id ?? nextId(),
-    at: input?.at ?? iso(now),
-    device: input?.device ?? UNSETTLED_DEVICE,
-    bookmarkId: input?.bookmarkId,
-    url: input?.url,
-    cause: input?.cause,
-    before: input?.before,
-    after: input?.after,
-    slot: input?.slot ?? null
-  });
-
-  if (!event) {
-    throw fail(
-      'INVALID_ACTIVITY',
-      'an activity event needs a device, a bookmark, a URL, a known cause and two totals'
-    );
-  }
-  return event;
-}
-
-/** Add lines to the ring, dropping duplicates, anything past the bound and anything past the document's room. */
-export function appendActivity(document, events, now = Date.now) {
-  assertDocument(document, 'the document');
-  const incoming = Array.isArray(events) ? events : [events];
-  const activity = normaliseActivity(
-    [...incoming, ...(Array.isArray(document.activity) ? document.activity : [])],
-    now
-  );
-  return fitActivity({ ...document, activity });
-}
-
-/**
- * Which device's slot moved between two readings of one bookmark, when exactly one did.
- *
- * A merge can raise one device slot, both, or only the list-click number. The first case can
- * name the device; the second cannot, and its event says nothing about a slot rather than
- * guessing. The click number is not filed under a device, so an observer is named when it is
- * the only thing that moved.
- */
-export function changedSlot(before, after, observer = UNSETTLED_DEVICE) {
-  const beforeUses = before ? usesOf(before) : {};
-  const afterUses = after ? usesOf(after) : {};
-  const moved = [];
-
-  for (const device of new Set([...Object.keys(beforeUses), ...Object.keys(afterUses)])) {
-    const was = beforeUses[device] ?? 0;
-    const now = afterUses[device] ?? 0;
-    if (now > was) moved.push({ device, before: was, after: now });
-  }
-  if (moved.length === 1) return moved[0];
-
-  const beforeClicks = Number.isInteger(before?.clickCount) ? before.clickCount : 0;
-  const afterClicks = Number.isInteger(after?.clickCount) ? after.clickCount : 0;
-  if (moved.length === 0 && afterClicks > beforeClicks) {
-    return { device: observer, before: beforeClicks, after: afterClicks };
-  }
-  return null;
-}
-
-/**
- * The deterministic id a merge line is filed under.
- *
- * Random ids would grow the log each time the same remote copy was merged; the same change seen
- * twice must be the same line. The values that make the change are what name it.
- */
-function mergeEventId(cause, bookmark, before, after, slot) {
-  return `${cause}:${bookmark.id}:${before}:${after}:${bookmark.updatedAt}:${slot?.device ?? '-'}`;
-}
-
-/** Change one bookmark. A URL change is re-normalised and re-checked for duplicates. */
 export function updateBookmark(document, id, patch, now = Date.now) {
   assertDocument(document, 'the document');
   const at = findIndex(document, id);
@@ -834,15 +513,12 @@ export function updateBookmark(document, id, patch, now = Date.now) {
       continue;
     }
 
-    if (key === 'clickCount') {
-      if (!Number.isInteger(value) || value < 0) {
-        throw fail('INVALID_CLICKS', 'a click count is a whole number, zero or more');
+    if (key === 'category') {
+      const category = normaliseCategory(value);
+      if (category.length > MAX_CATEGORY_LENGTH) {
+        throw fail('INVALID_CATEGORY', `a category is at most ${MAX_CATEGORY_LENGTH} characters`);
       }
-      /* The edit sheet is drawn from a reading. A merge that raised the count while it was open,
-         or a number typed by hand, must not write a lower total back into the vault: the count
-         only moves up, exactly like a device slot. */
-      const currentClicks = Number.isInteger(current.clickCount) ? current.clickCount : 0;
-      changes.clickCount = Math.max(currentClicks, value);
+      changes.category = category;
       continue;
     }
 
@@ -918,39 +594,6 @@ export function deleteBookmark(document, id, now = Date.now) {
   };
 }
 
-/** One click: the count and the moment are what the ordering uses. */
-export function recordClick(document, id, now = Date.now, { device = UNSETTLED_DEVICE } = {}) {
-  assertDocument(document, 'the document');
-  const at = findIndex(document, id);
-  const current = document.bookmarks[at];
-  const clickedAt = iso(now);
-  const beforeClicks = Number.isInteger(current.clickCount) ? current.clickCount : 0;
-
-  const updated = {
-    ...current,
-    clickCount: beforeClicks + 1,
-    lastClickedAt: clickedAt,
-    updatedAt: clickedAt
-  };
-
-  const event = activityEvent(
-    {
-      device,
-      bookmarkId: id,
-      url: current.url,
-      cause: 'click',
-      before: useCount(current),
-      after: useCount(updated),
-      slot: { device, before: beforeClicks, after: beforeClicks + 1 }
-    },
-    now
-  );
-
-  const bookmarks = [...document.bookmarks];
-  bookmarks[at] = updated;
-  return appendActivity({ ...document, bookmarks }, [event], now);
-}
-
 export function togglePin(document, id, now = Date.now) {
   assertDocument(document, 'the document');
   const at = findIndex(document, id);
@@ -970,7 +613,7 @@ export function filterBookmarks(document, query) {
   if (needle === '') return [...document.bookmarks];
 
   return document.bookmarks.filter((bookmark) =>
-    `${bookmark.name}\n${bookmark.search ?? ''}\n${bookmark.hostname}\n${bookmark.url}`
+    `${bookmark.name}\n${bookmark.search ?? ''}\n${bookmark.category ?? ''}\n${bookmark.hostname}\n${bookmark.url}`
       .toLowerCase()
       .includes(needle)
   );
@@ -990,21 +633,61 @@ export function searchNarrowsList(document, query) {
 }
 
 /**
- * A sorted copy. Pinned bookmarks come first in every mode except `name`, where an alphabet the
- * user is reading should not jump around.
+ * The manual order as a list of ids: every id the stored list still names, in the stored order,
+ * followed by any bookmark the list has never seen, oldest first. A remembered order that keeps
+ * an id the vault no longer holds is pruned, and a bookmark added since the last drag lands at
+ * the bottom.
  */
-export function sortBookmarks(document, mode = 'clicks') {
+export function normalizeManualOrder(bookmarks, stored = []) {
+  if (!Array.isArray(bookmarks)) throw fail('INVALID_DOCUMENT', 'manual order needs the bookmarks');
+  const known = new Set(bookmarks.map((bookmark) => bookmark.id));
+  const seen = new Set();
+  const order = [];
+  const kept = Array.isArray(stored) ? stored : [];
+  for (const id of kept) {
+    if (typeof id === 'string' && known.has(id) && !seen.has(id)) {
+      seen.add(id);
+      order.push(id);
+    }
+  }
+  const rest = bookmarks
+    .filter((bookmark) => !seen.has(bookmark.id))
+    .sort(compareAdded);
+  for (const bookmark of rest) order.push(bookmark.id);
+  return order;
+}
+
+/** The order bookmarks were added, oldest first. The id breaks a tie inside one millisecond. */
+function compareAdded(left, right) {
+  return String(left.createdAt ?? '').localeCompare(String(right.createdAt ?? '')) ||
+    String(left.id).localeCompare(String(right.id));
+}
+
+/**
+ * A sorted copy. Pinned bookmarks come first in every mode except `name`, where an alphabet the
+ * user is reading should not jump around, and `manual`, where a dragged position is the only
+ * order the person asked for.
+ */
+export function sortBookmarks(document, mode = 'clicks', manualOrder = []) {
   assertDocument(document, 'the document');
   if (!SORTS.has(mode)) throw fail('INVALID_SORT', `"${mode}" is not a sort mode`);
 
+  if (mode === 'manual') {
+    const stored = Array.isArray(manualOrder) ? manualOrder : [];
+    const index = new Map(stored.map((id, at) => [id, at]));
+    const rank = (bookmark) => (index.has(bookmark.id) ? index.get(bookmark.id) : stored.length);
+    return [...document.bookmarks].sort(
+      (left, right) => rank(left) - rank(right) || compareAdded(left, right)
+    );
+  }
+
+  /* `clicks` and `lastClicked` are about visits, which this module does not hold: the page orders those itself from
+     the visit rows, and here the two fall back to the name so the base order is still stable and deterministic. */
   const order = {
-    clicks: (left, right) =>
-      useCount(right) - useCount(left) || compareNames(left, right),
+    clicks: (left, right) => compareNames(left, right),
     recent: (left, right) => right.createdAt.localeCompare(left.createdAt),
     name: (left, right) => compareNames(left, right),
-    lastClicked: (left, right) =>
-      (right.lastClickedAt ?? '').localeCompare(left.lastClickedAt ?? '') ||
-      compareNames(left, right)
+    lastClicked: (left, right) => compareNames(left, right)
   }[mode];
 
   return [...document.bookmarks].sort((left, right) => {
@@ -1037,12 +720,6 @@ function isExpired(tombstone, now) {
 export function mergeDocuments(local, remote, now = Date.now, options = {}) {
   assertDocument(local, 'the local document');
   assertDocument(remote, 'the remote document');
-
-  const device = options.device ?? UNSETTLED_DEVICE;
-  const cause = options.cause ?? 'merge';
-  if (!ACTIVITY_CAUSE_SET.has(cause)) {
-    throw fail('INVALID_ACTIVITY', `"${cause}" is not a reason a count can change`);
-  }
 
   const localById = new Map(local.bookmarks.map((bookmark) => [bookmark.id, bookmark]));
   const remoteById = new Map(remote.bookmarks.map((bookmark) => [bookmark.id, bookmark]));
@@ -1082,33 +759,6 @@ export function mergeDocuments(local, remote, now = Date.now, options = {}) {
     else if (right && merged.updatedAt !== left.updatedAt) statistics.updated += 1;
   }
 
-  /* A merge that raised a total leaves one line per bookmark whose total moved. A merge that
-     changed only a name, a colour or a click's moment leaves none: the log is about counts. */
-  const events = [];
-  for (const merged of bookmarks) {
-    const before = localById.get(merged.id);
-    const was = before ? useCount(before) : 0;
-    const is = useCount(merged);
-    if (is <= was) continue;
-
-    const slot = changedSlot(before ?? null, merged, device);
-    events.push(
-      activityEvent(
-        {
-          id: mergeEventId(cause, merged, was, is, slot),
-          device,
-          bookmarkId: merged.id,
-          url: merged.url,
-          cause,
-          before: was,
-          after: is,
-          slot
-        },
-        now
-      )
-    );
-  }
-
   /* Neither icon map is deleted by a merge. A remote copy that carries neither leaves the local
      maps exactly as they are; one that carries either is unioned in, so the device that asked a
      host last, or the one that has the picture, still has it after converging. A key is only
@@ -1118,10 +768,6 @@ export function mergeDocuments(local, remote, now = Date.now, options = {}) {
     schema: SCHEMA,
     bookmarks,
     tombstones: keptTombstones,
-    activity: normaliseActivity(
-      [...events, ...(local.activity ?? []), ...(remote.activity ?? [])],
-      now
-    ),
     prefs: newerPrefs(local.prefs, remote.prefs)
   };
 
@@ -1131,7 +777,7 @@ export function mergeDocuments(local, remote, now = Date.now, options = {}) {
   const collectedIcons = mergeCollectedIcons(local, remote);
   if (Object.keys(collectedIcons).length > 0) document.collectedIcons = collectedIcons;
 
-  return { document: fitActivity(document), statistics };
+  return { document: fitDocument(document), statistics };
 }
 
 function mergeOne(left, right) {
@@ -1178,19 +824,20 @@ function prefStamp(prefs) {
  */
 export function mergeBookmark(left, right) {
   const newer = left.updatedAt >= right.updatedAt ? left : right;
+  /* A build written before categories carried no `category` key at all. If that record is the
+     newer one, plain LWW would drop the label the other side holds, so fall back to whichever side
+     does carry one. An explicit empty string is a real clear and, being a carried field, wins. */
+  const category = Object.prototype.hasOwnProperty.call(newer, 'category')
+    ? newer.category
+    : (left.category ?? right.category ?? '');
   return {
     ...newer,
+    category,
     createdAt: earlier(left.createdAt, right.createdAt),
     updatedAt: later(left.updatedAt, right.updatedAt),
     /* A sealed copy carries no pictures. If the record that won has no icon, keep the one this
        device already holds; a remote null is "not carried", not "removed". An imported file that
        does carry one still wins. */
-    icon: right.icon ?? left.icon ?? null,
-    clickCount: Math.max(left.clickCount, right.clickCount),
-    /* Each device counts its own browser's opens in its own slot, so a merge takes the larger number inside each
-       slot and keeps both slots: the total is their sum. Adding the totals of two devices would grow the count
-       every time the same merge ran; adding the slots is what the slots are for. */
-    uses: mergeUses(usesOf(left), usesOf(right)),
-    lastClickedAt: later(left.lastClickedAt, right.lastClickedAt)
+    icon: right.icon ?? left.icon ?? null
   };
 }
