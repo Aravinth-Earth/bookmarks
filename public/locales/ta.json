@@ -762,7 +762,13 @@
     "Open the releases page": "வெளியீட்டுப் பக்கத்தைத் திற",
     "This page speaks a newer version of the bridge than the extension in this browser. New visits are not saved until it is updated. Open the releases page, update “Bookmarks — collected links”, then reload this page.": "இந்தப் பக்கம் இந்த உலாவியில் உள்ள நீட்டிப்பை விடப் புதிய பாலம் பதிப்பைப் பேசுகிறது. புதுப்பிக்கும் வரை புதிய வருகைகள் சேமிக்கப்படாது. வெளியீட்டுப் பக்கத்தைத் திறந்து, “Bookmarks — collected links” ஐப் புதுப்பித்து, பின்னர் இந்தப் பக்கத்தை மீண்டும் ஏற்றவும்.",
     "New visits are not being saved as visits in this vault while the extension in this browser is older than this page. <a href=\"/docs/releases\" target=\"_blank\" rel=\"noopener\">Update the extension from the releases page</a>, then reload this page.": "இந்த உலாவியில் உள்ள நீட்டிப்பு இந்தப் பக்கத்தை விடப் பழையது என்பதால், புதிய வருகைகள் இந்த வால்ட்டில் வருகைகளாகச் சேமிக்கப்படவில்லை. <a href=\"/docs/releases\" target=\"_blank\" rel=\"noopener\">வெளியீட்டுப் பக்கத்திலிருந்து நீட்டிப்பைப் புதுப்பிக்கவும்</a>, பின்னர் இந்தப் பக்கத்தை மீண்டும் ஏற்றவும்.",
-    "Earlier collected addresses": "முந்தைய சேகரிக்கப்பட்ட முகவரிகள்"
+    "Earlier collected addresses": "முந்தைய சேகரிக்கப்பட்ட முகவரிகள்",
+    "Category": "வகை",
+    "Show fewer": "குறைவாகக் காட்டு",
+    "Domains": "டொமைன்கள்",
+    "Subdomains": "துணை டொமைன்கள்",
+    "Pages": "பக்கங்கள்",
+    "How bookmarks and collected links are grouped": "புத்தகக்குறிகள் மற்றும் சேகரிக்கப்பட்ட இணைப்புகள் எவ்வாறு தொகுக்கப்படுகின்றன"
   },
   "templates": {
     "${dropped} could not be read and ${dropped === 1 ? 'was' : 'were'} left out.": {
@@ -1347,9 +1353,6 @@
     "Create “${query}”": {
       "fmt": "“{0}” உருவாக்கு"
     },
-    "Earlier visits, counted before per-visit history: ${visits} across ${addresses}. They have no per-visit time and are not part of the rows or insights below.": {
-      "fmt": "முந்தைய வருகைகள், ஒவ்வொரு வருகை வரலாற்றுக்கும் முன் கணக்கிடப்பட்டவை: {1} முழுவதும் {0}. அவற்றுக்கு ஒவ்வொரு வருகை நேரமும் இல்லை; கீழே உள்ள வரிசைகளிலோ பார்வைகளிலோ அவை சேராது."
-    },
     "Early days — ${activeDays28} of 14 active days of history. Deltas and routines sharpen as more visits accumulate.": {
       "fmt": "ஆரம்ப நாட்கள் — வரலாற்றின் 14 செயலில் உள்ள நாட்களில் {0}. வருகைகள் கூடக் கூட மாற்றங்களும் வழக்கங்களும் தெளிவாகும்."
     },
@@ -1452,6 +1455,27 @@
     },
     "Add ${address}": {
       "fmt": "{0} ஐச் சேர்"
+    },
+    "Earlier visits, counted before per-visit history: ${visits} across ${addresses}. They have no per-visit time.": {
+      "fmt": "முந்தைய வருகைகள், ஒவ்வொரு வருகை வரலாற்றுக்கும் முன் கணக்கிடப்பட்டவை: {1} முழுவதும் {0}. அவற்றுக்கு ஒவ்வொரு வருகை நேரமும் இல்லை."
+    },
+    "+${hidden} more": {
+      "fmt": "+{0} மேலும்"
+    },
+    "Show ${hidden} more pages for ${site}": {
+      "fmt": "{1} இன் மேலும் {0} பக்கங்களைக் காட்டு"
+    },
+    "Show fewer pages for ${site}": {
+      "fmt": "{0} இன் குறைவான பக்கங்களைக் காட்டு"
+    },
+    "Change the category for ${site}": {
+      "fmt": "{0} இன் வகையை மாற்று"
+    },
+    "Category for ${site}": {
+      "fmt": "{0} இன் வகை"
+    },
+    "Every bookmark on ${site} takes this category.": {
+      "fmt": "{0} இல் உள்ள ஒவ்வொரு புத்தகக்குறியும் இந்த வகையைப் பெறும்."
     }
   }
 }

@@ -27,10 +27,13 @@ import {
   normalizeUrl,
   searchNarrowsList,
   setBookmarkIcon,
+  setSiteCategory,
+  siteCategoryMap,
   sortBookmarks,
   togglePin,
   updateBookmark,
-  withCollectedIcon
+  withCollectedIcon,
+  withSiteCategoriesApplied
 } from './bookmarks.js';
 import {
   deriveAccount,
@@ -58,6 +61,7 @@ import { SETTINGS_ROUTE, paneFromRoute, routeForPane, settingsRouteOpen } from '
 import { documentForSeal } from './sealed-copy.js';
 import {
   DETACHED_KEY,
+  GROUP_KEY,
   ICON_CACHE_VERSION,
   ICON_CACHE_VERSION_KEY,
   MANUAL_ORDER_KEY,
@@ -101,7 +105,8 @@ import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp
 import { createBridge, isLegacySnapshot, isSnapshot } from './collector.js';
 import { DEFAULT_ORDER, ORDERS, addressLabel, barState, canonicalUrl, siteOf } from './collected.js';
 import { createVisitStore, deleteLegacyVisitDatabase, readLegacyVisitRows } from './visit-store.js';
-import { DAY_PARTS, combineLegacyRows, deltaSummary, displayRows, findSurprise, foldVisits, inRange, legacyTotal, movers, profileSplit, rediscover, rhythmHeatmap, routines, saveWorthy, siteTimeMatrix, summariseVisits } from './visits.js';
+import { DAY_PARTS, combineLegacyRows, deltaSummary, findSurprise, foldVisits, inRange, legacyTotal, movers, profileSplit, rediscover, rhythmHeatmap, routines, saveWorthy, siteTimeMatrix, summariseVisits } from './visits.js';
+import { foldAddresses } from './grouping.js';
 
 /* Domain events: what a click cannot describe. One funnel per page module; the guard stays here so
    no call site has to repeat it and no call site can name a bookmark, a phrase or a file. */
@@ -338,6 +343,7 @@ const restorePendingGo = $('restore-pending-go');
 
 const searchInput = $('search');
 const sortInput = $('sort');
+const groupInput = $('group-level');
 const categoryInput = $('category');
 const settingsButton = $('settings-button');
 const lockButton = $('lock-button');
@@ -372,9 +378,7 @@ const collectedBar = $('collected-bar');
 const collectedBarCount = $('collected-bar-count');
 const collectedAddButton = $('collected-add');
 const collectedDismissButton = $('collected-dismiss');
-const collectedLevel = $('collected-level');
 const collectedLegacy = $('collected-legacy');
-const collectedLegacyList = $('collected-legacy-rows');
 const collectedHint = $('collected-hint');
 const insightsButton = $('insights-button');
 const insightsView = $('insights-view');
@@ -413,6 +417,13 @@ function writePref(key, value) {
 
 let currentView = readPref(VIEW_KEY, VIEWS, DEFAULT_VIEW);
 let currentSize = readPref(SIZE_KEY, SIZES, 'medium');
+
+/* One Group control for both lists: how deeply bookmarks and collected addresses are folded is this
+   device's reading of its data, so it is a device preference like the view, not vault data. */
+const GROUPS = new Set(['domains', 'hosts', 'pages']);
+let groupMode = readPref(GROUP_KEY, GROUPS, 'pages');
+/* Page groups the person opened past the overflow pill. Memory only: a reload folds them back. */
+const expandedGroups = new Set();
 
 /* How the list is narrowed by category is this page's own state, not vault data: a way of reading the
    list, like the view. `all`, `group`, `category:<key>` (empty key means uncategorised). */
@@ -1364,12 +1375,27 @@ function setPrefs(patch) {
 }
 
 /**
+ * One domain, one category: an existing vault may hold several categories inside one site. The
+ * domain keeps the majority and every bookmark of it is rewritten once, on the way in — after an
+ * unlock, a merge, a restore, an import. A vault that is already uniform is left as it was, with no
+ * save: the function returns the same object when nothing differs.
+ */
+function normaliseSiteCategories() {
+  if (!state.document) return;
+  const outcome = withSiteCategoriesApplied(state.document, Date.now);
+  if (!outcome.changed) return;
+  state.document = outcome.document;
+  saveNow();
+}
+
+/**
  * Put the document's preferences on the controls. Called on entry and after every merge: a
  * preference that arrived in a merge has to reach the select and the view, otherwise the control
  * shows a value the document does not hold until the next reload. A vault with no stored view
  * keeps the one this browser last used.
  */
 function applyPrefs() {
+  normaliseSiteCategories();
   const prefs = state.document?.prefs ?? {};
   sortInput.value = manualActive ? 'manual' : SORT_MODES.has(prefs.sort) ? prefs.sort : 'clicks';
   /* `prefs.view` was a synced setting for a while. It is read for nothing now: the device keeps its own view. */
@@ -2668,7 +2694,7 @@ function enter({
      older build (which still carried them) shows exactly the same thing. */
   const withIcons = applyIcons(safeDocument, localIcons);
   state.document = fitDocument(withIcons);
-  /* First unlock of a vault that still carried pictures: they move to this device on the next save. */
+  /* First unlock of a vault that still carries pictures: they move to this device on the next save. */
   void rememberLocalIcons();
 
   staleWrite = false;
@@ -4168,6 +4194,8 @@ function applyListRoles() {
 
     for (const row of container.children) {
       if (!row.classList.contains('row')) continue;
+      /* The overflow pill is a button, not a row of the table. */
+      if (row.classList.contains('row-overflow')) continue;
       const head = row.classList.contains('row-head');
 
       if (!asTable) row.removeAttribute('role');
@@ -4283,39 +4311,259 @@ function lastUsedLabel(bookmark) {
   return formatShortDate(stamp);
 }
 
-/** The visible rows as category sections: each group from the whole vault's stable order, then
- * Uncategorized last, each section drawn only when it has rows to show. */
-function groupedRows(sorted) {
-  const bookmarks = state.document?.bookmarks ?? [];
-  const byKey = new Map();
-  for (const bookmark of sorted) {
-    const key = categoryKey(bookmark.category);
-    let bucket = byKey.get(key);
-    if (!bucket) byKey.set(key, (bucket = []));
-    bucket.push(bookmark);
+/** The small label beside a count: "1 visit", "3 visits". */
+function visitsLabel(count) {
+  return `${count} ${count === 1 ? t('visit') : t('visits')}`;
+}
+
+/** The lettered or pictured tile a tree row shows: the site's own picture when one is stored. */
+function nodeTile(icon, initial) {
+  const tile = el('span', { class: 'tile', 'aria-hidden': 'true' });
+  if (isDataIcon(icon)) {
+    const picture = el('img', { src: icon, alt: '' });
+    /* An old or damaged data URI is not a picture: the letter stands in rather than an empty square. */
+    picture.addEventListener('error', () => tile.replaceChildren(document.createTextNode(initial)), { once: true });
+    tile.append(picture);
+  } else {
+    tile.textContent = initial;
+  }
+  return tile;
+}
+
+/**
+ * The "+N more" / "Show fewer" pill that closes a page group with more pages than the cap.
+ *
+ * One row in both views, coloured like the site it belongs to. Expanding a group is a way of reading
+ * it, never a stored preference: the set lives in memory and a reload folds the group again.
+ */
+function overflowRow(node) {
+  const host = node.group.slice(node.group.indexOf(':') + 1);
+  const { initial, background, foreground } = tileFor({ hostname: host });
+  const label = node.kind === 'more'
+    ? t('+${hidden} more', ['+', ' more'], [node.hidden])
+    : t('Show fewer');
+  const button = el('button', {
+    class: 'row-more-button',
+    type: 'button',
+    'aria-expanded': node.kind === 'less' ? 'true' : 'false'
+  }, [nodeTile(null, initial), el('span', { class: 'row-name', text: label })]);
+  button.dataset.action = 'expand-group';
+  button.dataset.group = node.group;
+  button.setAttribute('aria-label', node.kind === 'more'
+    ? t('Show ${hidden} more pages for ${site}', ['Show ', ' more pages for ', ''], [node.hidden, host])
+    : t('Show fewer pages for ${site}', ['Show fewer pages for ', ''], [host]));
+
+  const row = el('li', { class: 'row row-overflow' });
+  row.dataset.kind = node.kind;
+  row.dataset.depth = String(node.depth);
+  row.dataset.group = node.group;
+  row.style.setProperty('--tile-seed', background);
+  row.style.setProperty('--tile-fg', foreground);
+  row.append(button);
+  return row;
+}
+
+/* The sort a person picked in the toolbar, as the fold's own order. Manual is handled apart: an
+   order per row has no tree to sit in, so it keeps the flat list. */
+const VAULT_ORDER = { clicks: 'visits', lastClicked: 'recent', recent: 'added', name: 'name' };
+
+/** One category section heading, with its Add action preselected to that category. */
+function categoryHeading(label, key, count) {
+  return el('li', { class: 'category-heading' }, [
+    el('h3', { class: 'category-title', text: label }),
+    el('span', { class: 'category-count', text: String(count) }),
+    el('button', {
+      class: 'category-add',
+      type: 'button',
+      text: t('+ Add'),
+      'aria-label': `Add bookmark to ${label}`,
+      dataset: { action: 'add-category', category: key === '' ? '' : label }
+    })
+  ]);
+}
+
+/**
+ * One vault tree row: a site, a subdomain, a page, or the overflow pill that closes a page group.
+ *
+ * The vault and Collected are drawn by the same shape — the label, the tile and the count are the
+ * same idea in both — while the vault adds the bookmark's own actions and the category it edits.
+ */
+function vaultTreeRow(node, ctx) {
+  if (node.kind === 'more' || node.kind === 'less') return overflowRow(node);
+
+  const bookmark = node.kind === 'page'
+    ? node.item.bookmark
+    : node.kind === 'host'
+      ? ctx.firstByHost.get(node.key)
+      : ctx.firstBySite.get(node.key);
+  const site = siteOf(node.host);
+  /* Every pill of a site wears the site's own colour: the tile is the site's mark, not the page's. */
+  const { initial, background, foreground } = tileFor({ hostname: site, color: bookmark?.color ?? null });
+  const icon = (node.kind === 'page' ? bookmark?.icon : null) ?? ctx.iconBySite.get(site) ?? null;
+
+  const row = el('li', { class: 'row tree-row' });
+  row.dataset.kind = node.kind;
+  row.dataset.depth = String(node.depth);
+  row.dataset.url = node.url;
+  row.dataset.host = node.host;
+  row.dataset.label = node.label;
+  if (node.isParent) row.dataset.parent = 'true';
+  row.dataset.categoryKey = node.kind === 'page'
+    ? categoryKey(bookmark.category)
+    : node.kind === 'site'
+      ? categoryKey(ctx.categories.get(node.key) ?? '')
+      : '';
+  if (node.kind === 'page') row.dataset.id = bookmark.id;
+  row.style.setProperty('--tile-seed', background);
+  row.style.setProperty('--tile-fg', foreground);
+
+  const href = linkHref(node.url);
+  const name = el('span', { class: 'row-name', text: node.label });
+  const link = el(
+    'a',
+    {
+      class: 'row-link',
+      title: node.url,
+      ...(href === null ? { 'aria-disabled': 'true' } : { href, target: '_blank', rel: 'noopener noreferrer' })
+    },
+    [nodeTile(icon, initial), name]
+  );
+  link.setAttribute('aria-label', `${node.label} — ${visitsLabel(node.visits)}`);
+
+  /* The Address column keeps the full address for a page; a site row carries the one category badge
+     for the whole domain, and a subdomain row names its host so the short label has context. */
+  let address;
+  if (node.kind === 'site') {
+    address = el('span', { class: 'row-host' });
+    const category = ctx.categories.get(node.key) ?? '';
+    if (category !== '') {
+      const badge = el('button', { class: 'row-category site-category', type: 'button', text: category });
+      badge.dataset.action = 'site-category';
+      badge.dataset.site = node.key;
+      badge.setAttribute('aria-label', t('Change the category for ${site}', ['Change the category for ', ''], [node.key]));
+      address.append(badge);
+    }
+  } else if (node.kind === 'host') {
+    address = el('span', { class: 'row-host', text: node.key });
+  } else {
+    address = el('span', { class: 'row-host', text: addressLabel(bookmark.url) });
   }
 
+  const clicks = el('span', { class: 'clicks', text: String(node.visits), 'aria-label': visitsLabel(node.visits) });
+  const when = el('span', {
+    class: 'row-when',
+    text: node.kind === 'page' ? lastUsedLabel(bookmark) : formatShortDate(node.lastSeenAt)
+  });
+
+  const actions = el('span', { class: 'row-actions' });
+  if (node.kind === 'page') {
+    actions.append(
+      actionButton('pin', `${bookmark.pinned ? t('Unpin') : t('Pin')} ${labelOf(bookmark)}`, 'pin', {
+        pressed: bookmark.pinned
+      }),
+      actionButton('edit', t("Edit ${labelOf(bookmark)}", ['Edit ', ''], [labelOf(bookmark)]), 'edit'),
+      actionButton('remove', t("Delete ${labelOf(bookmark)}", ['Delete ', ''], [labelOf(bookmark)]), 'remove')
+    );
+  }
+
+  row.append(el('span', { class: 'row-grip', 'aria-hidden': 'true' }), link, address, clicks, when, actions);
+  return row;
+}
+
+/**
+ * The vault as a folded tree, drawn from the same grouping the collected list uses.
+ *
+ * Counts come from this device's visits: a bookmark never opened is still a page row, shown with 0.
+ */
+function vaultTreeRows(bookmarks) {
+  const rows = foldAddresses(
+    bookmarks.map((bookmark) => ({
+      url: bookmark.url,
+      visits: visitCountFor(bookmark.url),
+      lastSeenAt: lastVisitMsFor(bookmark.url),
+      addedAt: bookmark.createdAt ?? null,
+      bookmark
+    })),
+    {
+      mode: groupMode,
+      order: VAULT_ORDER[sortInput.value] ?? 'visits',
+      expanded: expandedGroups,
+      cap: true
+    }
+  );
+
+  const categories = siteCategoryMap(bookmarks);
+  const iconBySite = new Map();
+  const firstBySite = new Map();
+  const firstByHost = new Map();
+  for (const bookmark of bookmarks) {
+    const host = hostOf(bookmark.url);
+    const site = siteOf(host);
+    if (!firstBySite.has(site)) firstBySite.set(site, bookmark);
+    if (!firstByHost.has(host)) firstByHost.set(host, bookmark);
+    /* A site's picture is the first one any of its bookmarks stored: one site, one favicon. */
+    if (isDataIcon(bookmark.icon) && !iconBySite.has(site)) iconBySite.set(site, bookmark.icon);
+  }
+
+  const entries = rows.map((node) => ({
+    node,
+    element: vaultTreeRow(node, { categories, iconBySite, firstBySite, firstByHost })
+  }));
+  if (categoryView !== 'group') return entries.map((entry) => entry.element);
+
+  /* Grouped by category, each heading holds whole sites in the order the flat tree had them. */
+  const blocks = [];
+  let block = null;
+  for (const entry of entries) {
+    if (entry.node.kind === 'site') {
+      block = { category: categories.get(entry.node.key) ?? '', rows: [entry.element] };
+      blocks.push(block);
+    } else if (block) {
+      block.rows.push(entry.element);
+    }
+  }
+  const byKey = new Map();
+  for (const item of blocks) {
+    const key = categoryKey(item.category);
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(item);
+  }
   const sections = [];
   const addSection = (key, label) => {
     const bucket = byKey.get(key);
     if (!bucket || bucket.length === 0) return;
-    const heading = el('li', { class: 'category-heading' }, [
-      el('h3', { class: 'category-title', text: label }),
-      el('span', { class: 'category-count', text: String(bucket.length) }),
-      el('button', {
-        class: 'category-add',
-        type: 'button',
-        text: t('+ Add'),
-        'aria-label': `Add bookmark to ${label}`,
-        dataset: { action: 'add-category', category: key === '' ? '' : label }
-      })
-    ]);
-    sections.push(heading, ...bucket.map(rowFor));
+    const count = bookmarks.filter((bookmark) => categoryKey(bookmark.category) === key).length;
+    sections.push(categoryHeading(label, key, count), ...bucket.flatMap((item) => item.rows));
   };
-
   for (const { key, label } of listCategories(bookmarks)) addSection(key, label);
   addSection('', 'Uncategorized');
   return sections;
+}
+
+/* The Group select's words at each width: short on a phone, the full phrase everywhere else. */
+const GROUP_LABELS = {
+  domains: ['Domains', 'Domains only'],
+  hosts: ['Subdomains', 'Domains and subdomains'],
+  pages: ['Pages', 'Domains, subdomains and pages']
+};
+
+/** Show the short or the full Group option labels for the current window width. */
+function fitGroupLabels() {
+  if (!groupInput) return;
+  const narrow = window.matchMedia?.('(max-width: 40rem)').matches === true;
+  for (const option of groupInput.options) {
+    const labels = GROUP_LABELS[option.value];
+    if (labels) option.textContent = t(narrow ? labels[0] : labels[1]);
+  }
+  groupInput.title = t('How bookmarks and collected links are grouped');
+}
+
+/** Open or fold one page group past the overflow pill; a reading state, never saved. */
+function toggleGroup(group) {
+  if (typeof group !== 'string' || group === '') return;
+  if (expandedGroups.has(group)) expandedGroups.delete(group);
+  else expandedGroups.add(group);
+  render();
 }
 
 function render() {
@@ -4327,7 +4575,6 @@ function render() {
 
   const query = searchInput.value;
   const matched = filterBookmarks(state.document, query);
-  const view = { ...state.document, bookmarks: matched };
 
   const manual = sortInput.value === 'manual';
   if (manual) {
@@ -4341,26 +4588,15 @@ function render() {
     }
   }
   list.dataset.manual = manual ? 'true' : 'false';
-  let sorted = sortBookmarks(view, sortInput.value, manualOrder);
-  /* The two orders that are about visits are computed here, from the visit rows: nothing about a count or a last use
-     is stored on a bookmark. */
-  if (sortInput.value === 'clicks' || sortInput.value === 'lastClicked') {
-    const rank = sortInput.value === 'clicks'
-      ? (bookmark) => visitCountFor(bookmark.url)
-      : (bookmark) => lastVisitMsFor(bookmark.url) ?? 0;
-    const byName = (left, right) => (left.name || left.hostname).localeCompare(right.name || right.hostname, undefined, { sensitivity: 'base' });
-    sorted = [...sorted].sort(
-      (left, right) => Number(right.pinned) - Number(left.pinned) || rank(right) - rank(left) || byName(left, right)
-    );
-  }
+  if (groupInput) groupInput.value = groupMode;
   buildCategoryOptions();
 
   const grouped = categoryView === 'group';
   const filterKey = categoryFilterKey();
   const visible =
     filterKey === null
-      ? sorted
-      : sorted.filter((bookmark) => categoryKey(bookmark.category) === filterKey);
+      ? matched
+      : matched.filter((bookmark) => categoryKey(bookmark.category) === filterKey);
   list.dataset.grouped = grouped ? 'true' : 'false';
 
   /* The list view is a table, so it gets a header. Pills view hides it with CSS. */
@@ -4375,7 +4611,11 @@ function render() {
     el('span', { 'aria-hidden': 'true' })
   ]);
 
-  list.replaceChildren(head, ...(grouped ? groupedRows(sorted) : visible.map(rowFor)));
+  /* Manual order is a flat list on purpose: an order is kept per row, so it has no tree to sit in. */
+  const rows = manual
+    ? sortBookmarks({ ...state.document, bookmarks: visible }, 'manual', manualOrder).map(rowFor)
+    : vaultTreeRows(visible);
+  list.replaceChildren(head, ...rows);
 
   empty.hidden = visible.length !== 0;
   /* A search that matches nothing is not an empty vault: saying "Nothing here yet" under a query suggested the list
@@ -5892,16 +6132,44 @@ function lastVisitMsFor(url) {
   return last === 0 ? null : last;
 }
 
-/** The rows the collected section draws: a read-time query over the local visit log. */
-function collectedRows() {
+/**
+ * Every address the collected section can show, counted once: one visit row per page load, plus the
+ * earlier counts kept for an address from before per-visit history. Addresses the vault already
+ * holds are dropped here, so no address ever appears in both sections.
+ */
+function collectedAddressItems() {
   if (collectedSnapshot?.policy?.enabled !== true) return [];
 
-  const prefs = collectorPrefs();
-  return displayRows(collectedVisits, {
-    mode: prefs.level,
+  const held = new Set(collectedHeld());
+  const byUrl = new Map();
+  const add = (rawUrl, visits, lastSeenAt) => {
+    const url = canonicalUrl(rawUrl);
+    if (held.has(url) || held.has(rawUrl) || visits <= 0) return;
+    const seen = byUrl.get(url);
+    if (seen === undefined) {
+      byUrl.set(url, { url, visits, lastSeenAt });
+      return;
+    }
+    seen.visits += visits;
+    if (lastSeenAt !== null && (seen.lastSeenAt === null || lastSeenAt > seen.lastSeenAt)) seen.lastSeenAt = lastSeenAt;
+  };
+
+  for (const visit of collectedVisits) add(visit.url, 1, visit.visitedMs);
+  for (const row of collectedLegacyRows) {
+    const at = typeof row?.lastSeenAt === 'string' ? Date.parse(row.lastSeenAt) : NaN;
+    add(row?.url, Number.isInteger(row?.visits) ? row.visits : 0, Number.isFinite(at) ? at : null);
+  }
+  return [...byUrl.values()];
+}
+
+/** The rows the collected section draws: a read-time fold over the addresses above, same as the vault. */
+function collectedRows() {
+  return foldAddresses(collectedAddressItems(), {
+    mode: groupMode,
     order: collectedOrder(),
-    held: collectedHeld(),
-    query: searchInput.value
+    query: searchInput.value,
+    expanded: expandedGroups,
+    cap: true
   });
 }
 
@@ -5984,90 +6252,88 @@ function seenLabel(stamp) {
 }
 
 /**
- * One collected row. It reuses the vault's own row markup so both views come for free: pills show the tile, the
- * label and the count, and everything that acts lives in the list, where a table already has a column for it.
+ * One collected row: the same tree shape as the vault, with the checkbox, the Add button and the ⋯
+ * menu the collected list owns. The tile, the label and the count read exactly like the vault's rows.
  */
-function collectedRowFor(item, { disambiguate = false } = {}) {
-  const host = hostOf(item.url);
-  const { initial, background, foreground } = tileFor({ hostname: host, color: null });
+function collectedRowFor(node) {
+  if (node.kind === 'more' || node.kind === 'less') return overflowRow(node);
 
-  const tile = el('span', { class: 'tile', 'aria-hidden': 'true' });
-  const icon = collectedIcon(host);
-  if (isDataIcon(icon)) {
-    const picture = el('img', { src: icon, alt: '' });
-    picture.addEventListener('error', () => {
-      tile.replaceChildren(document.createTextNode(initial));
-    }, { once: true });
-    tile.append(picture);
-  } else {
-    tile.textContent = initial;
-    void loadCollectedIcon(host);
-  }
+  const isPage = node.kind === 'page';
+  const host = isPage ? hostOf(node.url) : node.key;
+  const site = siteOf(host);
+  const { initial, background, foreground } = tileFor({ hostname: site, color: null });
+  /* A subdomain or page without its own picture wears the site's, so one site has one mark. */
+  const icon = collectedIcon(host) ?? collectedIcon(site);
 
-  /* The table has an address column to tell two pages of one host apart; a pill does not, so a
-     host that appears more than once names the page itself there. A single page still reads as
-     its site, which is the shorter name. */
-  const isAddress = item.kind === 'address';
-  const nameText = isAddress ? (disambiguate ? item.label : host) : item.label;
-  const name = el('span', { class: 'row-name', text: nameText });
-  /* The renderer's last line of defence, the same one rowFor() applies. A collected URL is a
-     suggestion from another program; it must not become a live `javascript:` link here just
-     because the vault's own rows are checked. */
-  const href = linkHref(item.url);
+  const tile = nodeTile(icon, initial);
+  if (!isDataIcon(icon)) void loadCollectedIcon(host);
+
+  const href = linkHref(node.url);
+  const name = el('span', { class: 'row-name', text: node.label });
   const link = el(
     'a',
     {
       class: 'row-link',
+      title: node.url,
       ...(href === null
         ? { 'aria-disabled': 'true' }
         : { href, target: '_blank', rel: 'noopener noreferrer' })
     },
     [tile, name]
   );
-  link.setAttribute('aria-label', `${item.label} — ${item.visits} ${item.visits === 1 ? t('visit') : t('visits')}`);
+  link.setAttribute('aria-label', `${node.label} — ${visitsLabel(node.visits)}`);
 
   const row = el('li', { class: 'row collected-row' });
-  row.dataset.url = item.url;
+  row.dataset.url = node.url;
   row.dataset.host = host;
-  row.dataset.kind = item.kind;
-  row.dataset.depth = String(item.depth);
-  row.dataset.visits = String(item.visits);
-  row.dataset.label = item.label;
+  row.dataset.kind = node.kind;
+  row.dataset.depth = String(node.depth);
+  row.dataset.visits = String(node.visits);
+  row.dataset.label = node.label;
   /* A parent row is a fold heading, not an address the person can act on: the selectors that count rows the
      person can add or dismiss read this instead of guessing from the depth. */
-  if (item.isParent) row.dataset.parent = 'true';
+  if (node.isParent) row.dataset.parent = 'true';
   row.style.setProperty('--tile-seed', background);
   row.style.setProperty('--tile-fg', foreground);
 
-  const address = el('span', { class: 'row-host', text: isAddress ? item.label : host });
+  const address = el('span', {
+    class: 'row-host',
+    text: isPage ? addressLabel(node.url) : node.kind === 'host' ? node.key : ''
+  });
   const visits = el('span', {
     class: 'clicks',
-    text: String(item.visits),
-    'aria-label': `${item.visits} ${item.visits === 1 ? t('visit') : t('visits')}`
+    text: String(node.visits),
+    'aria-label': visitsLabel(node.visits)
   });
-  const when = el('span', { class: 'row-when', text: seenLabel(item.lastSeenAt) });
+  const when = el('span', { class: 'row-when', text: seenLabel(node.lastSeenAt) });
 
-  const add = el('button', { class: 'button button-quiet collected-add', type: 'button', text: t('Add') });
-  add.dataset.action = 'collect';
-  /* One entry point per row. The bar at the top of the section acts on a selection; this acts on the row the person is
-     looking at, which is where "this one, not ever again" actually belongs. */
-  const more = el('button', {
-    class: 'button button-quiet collected-more',
-    type: 'button',
-    text: '⋯',
-    'aria-haspopup': 'menu',
-    'aria-expanded': 'false'
-  });
-  more.dataset.action = 'more';
-  more.setAttribute('aria-label', t("More for ${item.label}", ['More for ', ''], [item.label]));
-  const actions = el('span', { class: 'row-actions' }, [add, more]);
+  const actions = el('span', { class: 'row-actions' });
+  if (isPage) {
+    const add = el('button', { class: 'button button-quiet collected-add', type: 'button', text: t('Add') });
+    add.dataset.action = 'collect';
+    /* One entry point per row. The bar at the top of the section acts on a selection; this acts on the row the person is
+       looking at, which is where "this one, not ever again" actually belongs. */
+    const more = el('button', {
+      class: 'button button-quiet collected-more',
+      type: 'button',
+      text: '⋯',
+      'aria-haspopup': 'menu',
+      'aria-expanded': 'false'
+    });
+    more.dataset.action = 'more';
+    more.setAttribute('aria-label', t("More for ${item.label}", ['More for ', ''], [node.label]));
+    actions.append(add, more);
+  }
 
-  const pick = el('input', { type: 'checkbox' });
-  pick.dataset.pick = item.url;
-  pick.checked = collectedPicked.has(item.url);
-  pick.setAttribute('aria-label', t("Select ${item.label}", ['Select ', ''], [item.label]));
-  /* A label, not a span: the box itself is 13 px, and the cell around it is what a thumb actually aims at. */
-  const pickCell = el('label', { class: 'row-pick' }, [pick]);
+  let pickCell = el('span', { class: 'row-pick', 'aria-hidden': 'true' });
+  if (isPage) {
+    const pick = el('input', { type: 'checkbox' });
+    pick.dataset.pick = node.url;
+    pick.checked = collectedPicked.has(node.url);
+    pick.setAttribute('aria-label', t("Select ${item.label}", ['Select ', ''], [node.label]));
+    /* A label, not a span: the box itself is 13 px, and the cell around it is what a thumb actually aims at. */
+    pickCell = el('label', { class: 'row-pick' }, [pick]);
+  }
 
   row.append(pickCell, link, address, visits, when, actions);
   return row;
@@ -6083,7 +6349,7 @@ const collectedPicked = new Set();
  * add it stayed that way under a list that no longer had a ticked row: a bar that offered three actions, none of them
  * possible. The heading already says how many rows the section holds, so the bar speaks only for the selection.
  */
-function updateCollectedBar(rows = collectedRows()) {
+function updateCollectedBar(rows = collectedRows().filter((row) => row.kind === 'page')) {
   const bar = barState({ picked: [...collectedPicked], rows, view: currentView });
   collectedBar.hidden = !bar.showing;
   collectedBarCount.textContent = bar.label;
@@ -6142,8 +6408,7 @@ function approveMany(rows) {
 }
 
 function pickedRows() {
-  const rows = collectedRows();
-  return rows.filter((row) => collectedPicked.has(row.url));
+  return collectedRows().filter((row) => row.kind === 'page' && collectedPicked.has(row.url));
 }
 
 collectedBar.addEventListener('click', (event) => {
@@ -6185,14 +6450,10 @@ collectedBar.addEventListener('click', (event) => {
 
 });
 
-collectedLevel?.addEventListener('change', () => {
-  setCollectorPrefs({ level: collectedLevel.value });
-});
-
 collectedList.addEventListener('change', (event) => {
   const all = event.target.closest?.('#collected-all');
   if (all) {
-    const rows = collectedRows();
+    const rows = collectedRows().filter((row) => row.kind === 'page');
     collectedPicked.clear();
     if (all.checked) for (const row of rows) collectedPicked.add(row.url);
     for (const box of collectedList.querySelectorAll('[data-pick]')) box.checked = all.checked;
@@ -6214,46 +6475,18 @@ function renderLegacyBlock() {
   if (legacy.visits === 0) {
     collectedLegacy.hidden = true;
     collectedLegacy.textContent = '';
-    if (collectedLegacyList) {
-      collectedLegacyList.hidden = true;
-      collectedLegacyList.replaceChildren();
-    }
     return;
   }
   const addresses = `${legacy.addresses} ${legacy.addresses === 1 ? t('address') : t('addresses')}`;
   const visits = `${legacy.visits} ${legacy.visits === 1 ? t('visit') : t('visits')}`;
+  /* The counts now ride in the same rows as every visit; the sentence stays so the numbers without a
+     per-visit time are still explained rather than silently mixed into the timeline. */
   collectedLegacy.textContent = t(
-    'Earlier visits, counted before per-visit history: ${visits} across ${addresses}. They have no per-visit time and are not part of the rows or insights below.',
-    ['Earlier visits, counted before per-visit history: ', ' across ', '. They have no per-visit time and are not part of the rows or insights below.'],
+    'Earlier visits, counted before per-visit history: ${visits} across ${addresses}. They have no per-visit time.',
+    ['Earlier visits, counted before per-visit history: ', ' across ', '. They have no per-visit time.'],
     [visits, addresses]
   );
   collectedLegacy.hidden = false;
-  if (!collectedLegacyList) return;
-  /* An address the extension counted before per-visit history can still be added to the vault by hand, with its
-     count: it is offered here until the vault holds it. */
-  const held = new Set(collectedHeld());
-  const rows = collectedLegacyRows.filter(
-    (row) => typeof row.source === 'string' && row.source.startsWith('ext:') && !held.has(row.url)
-  );
-  collectedLegacyList.hidden = rows.length === 0;
-  collectedLegacyList.replaceChildren(
-    ...rows.map((row) => {
-      const item = el('li', { class: 'legacy-row' });
-      const add = el('button', { class: 'button button-quiet legacy-add', type: 'button', text: t('Add') });
-      add.setAttribute('aria-label', t("Add ${address}", ['Add ', ''], [row.url]));
-      add.addEventListener('click', () => approveCollected(row.url, row.visits, row.url));
-      item.append(
-        el('span', { class: 'legacy-row-url', text: row.url }),
-        el('span', {
-          class: 'clicks',
-          text: String(row.visits),
-          'aria-label': `${row.visits} ${row.visits === 1 ? t('visit') : t('visits')}`
-        }),
-        add
-      );
-      return item;
-    })
-  );
 }
 
 /* ---------------------------------------------------------- insights page */
@@ -6629,7 +6862,6 @@ function renderCollected() {
   const rows = collectedRows();
   const prefs = collectorPrefs();
   const legacy = legacyTotal(collectedLegacyRows);
-  if (collectedLevel) collectedLevel.value = prefs.level;
 
   collectedList.dataset.view = currentView;
   collected.hidden = rows.length === 0 && legacy.visits === 0;
@@ -6650,9 +6882,10 @@ function renderCollected() {
     return;
   }
 
+  const pages = rows.filter((row) => row.kind === 'page');
   const all = el('input', { type: 'checkbox' });
   all.id = 'collected-all';
-  all.checked = rows.length > 0 && rows.every((row) => collectedPicked.has(row.url));
+  all.checked = pages.length > 0 && pages.every((row) => collectedPicked.has(row.url));
   all.setAttribute('aria-label', t('Select every collected row'));
 
   /* The list is a table, so it gets a header; the pills view hides it with the rest of the furniture. */
@@ -6666,21 +6899,14 @@ function renderCollected() {
     el('span', { 'aria-hidden': 'true' })
   ]);
 
-  /* Two pages of one host are two pills with one name. The table tells them apart by the address
-     column; the pill names the page itself when that name is about to appear twice. */
-  const pillName = (row) => (row.kind === 'address' ? hostOf(row.url) : row.label);
-  const repeated = new Set(
-    rows.map(pillName).filter((name, index, all) => all.indexOf(name) !== index)
-  );
-
-  collectedList.replaceChildren(head, ...rows.map((row) => collectedRowFor(row, {
-    disambiguate: currentView === 'pills' && repeated.has(pillName(row))
-  })));
-  const totals = summariseVisits(collectedShownVisits());
-  collectedCount.textContent = `${totals.addresses} ${totals.addresses === 1 ? t('address') : t('addresses')} · ${
-    totals.total
-  } ${totals.total === 1 ? t('visit') : t('visits')}`;
-  updateCollectedBar(rows);
+  collectedList.replaceChildren(head, ...rows.map(collectedRowFor));
+  const items = collectedAddressItems();
+  const addresses = items.length;
+  const total = items.reduce((sum, item) => sum + item.visits, 0);
+  collectedCount.textContent = `${addresses} ${addresses === 1 ? t('address') : t('addresses')} · ${
+    total
+  } ${total === 1 ? t('visit') : t('visits')}`;
+  updateCollectedBar(pages);
   applyListRoles();
 }
 
@@ -6816,6 +7042,12 @@ window.addEventListener('resize', closeCollectedMenu);
 window.addEventListener('scroll', closeCollectedMenu, true);
 
 collectedList.addEventListener('click', (event) => {
+  const expand = event.target.closest?.('[data-action="expand-group"]');
+  if (expand) {
+    toggleGroup(expand.dataset.group);
+    return;
+  }
+
   const more = event.target.closest?.('[data-action="more"]');
   if (more) {
     const row = more.closest('.row');
@@ -7449,7 +7681,13 @@ function openEditModal(bookmark) {
       /* A picture belongs to the site it came from. When the address now points at another host,
          the old site's icon is not this one's: drop it and ask for the new host's. */
       const hostChanged = Boolean(edited) && edited.hostname !== bookmark.hostname;
-      state.document = hostChanged ? setBookmarkIcon(next, bookmark.id, null) : next;
+      let applied = hostChanged ? setBookmarkIcon(next, bookmark.id, null) : next;
+      /* A category belongs to the domain now: a change made in this sheet reaches every bookmark of
+         the same site, so one domain never carries two categories. */
+      if (edited && categoryKey(categoryCombo.input.value) !== categoryKey(bookmark.category)) {
+        applied = setSiteCategory(applied, siteOf(edited.hostname), categoryCombo.input.value, Date.now);
+      }
+      state.document = applied;
       modal.close();
       render();
       saveNow();
@@ -7475,6 +7713,86 @@ function openEditModal(bookmark) {
   url.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') saveButton.click();
   });
+}
+
+/**
+ * The one category a domain carries, edited on the domain row itself.
+ *
+ * Every bookmark of the site is rewritten in one save; an empty value clears the category for the
+ * whole site. The sheet reuses the category field, so the same names are offered as everywhere else.
+ */
+function openSiteCategoryModal(site) {
+  if (!site) return;
+  const current =
+    state.document.bookmarks.find((bookmark) => siteOf(bookmark.hostname) === site)?.category ?? '';
+  const category = el('input', {
+    type: 'text',
+    value: normaliseCategory(current),
+    maxlength: MAX_CATEGORY_LENGTH,
+    placeholder: t('No category'),
+    autocomplete: 'off',
+    spellcheck: 'false',
+    role: 'combobox',
+    'aria-label': 'Category',
+    'aria-autocomplete': 'list',
+    'aria-expanded': 'false',
+    'aria-controls': 'site-category-options'
+  });
+  const categoryMenu = el('div', {
+    id: 'site-category-options',
+    class: 'category-combo-list',
+    role: 'listbox',
+    'aria-label': 'Categories',
+    hidden: true
+  });
+  createCategoryCombo(category, categoryMenu);
+  const error = el('p', { class: 'form-error', hidden: true });
+  const saveButton = el('button', { class: 'button button-primary', type: 'button', text: t('Save') });
+  const cancelButton = el('button', { class: 'button button-quiet', type: 'button', text: t('Cancel') });
+
+  const modal = openModal({
+    title: t('Category for ${site}', ['Category for ', ''], [site]),
+    body: [
+      el('label', { class: 'field' }, [
+        el('span', { class: 'field-label', text: t('Category') }),
+        el('span', { class: 'category-combo' }, [category, categoryMenu])
+      ]),
+      el('p', {
+        class: 'modal-note',
+        text: t('Every bookmark on ${site} takes this category.', ['Every bookmark on ', ' takes this category.'], [site])
+      }),
+      error
+    ],
+    actions: [cancelButton, saveButton]
+  });
+
+  cancelButton.addEventListener('click', () => modal.close());
+
+  const save = () => {
+    error.hidden = true;
+    try {
+      const next = setSiteCategory(state.document, site, category.value, Date.now);
+      if (next !== state.document) {
+        state.document = next;
+        saveNow();
+        render();
+      }
+      modal.close();
+    } catch (problem) {
+      error.textContent = clean(problem.message);
+      error.hidden = false;
+    }
+  };
+
+  saveButton.addEventListener('click', save);
+  category.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      save();
+    }
+  });
+
+  category.focus();
 }
 
 /**
@@ -7862,6 +8180,16 @@ function handleListClick(event) {
   if (button) {
     event.preventDefault();
     event.stopPropagation();
+
+    if (button.dataset.action === 'expand-group') {
+      toggleGroup(button.dataset.group);
+      return;
+    }
+
+    if (button.dataset.action === 'site-category') {
+      openSiteCategoryModal(button.dataset.site);
+      return;
+    }
 
     const row = button.closest('.row');
     const bookmark = row ? findBookmark(row.dataset.id) : null;
@@ -8725,16 +9053,6 @@ function openSettings() {
           });
           return row;
         })(),
-        collectorChoice(
-          t('Show collected links as'),
-          [
-            ['pages', t('Domains, subdomains and pages')],
-            ['hosts', t('Domains and subdomains')],
-            ['domains', t('Domains only')]
-          ],
-          collector.level,
-          (value) => setCollectorPrefs({ level: value })
-        ),
         collectorChoice(
           t('Keep collected links for'),
           [
@@ -9703,6 +10021,20 @@ function bindEvents() {
   /* How the list is narrowed by category is this page's reading state, not vault data: no save. */
   categoryInput?.addEventListener('change', () => {
     categoryView = categoryInput.value;
+    render();
+  });
+
+  /* On a phone the Group select shares its line with Sort and Category, so it takes one-word labels there;
+     the full phrase stays on wider screens where the row has room for it. */
+  fitGroupLabels();
+  window.matchMedia?.('(max-width: 40rem)').addEventListener?.('change', fitGroupLabels);
+
+  /* The one Group control: both lists fold the same way, and the choice is this device's own. */
+  groupInput?.addEventListener('change', () => {
+    if (!GROUPS.has(groupInput.value)) return;
+    groupMode = groupInput.value;
+    writePref(GROUP_KEY, groupMode);
+    track('bm:collected_level', groupMode);
     render();
   });
 

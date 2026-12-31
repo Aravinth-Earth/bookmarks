@@ -122,14 +122,14 @@ test('plain JSON exports collected rows and import restores both lists without d
   await importFile();
   await expect(page.locator('#status')).toContainText(/imported 1 bookmark/i);
   await expect(page.locator('#status')).toContainText(/restored 2 collected links/i, { timeout: 20_000 });
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
-  await expect(page.locator('#collected-list .row[data-kind="address"]')).toHaveCount(1, { timeout: 30_000 });
-  const restored = (await collectedRows(page)).find((row) => row.depth === 2);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
+  await expect(page.locator('#collected-list .row[data-kind="page"]')).toHaveCount(1, { timeout: 30_000 });
+  const restored = (await collectedRows(page)).find((row) => row.kind === 'page');
   expect(restored).toMatchObject({ url: 'https://e2e.local/restore-me', visits: 2 });
 
   /* A second import of the same file finds its visits already here and does not double them. */
   await importFile();
   await expect(page.locator('#status')).toContainText(/already here/i, { timeout: 20_000 });
-  await expect(page.locator('#collected-list .row[data-kind="address"]')).toHaveCount(1, { timeout: 30_000 });
-  expect((await collectedRows(page)).find((row) => row.depth === 2).visits).toBe(2);
+  await expect(page.locator('#collected-list .row[data-kind="page"]')).toHaveCount(1, { timeout: 30_000 });
+  expect((await collectedRows(page)).find((row) => row.kind === 'page').visits).toBe(2);
 });

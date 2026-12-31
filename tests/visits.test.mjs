@@ -146,19 +146,17 @@ test('the pages fold nests site → host → page, with the counts the visits gi
     rows.map((row) => [row.kind, row.key, row.depth, row.visits, row.isParent]),
     [
       ['site', 'pikto.app', 0, 4, true],
-      ['host', 'pikto.app', 1, 3, true],
-      ['address', 'https://pikto.app/pricing', 2, 2, false],
-      ['address', 'https://pikto.app/', 2, 1, false],
+      ['page', 'https://pikto.app/pricing', 1, 2, false],
+      ['page', 'https://pikto.app/', 1, 1, false],
       ['host', 'cdn.pikto.app', 1, 1, true],
-      ['address', 'https://cdn.pikto.app/assets', 2, 1, false],
+      ['page', 'https://cdn.pikto.app/assets', 2, 1, false],
       ['site', 'kaviya.in', 0, 1, true],
-      ['host', 'kaviya.in', 1, 1, true],
-      ['address', 'https://kaviya.in/shop', 2, 1, false]
+      ['page', 'https://kaviya.in/shop', 1, 1, false]
     ]
   );
   assert.equal(rows[0].url, 'https://pikto.app/');
-  assert.equal(rows[2].label, 'pikto.app/pricing');
-  assert.equal(typeof rows[0].lastSeenAt, 'string');
+  assert.equal(rows[1].label, '/pricing');
+  assert.equal(typeof rows[0].lastSeenAt, 'number');
 });
 
 test('the three fold levels each hold every visit at their own grain', () => {
@@ -171,15 +169,13 @@ test('the three fold levels each hold every visit at their own grain', () => {
   assert.deepEqual(hosts.map((row) => [row.kind, row.depth]), [
     ['site', 0],
     ['host', 1],
-    ['host', 1],
-    ['site', 0],
-    ['host', 1]
+    ['site', 0]
   ]);
   assert.equal(hosts.filter((row) => row.depth === 0).reduce((sum, row) => sum + row.visits, 0), visits.length);
 
   const pages = displayRows(visits, { mode: 'pages' });
   assert.equal(pages.filter((row) => row.depth === 0).reduce((sum, row) => sum + row.visits, 0), visits.length);
-  assert.ok(pages.some((row) => row.kind === 'address'));
+  assert.ok(pages.some((row) => row.kind === 'page'));
 });
 
 test('older rollup names still draw the pages level', () => {

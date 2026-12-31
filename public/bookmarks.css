@@ -670,12 +670,14 @@ a:focus-visible {
 }
 
 .sort,
-.category {
+.category,
+.group-level {
     flex: 0 0 auto;
 }
 
 .sort select,
-.category select {
+.category select,
+.group-level select {
     width: auto;
     min-width: 8.5rem;
 }
@@ -1534,6 +1536,9 @@ body.adding #empty button {
    is a label, so it lets the click through instead of swallowing it. */
 .list[data-view='pills'] .row {
     position: relative;
+    /* A pill never outgrows the row it wraps in: a long path ellipses inside the chip instead. */
+    max-width: 100%;
+    min-width: 0;
 }
 
 .list[data-view='pills'] .row-link::after {
@@ -1587,7 +1592,11 @@ body.adding #empty button {
 }
 
 .list[data-view='pills'] .row-name {
-    max-width: 15rem;
+    max-width: min(24rem, 55vw);
+}
+
+.list[data-view='pills'] .row-link {
+    min-width: 0;
 }
 
 /* Pills keep only what they need: the site, the name and the count. A category lives in the list
@@ -2816,18 +2825,25 @@ body.modal-open {
     }
 
     /* The selects share the row above the icon buttons; the buttons keep their thumb-sized squares. */
+    /* Selects keep their own words on a phone: a share of the row clipped them. They wrap as whole controls. */
     .sort,
-    .category {
-        flex: 1 1 auto;
+    .category,
+    .group-level {
+        flex: 0 1 auto;
         min-width: 0;
     }
 
     .sort select,
-    .category select {
-        width: 100%;
+    .category select,
+    .group-level select {
+        width: auto;
+        max-width: 100%;
         min-width: 0;
         height: 2.5rem;
         padding-block: 0;
+        /* A phone fits three selects on one line above the icon buttons only at the small text step. */
+        font-size: 0.68rem;
+        padding-inline: 0.3rem;
     }
 
     .toolbar .button-label {
@@ -3004,18 +3020,18 @@ body.modal-open {
         max-width: 5.5rem;
     }
 
-    /* The collected row indents a grouped child through its link; with the link no longer spanning columns, the
-       indent moves to the row. */
-    .collected-list .row[data-depth='1'] {
-        padding-left: 1rem;
+    /* A grouped child indents through its row on a phone; with the link no longer spanning columns, the
+       indent moves there. */
+    .list:not([data-view='pills']) .row[data-depth='1'] {
+        padding-left: 0.75rem;
     }
 
-    .collected-list .row[data-depth='2'] {
-        padding-left: 2rem;
+    .list:not([data-view='pills']) .row[data-depth='2'] {
+        padding-left: 1.5rem;
     }
 
-    #collected-list .row[data-depth='1'] .row-link,
-    #collected-list .row[data-depth='2'] .row-link {
+    .list:not([data-view='pills']) .row[data-depth='1'] .row-link,
+    .list:not([data-view='pills']) .row[data-depth='2'] .row-link {
         padding-left: 0;
     }
 
@@ -3196,15 +3212,18 @@ body.modal-open {
 
 /* A grouped row holds the rows under it, and the indent is the only thing that says so. Pills never indent: a
    chip is a chip, and its count already states what it rolls up. */
-.collected-list .row[data-depth='1'] .row-link {
-    padding-left: 1rem;
+/* Both lists fold the same way, so the indent is the same rule in both: a subdomain or a direct
+   page sits one step in, a page under a subdomain two. Pills never indent — a chip is a chip, and
+   its count already states what it rolls up. */
+.list:not([data-view='pills']) .row[data-depth='1'] .row-link {
+    padding-left: 1.25rem;
 }
 
-.collected-list .row[data-depth='2'] .row-link {
-    padding-left: 2rem;
+.list:not([data-view='pills']) .row[data-depth='2'] .row-link {
+    padding-left: 2.5rem;
 }
 
-.collected-list[data-view='pills'] .row .row-link {
+.list[data-view='pills'] .row .row-link {
     padding-left: 0;
 }
 
@@ -4395,4 +4414,59 @@ body.settings-open .masthead {
 .legacy-row .legacy-add {
     flex: none;
     padding: 0.25rem 0.6rem;
+}
+
+/* ------------------------------------------------------- unified tree rows (pills and list) */
+
+/* The overflow pill that closes a page group: the site's own colour with a dashed edge, so it
+   reads as a control rather than another page. One row in both views. */
+.row-overflow {
+    border-style: dashed !important;
+    grid-column: 1 / -1;
+}
+
+.row-overflow .row-more-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    grid-column: 1 / -1;
+    width: 100%;
+    min-height: 2rem;
+    padding: 0.35rem var(--space-1, 0.25rem);
+    border: 0;
+    border-radius: inherit;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.row-overflow .row-more-button:focus-visible {
+    outline: 2px solid var(--focus-ring, var(--accent, #58a6ff));
+    outline-offset: 2px;
+}
+
+.list[data-view='pills'] .row-overflow .row-more-button {
+    width: auto;
+    padding: 0;
+}
+
+.list[data-view='pills'] .row-overflow .tile {
+    width: 1.3rem;
+    height: 1.3rem;
+    font-size: 0.85em;
+}
+
+/* The category badge on a domain row is a button: it opens the one field the whole site shares. */
+.row-category.site-category {
+    background: transparent;
+    font: inherit;
+    font-size: calc(var(--bookmark-font-size, 1rem) * 0.68);
+    cursor: pointer;
+}
+
+.row-category.site-category:hover {
+    color: var(--text-primary, #c9d1d9);
+    border-color: var(--accent, #58a6ff);
 }

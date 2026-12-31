@@ -71,7 +71,7 @@ test('loading the server copy brings the bookmarks across and turns sync on', as
     await expect(other.locator('#vault-status')).toContainText(/Synced/i, { timeout: 60_000 });
     await expect
       .poll(async () => (await vaultRows(other)).map((row) => row.name), { timeout: 60_000 })
-      .toContain('Carried');
+      .toContain('/carried');
 
     const modal = await openSettings(other);
     await expect(await settingsItem(modal, /^Sync: on/), 'loading leaves sync on').toBeVisible();

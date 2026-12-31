@@ -79,9 +79,9 @@ test('answering the question turns collection on and asks for the defaults', asy
   await visit(context, '/after-setup');
   /* With automatic add on, the visit is promoted to the vault straight away: the bookmark arrives with its derived
      count, and the collected section hides the address the vault now holds. */
-  await expect.poll(async () => (await vaultRows(page)).length, { timeout: 30_000 }).toBe(1);
-  expect((await vaultRows(page))[0].address).toContain('after-setup');
-  await expect.poll(async () => (await vaultRows(page))[0].uses, { timeout: 30_000 }).toBe(1);
+  await expect.poll(async () => (await vaultRows(page)).filter((row) => row.kind === 'page').length, { timeout: 30_000 }).toBe(1);
+  expect((await vaultRows(page)).filter((row) => row.kind === 'page')[0].address).toContain('after-setup');
+  await expect.poll(async () => (await vaultRows(page)).filter((row) => row.kind === 'page')[0].uses, { timeout: 30_000 }).toBe(1);
   await expect(page.locator('#collected-list .row:not(.row-head)')).toHaveCount(0, { timeout: 30_000 });
 });
 

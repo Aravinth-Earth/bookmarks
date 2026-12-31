@@ -88,7 +88,7 @@ test('an old-shape server copy opens on a device that holds nothing', async ({ p
             .evaluateAll((nodes) => nodes.map((node) => node.textContent.trim())),
         { timeout: 30_000 }
       )
-      .toContain('From the old build');
+      .toContain('/legacy');
   } finally {
     await second.close();
   }

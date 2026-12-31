@@ -42,17 +42,19 @@ test('add normalises the address and shows the path in the address column', asyn
   await addBookmark(page, { url: 'Offline.Example/Path?x=1', name: 'Example' });
   await expect.poll(async () => (await rows(page)).length).toBe(1);
   const [row] = await rows(page);
-  expect(row.name).toBe('Example');
+  expect(row.name).toBe('/Path?x=1');
   expect(row.address).toBe('offline.example/Path?x=1');
   await expect(page.locator('#vault-status')).toContainText(/1 bookmark\b/);
   expect(errors).toEqual([]);
 });
 
-test('an unnamed bookmark falls back to the host as its label', async ({ page }) => {
+test('an unnamed bookmark falls back to the host as its name, and its row reads by path', async ({ page }) => {
   await fresh(page);
   await addBookmark(page, { url: 'https://offline.example/unnamed' });
-  await expect.poll(async () => (await rows(page))[0]?.name).toBe('offline.example');
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
+  await expect.poll(async () => (await rows(page))[0]?.name).toBe('/unnamed');
+  /* The row's actions still name the bookmark; with no name typed, the host stands in. */
+  await expect(page.getByRole('button', { name: 'Edit offline.example' })).toBeVisible();
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
 });
 
 test('invalid addresses are refused with a sentence and the field marked', async ({ page }) => {
@@ -76,7 +78,7 @@ test('a duplicate address is refused, even written differently, and the existing
 
   await addBookmark(page, { url: 'OFFLINE.example/dup', name: 'Again' });
   await expect(page.locator('#status')).toContainText(/already saved/i);
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
 
   /* A different path on the same host is a different bookmark. */
   await addBookmark(page, { url: 'https://offline.example/other', name: 'Other' });
@@ -99,7 +101,8 @@ test('the form caps name and category length, and a too-long address is refused 
   await page.locator('#add-category').fill('Fine');
   await page.locator('#add-form').getByRole('button', { name: /^add$/i }).click();
   await expect.poll(async () => (await rows(page)).length).toBe(1);
-  expect((await rows(page))[0].name).toBe('Capped');
+  expect((await rows(page))[0].name).toBe('/capped');
+  await expect(page.getByRole('button', { name: 'Edit Capped' })).toBeVisible();
 
   /* An address past the URL ceiling is refused by the model, with the field marked. */
   const longUrl = `https://offline.example/${'a'.repeat(2100)}`;
@@ -120,14 +123,14 @@ test('editing a bookmark changes only what was edited; cancel leaves it untouche
   await sheet.getByRole('textbox', { name: 'Name', exact: true }).fill('Changed');
   await sheet.getByRole('button', { name: 'Cancel' }).click();
   await expect(sheet).toBeHidden();
-  expect((await rows(page))[0].name).toBe('Before');
+  await expect(page.getByRole('button', { name: 'Edit Before' })).toBeVisible();
 
   await page.getByRole('button', { name: 'Edit Before' }).click();
   await sheet.getByRole('textbox', { name: 'Name', exact: true }).fill('After');
   await sheet.getByRole('combobox', { name: 'Category' }).fill('Reading');
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(sheet).toBeHidden();
-  await expect.poll(async () => (await rows(page))[0].name).toBe('After');
+  await expect(page.getByRole('button', { name: 'Edit After' })).toBeVisible();
   await expect(page.locator('#list .row:not(.row-head) .row-category').first()).toHaveText('Reading');
   expect(errors).toEqual([]);
 });
@@ -145,7 +148,7 @@ test('editing a bookmark to an address already saved is refused and keeps the sh
   await expect(sheet).toContainText(/already kept as/i);
   await expect(sheet).toBeVisible();
   await sheet.getByRole('button', { name: 'Cancel' }).click();
-  expect((await rows(page)).map((row) => row.name).sort()).toEqual(['One', 'Two']);
+  expect((await rows(page)).map((row) => row.name).sort()).toEqual(['/one', '/two']);
 });
 
 test('deleting offers Undo and restoring brings the bookmark back with its category', async ({ page }) => {
@@ -161,7 +164,7 @@ test('deleting offers Undo and restoring brings the bookmark back with its categ
   await expect(undo).toBeVisible();
   await undo.click();
   await expect.poll(async () => (await rows(page)).length).toBe(1);
-  expect((await rows(page))[0].name).toBe('Undo me');
+  expect((await rows(page))[0].name).toBe('/undo');
   await expect(page.locator('#list .row:not(.row-head) .row-category').first()).toHaveText('Work');
   expect(errors).toEqual([]);
 });
@@ -187,15 +190,15 @@ test('search is case-insensitive, says when nothing matches, and clearing restor
   await expect.poll(async () => (await rows(page)).length).toBe(2);
 
   await page.locator('#search').fill('ALPHA');
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
-  await expect(page.locator('#list .row-name')).toHaveText('Alpha Page');
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
+  await expect(page.locator('#list .row[data-kind="page"] .row-name')).toHaveText('/Alpha');
 
   await page.locator('#search').fill('nothing-matches-this');
   await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(0);
   await expect(page.locator('#empty')).toContainText(/no bookmark matches/i);
 
   await page.locator('#search').fill('');
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(2);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(2);
   await expect(page.locator('#empty')).toBeHidden();
 });
 
@@ -211,10 +214,10 @@ test('sort by name and by recently added reorder the list', async ({ page }) => 
   await expect.poll(async () => (await rows(page)).length).toBe(3);
 
   await page.locator('#sort').selectOption('name');
-  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['Alpha', 'Bravo', 'Charlie']);
+  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['/a', '/b', '/c']);
 
   await page.locator('#sort').selectOption('recent');
-  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['Charlie', 'Alpha', 'Bravo']);
+  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['/c', '/a', '/b']);
 });
 
 test('a category filters the list and a new category can be picked from the add form', async ({ page }) => {
@@ -231,11 +234,11 @@ test('a category filters the list and a new category can be picked from the add 
 
   const work = options.find((option) => option.label === 'Work');
   await page.locator('#category').selectOption(work.value);
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
-  await expect(page.locator('#list .row-name')).toHaveText('Work one');
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
+  await expect(page.locator('#list .row[data-kind="page"] .row-name')).toHaveText('/w');
 
   await page.locator('#category').selectOption('all');
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(2);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(2);
 });
 
 test('pills view hides row actions and list view brings the header and actions back', async ({ page }) => {
@@ -245,11 +248,11 @@ test('pills view hides row actions and list view brings the header and actions b
 
   await showPills(page);
   await expect(page.locator('#list .row-head')).toBeHidden();
-  await expect(page.locator('#list .row-actions').first()).toBeHidden();
+  await expect(page.locator('#list .row[data-kind="page"] .row-actions').first()).toBeHidden();
 
   await showList(page);
   await expect(page.locator('#list .row-head')).toBeVisible();
-  await expect(page.locator('#list .row-actions').first()).toBeVisible();
+  await expect(page.locator('#list .row[data-kind="page"] .row-actions').first()).toBeVisible();
 });
 
 test('a view choice and the sort choice survive a reload and unlock', async ({ page }) => {
@@ -264,7 +267,7 @@ test('a view choice and the sort choice survive a reload and unlock', async ({ p
   await page.reload();
   await expect(page.locator('#lock-view')).toBeVisible();
   await unlockVault(page, phrase);
-  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['Keep']);
+  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['/keep']);
   await expect(page.locator('#sort')).toHaveValue('name');
   await expect(page.locator('#list')).toHaveAttribute('data-view', 'list');
 });
@@ -286,7 +289,7 @@ test('lock forgets the key, so a reload asks for the phrase again; a wrong phras
   await expect(page.locator('#app-view')).toBeHidden();
 
   await unlockVault(page, phrase);
-  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['Locked']);
+  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['/locked']);
 });
 
 test('a locked vault leaves no bookmark text in the page and no plaintext in localStorage', async ({ page }) => {

@@ -279,10 +279,11 @@ test('a bookmark name that is markup is shown as text, and a javascript: address
 
   const payload = '<img src=x onerror="window.__xss=1"><script>window.__xss=2</script>';
   await addBookmark(page, { url: 'https://e2e.local/payload', name: payload });
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
 
-  /* The name comes back as the characters that were typed, and the markup is not in the tree. */
-  await expect(page.locator('#list .row-name').first()).toHaveText(payload);
+  /* The dangerous name labels the row's own actions as plain text, and the markup is not in the tree. */
+  await expect(page.locator('#list .row-name').first()).toHaveText('/payload');
+  await expect(page.getByRole('button', { name: `Edit ${payload}` })).toBeVisible();
   expect(await page.locator('#list script').count(), 'a script element was built from a bookmark name').toBe(0);
   expect(await page.locator('#list img[onerror]').count(), 'an image with a handler was built').toBe(0);
   expect(await page.evaluate(() => window.__xss), 'the payload ran').toBeUndefined();
@@ -294,7 +295,7 @@ test('a bookmark name that is markup is shown as text, and a javascript: address
   await addBookmark(page, { url: 'javascript:window.__xss=3', name: 'Script' });
 
   await expect(page.locator('#status')).toContainText(/not a page address/i);
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
   expect(await page.evaluate(() => window.__xss), 'a javascript: address ran').toBeUndefined();
 
   const hrefs = await page.locator('#list .row-link').evaluateAll((nodes) =>
@@ -480,5 +481,5 @@ test('the phrase opens the vault inside its budget and is not left in the page a
   }
 
   /* Sanity: the vault really is open, so the checks above were made in the state they claim. */
-  expect((await vaultRows(page)).map((row) => row.name)).toEqual(['Timing']);
+  expect((await vaultRows(page)).filter((row) => row.kind === 'page').map((row) => row.name)).toEqual(['/timing']);
 });

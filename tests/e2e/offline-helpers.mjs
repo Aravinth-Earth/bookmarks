@@ -190,18 +190,22 @@ export async function addBookmark(page, { url, name = '', category = '' } = {}) 
   await page.locator('#add-form').getByRole('button', { name: /^add$/i }).click();
 }
 
-/** Read the list rows as the page shows them. */
+/** Read the vault's page rows as the page shows them: one per bookmark, not the site and host rows above them.
+ *  Manual order keeps the flat rows, which carry no data-kind and are returned too. */
 export async function rows(page) {
   return page
     .locator('#list .row:not(.row-head)')
     .evaluateAll((nodes) =>
-      nodes.map((node) => ({
-        name: node.querySelector('.row-name')?.textContent?.trim() ?? '',
-        address: node.querySelector('.row-host')?.textContent?.trim() ?? '',
-        visits: Number(node.querySelector('.clicks')?.textContent ?? '0'),
-        category: node.dataset.category ?? '',
-        id: node.dataset.id ?? ''
-      }))
+      nodes
+        .filter((node) => (node.dataset.kind ?? '') === 'page' || !node.dataset.kind)
+        .map((node) => ({
+          kind: node.dataset.kind ?? '',
+          name: node.querySelector('.row-name')?.textContent?.trim() ?? '',
+          address: node.querySelector('.row-host')?.textContent?.trim() ?? '',
+          visits: Number(node.querySelector('.clicks')?.textContent ?? '0'),
+          category: node.dataset.category ?? '',
+          id: node.dataset.id ?? ''
+        }))
     );
 }
 

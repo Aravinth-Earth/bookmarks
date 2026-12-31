@@ -42,13 +42,13 @@ test('a page opened in the browser is grouped into its site, host and page by de
   await expect(page.locator('#collected-count')).toContainText(/1 address . 1 visit/, { timeout: 30_000 });
 
   const rows = await collectedRows(page);
+  /* A direct page of the site sits right under its site row: the bare host is no longer a separate row. */
   expect(rows.map((row) => [row.depth, row.url])).toEqual([
     [0, 'https://e2e.local/'],
-    [1, 'https://e2e.local/'],
-    [2, 'https://e2e.local/first']
+    [1, 'https://e2e.local/first']
   ]);
   expect(rows[0].visits).toBe(1);
-  expect(rows[2].visits).toBe(1);
+  expect(rows[1].visits).toBe(1);
 });
 
 test('every page is one row when the rollup says so, and opening it again raises its count', async ({ page, context }) => {
@@ -76,14 +76,14 @@ test('a page added to the vault leaves the section and keeps its visits', async 
   await expectCollectedCount(page, 1);
 
   await page.locator('#view-toggle').click();
-  /* The pages fold puts a site and a host row above the page: the address row is the one that adds this page. */
-  await page.locator('#collected-list .row[data-kind="address"] [data-action=collect]').first().click();
+  /* Only a page row carries Add: the site row above it rolls the pages up. */
+  await page.locator('#collected-list .row[data-kind="page"] [data-action=collect]').first().click();
 
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
   await expect(page.locator('#collected')).toBeHidden({ timeout: 20_000 });
 
-  const [bookmark] = await vaultRows(page);
-  expect(bookmark.name).toBe('keep');
+  const bookmark = (await vaultRows(page)).find((row) => row.kind === 'page');
+  expect(bookmark.name).toBe('/keep');
   expect(bookmark.uses).toBe(2);
 });
 
@@ -95,14 +95,14 @@ test('a bookmark opened in the browser raises its own count', async ({ page, con
   await visit(context, '/mirror');
   await expectCollectedCount(page, 1);
   await page.locator('#view-toggle').click();
-  await page.locator('#collected-list .row[data-kind="address"] [data-action=collect]').first().click();
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
-  expect((await vaultRows(page))[0].uses).toBe(1);
+  await page.locator('#collected-list .row[data-kind="page"] [data-action=collect]').first().click();
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
+  expect((await vaultRows(page)).find((row) => row.kind === 'page').uses).toBe(1);
 
   /* The address is opened again in the browser, not in the vault: the count must follow. */
   await visit(context, '/mirror');
   await expect
-    .poll(async () => (await vaultRows(page))[0].uses, { timeout: 30_000 })
+    .poll(async () => (await vaultRows(page)).find((row) => row.kind === 'page').uses, { timeout: 30_000 })
     .toBe(2);
 });
 
@@ -120,12 +120,12 @@ test('a batch of collected rows is added in one action', async ({ page, context 
   /* Pick the three address rows by hand: the parent rows share the site root address, so select-all cannot name
      three distinct pages. */
   for (const slug of ['batch-one', 'batch-two', 'batch-three']) {
-    await page.locator(`#collected-list .row[data-kind="address"][data-url="https://e2e.local/${slug}"] [data-pick]`).check();
+    await page.locator(`#collected-list .row[data-kind="page"][data-url="https://e2e.local/${slug}"] [data-pick]`).check();
   }
-  await expect(page.locator('#collected-bar-count')).toHaveText(/3 of 5 selected/);
+  await expect(page.locator('#collected-bar-count')).toHaveText(/3 of 3 selected/);
   await page.locator('#collected-add').click();
 
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(3);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(3);
   await expect(page.locator('#status')).toContainText(/added 3 links/i);
 });
 
@@ -138,7 +138,7 @@ test('dismissing a row removes it and leaves the vault alone', async ({ page, co
   await expectCollectedCount(page, 1);
 
   await page.locator('#view-toggle').click();
-  await page.locator('#collected-list .row[data-kind="address"] [data-pick]').first().check();
+  await page.locator('#collected-list .row[data-kind="page"] [data-pick]').first().check();
   await page.locator('#collected-dismiss').click();
 
   /* Dismissing is irreversible, so it asks once. */
@@ -162,7 +162,7 @@ test('the grouped view nests site, host and page, and the rollup switches withou
   const grouped = await collectedRows(page);
   expect(grouped[0].url).toBe('https://e2e.local/');
   expect(grouped[0].visits).toBe(3);
-  expect(grouped.filter((row) => row.depth === 2).length).toBe(3);
+  expect(grouped.filter((row) => row.kind === 'page').length).toBe(3);
 
   await showCollectedAs(page, 'domains');
   await expectCollectedCount(page, 1);
@@ -227,6 +227,6 @@ test('clearing removes what was collected and keeps the vault', async ({ page, c
   await page.locator('#modal-root').getByRole('button', { name: /^clear$/i }).click();
 
   await expect(page.locator('#collected')).toBeHidden({ timeout: 20_000 });
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
 });
 

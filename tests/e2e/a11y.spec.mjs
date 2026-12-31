@@ -23,6 +23,7 @@ import {
   openSettings,
   settingsItem,
   test,
+  vaultRows,
   visit
 } from './fixtures.mjs';
 
@@ -237,6 +238,8 @@ test('the vault labels its form fields and the add button reports whether the fo
 test('every toolbar control and row action carries a name in both views', async ({ page }) => {
   await createVault(page);
   await addBookmark(page, { url: 'https://example.com/one', name: 'One' });
+  /* Wait for the hand-added bookmark's visit to be written, so the link names the settled count. */
+  await expect.poll(async () => (await vaultRows(page)).find((row) => row.kind === 'page')?.uses).toBe(1);
 
   for (const view of ['pills', 'list']) {
     if ((await page.locator('#list').getAttribute('data-view')) !== view) {
@@ -257,13 +260,16 @@ test('every toolbar control and row action carries a name in both views', async 
      would tell a screen-reader user nothing about which row they are on. */
   const buttons = await namesOf(page, 'button');
   expect(buttons).toEqual(expect.arrayContaining(['Pin One', 'Edit One', 'Delete One']));
-  expect(await namesOf(page, 'link')).toEqual(expect.arrayContaining(['One — example.com']));
+  expect(await namesOf(page, 'link')).toEqual(expect.arrayContaining(['example.com — 1 visit', '/one — 1 visit']));
 });
 
 test('a row is reachable by keyboard and named in both views', async ({ page }) => {
   await createVault(page);
   await addBookmark(page, { url: 'https://example.com/one', name: 'One' });
   await addBookmark(page, { url: 'https://example.com/two', name: 'Two' });
+  await expect
+    .poll(async () => (await vaultRows(page)).filter((row) => row.kind === 'page').map((row) => row.uses))
+    .toEqual([1, 1]);
 
   for (const view of ['pills', 'list']) {
     if ((await page.locator('#list').getAttribute('data-view')) !== view) {
@@ -272,11 +278,11 @@ test('a row is reachable by keyboard and named in both views', async ({ page }) 
     }
 
     await page.locator('#search').focus();
-    const stops = await walkTabStops(page, 18);
+    const stops = await walkTabStops(page, 24);
     const names = stops.map((stop) => stop.name);
 
     expect(names, `row links reachable in the ${view} view`).toEqual(
-      expect.arrayContaining(['One — example.com', 'Two — example.com'])
+      expect.arrayContaining(['/one — 1 visit', '/two — 1 visit'])
     );
   }
 });
@@ -317,7 +323,7 @@ test('focus moves into the add form, then back to the control that opened it', a
   /* The row is not where focus belongs; the button that owns the form is. */
   await expect(page.locator('#add-toggle')).toBeFocused();
   await expect(page.locator('#add-toggle')).toHaveAttribute('aria-expanded', 'false');
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
 });
 
 /* ------------------------------------------------------------------ structure */
@@ -387,7 +393,7 @@ test('a row link opens a new tab and says so to the browser', async ({ page }) =
       await expect(page.locator('#list')).toHaveAttribute('data-view', view);
     }
 
-    const links = await page.locator('#list .row:not(.row-head) a').evaluateAll((nodes) =>
+    const links = await page.locator('#list .row[data-kind="page"] a').evaluateAll((nodes) =>
       nodes.map((node) => ({
         href: node.getAttribute('href'),
         target: node.getAttribute('target'),
@@ -485,7 +491,8 @@ test('the collected section draws a table header it also exposes as column heade
   /* One checkbox per row plus the one that selects the lot, and every one of them names what it selects. */
   const boxes = await namesOf(page, 'checkbox');
   expect(boxes).toContain('Select every collected row');
-  expect(boxes.length).toBe(rows.length + 1);
+  /* One box per page row (site rows carry none) plus the one that selects the lot. */
+  expect(boxes.length).toBe(rows.filter((row) => row.kind === 'page').length + 1);
   for (const box of boxes) expect(box).not.toBe('');
 
   const links = await page.locator('#collected-list .row:not(.row-head) a').evaluateAll((nodes) =>
@@ -519,7 +526,6 @@ test('the settings page names every control, including the collected-link ones',
   }
 
   for (const wanted of [
-    'Show collected links as',
     'Private windows',
     'Pause collecting',
     'Keep collected links for',

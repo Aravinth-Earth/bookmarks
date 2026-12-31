@@ -94,7 +94,9 @@ test('markup in a name, category or address is rendered as text, never as nodes'
 
   await expect.poll(async () => (await rows(page)).length).toBe(1);
   const first = (await rows(page))[0];
-  expect(first.name).toContain('<img src=x onerror="window.__xss=1">Name');
+  expect(first.name).toContain('<img src=x onerror=alert(1)>');
+  /* The dangerous name still labels the row's own actions, as text. */
+  await expect(page.locator('#list .row[data-kind="page"] .row-link')).toHaveAttribute('href', /offline\.example/);
   await expect(page.locator('#list img')).toHaveCount(0);
   await expect(page.locator('#list script')).toHaveCount(0);
   expect(await page.evaluate(() => window.__xss)).toBeUndefined();
@@ -353,21 +355,24 @@ test('200 bookmarks import, render, search and re-sort inside generous budgets',
 
   const importStart = Date.now();
   await importFile(page, { text: bulkExport(200) });
-  await expect.poll(async () => (await rows(page)).length, { timeout: 30_000 }).toBe(200);
+  await expect(page.locator('#status')).toContainText(/imported 200 bookmarks/i, { timeout: 30_000 });
+  /* One site with 200 pages: the tree draws the top 6 and an overflow pill for the other 194. */
+  await expect.poll(async () => (await rows(page)).length, { timeout: 30_000 }).toBe(6);
+  await expect(page.locator('#list .row[data-kind="more"]')).toContainText('+194 more');
   const importMs = Date.now() - importStart;
   expect(importMs).toBeLessThan(20_000);
 
   const searchStart = Date.now();
   await page.locator('#search').fill('page/123');
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1, { timeout: 5000 });
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1, { timeout: 5000 });
   const searchMs = Date.now() - searchStart;
   expect(searchMs).toBeLessThan(3_000);
   await page.locator('#search').fill('');
-  await expect.poll(async () => (await rows(page)).length).toBe(200);
+  await expect.poll(async () => (await rows(page)).length).toBe(6);
 
   const sortStart = Date.now();
   await page.locator('#sort').selectOption('name');
-  await expect.poll(async () => (await rows(page))[0].name).toBe('Bulk bookmark 000');
+  await expect.poll(async () => (await rows(page))[0].name).toBe('/page/0');
   const sortMs = Date.now() - sortStart;
   expect(sortMs).toBeLessThan(3_000);
   expect(errors).toEqual([]);
@@ -377,7 +382,8 @@ test('reload and unlock with 200 bookmarks finishes inside a budget', async ({ p
   test.setTimeout(150_000);
   const { phrase, errors } = await fresh(page);
   await importFile(page, { text: bulkExport(200) });
-  await expect.poll(async () => (await rows(page)).length, { timeout: 30_000 }).toBe(200);
+  await expect(page.locator('#status')).toContainText(/imported 200 bookmarks/i, { timeout: 30_000 });
+  await expect.poll(async () => (await rows(page)).length, { timeout: 30_000 }).toBe(6);
 
   const start = Date.now();
   await page.reload();
@@ -385,7 +391,8 @@ test('reload and unlock with 200 bookmarks finishes inside a budget', async ({ p
   await page.locator('#phrase').fill(phrase);
   await page.locator('#unlock-button').click();
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 30_000 });
-  await expect.poll(async () => (await rows(page)).length, { timeout: 30_000 }).toBe(200);
+  await expect(page.locator('#vault-status')).toContainText(/200 bookmarks/i, { timeout: 30_000 });
+  await expect.poll(async () => (await rows(page)).length, { timeout: 30_000 }).toBe(6);
   expect(Date.now() - start).toBeLessThan(15_000);
   expect(errors).toEqual([]);
 });
@@ -414,7 +421,7 @@ test('a 20,000-visit log unlocks and interacts without errors', async ({ page })
   expect(Date.now() - start).toBeLessThan(15_000);
 
   await page.locator('#search').fill('heavy');
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
   await page.locator('#search').fill('');
   await page.locator('#sort').selectOption('name');
   await page.waitForTimeout(300);
