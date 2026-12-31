@@ -27,7 +27,8 @@ import {
 test('a vault, a collected page, a backup, a wiped device, and the same vault back again', async ({ page, context }, testInfo) => {
   const phrase = await createVault(page);
 
-  await addBookmark(page, { url: 'https://e2e.local/hand-added', name: 'Hand added' });
+  /* On another site: a kept site now absorbs collected visits to its pages. */
+  await addBookmark(page, { url: 'https://hand.example/hand-added', name: 'Hand added' });
 
   await enableCollection(page);
   await showCollectedAs(page, 'pages');

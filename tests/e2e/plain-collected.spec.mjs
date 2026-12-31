@@ -73,7 +73,8 @@ test('plain JSON exports collected rows and import restores both lists without d
     .catch(() => false);
   if (asked) await keepPrivate.click();
 
-  await addBookmark(page, { url: 'https://e2e.local/kept', name: 'Kept' });
+  /* A bookmark on another site, so the e2e.local visits stay in Collected long enough to export. */
+  await addBookmark(page, { url: 'https://saved.example/kept', name: 'Kept' });
   await enableCollection(page);
 
   await visit(context, '/restore-me');
