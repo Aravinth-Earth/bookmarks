@@ -209,6 +209,22 @@
                 <button id="sync-refusal-dismiss" class="button button-quiet sync-refusal-dismiss" type="button">Dismiss</button>
             </section>
 
+            <section id="collector-outdated" class="sync-refusal" role="alert" aria-labelledby="collector-outdated-title" hidden>
+                <span class="sync-refusal-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" focusable="false">
+                        <path d="M12 3.6 2.9 20.4h18.2L12 3.6Z"/>
+                        <path d="M12 9.5v4.4M12 17.4v.1"/>
+                    </svg>
+                </span>
+                <div class="sync-refusal-copy">
+                    <p id="collector-outdated-title" class="sync-refusal-title">The browser extension is out of date</p>
+                    <p class="sync-refusal-text" data-i18n-html>
+                        New visits are not being saved as visits in this vault while the extension in this browser is older than this page.
+                        <a href="/docs/releases" target="_blank" rel="noopener">Update the extension from the releases page</a>, then reload this page.
+                    </p>
+                </div>
+            </section>
+
             <form id="add-form" class="add" novalidate hidden>
                 <label class="field field-grow">
                     <span class="field-label">Address</span>

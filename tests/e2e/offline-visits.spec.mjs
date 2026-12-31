@@ -439,3 +439,23 @@ test('an old document adds a click count and a legacy open count, once each, wit
   await showList(page);
   await expect.poll(byName).toEqual({ Sum: 7, Slots: 6, 'Zero uses': 5 });
 });
+
+test('an extension on an older bridge version raises a persistent notice that visits are not saved', async ({ page }) => {
+  test.setTimeout(60_000);
+  await createVault(page);
+  await showList(page);
+  await expect(page.locator('#collector-outdated')).toBeHidden();
+
+  /* An extension from the previous bridge version (v2) answering from this window, as the content script would. */
+  await page.evaluate(() => {
+    window.postMessage({ source: 'bookmarks-collector', version: 2, id: 1, type: 'reply', reply: null }, '*');
+  });
+
+  const notice = page.locator('#collector-outdated');
+  await expect(notice).toBeVisible({ timeout: 20_000 });
+  await expect(notice).toContainText(/New visits are not being saved as visits in this vault/i);
+  await expect(notice.getByRole('link', { name: /Update the extension from the releases page/i })).toHaveAttribute(
+    'href',
+    '/docs/releases'
+  );
+});
