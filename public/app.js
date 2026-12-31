@@ -4629,7 +4629,14 @@ async function performLegacyMigration(document, { oldRows = [], foldOld = true }
   }
 
   if (foldOld && Array.isArray(oldRows) && oldRows.length > 0) {
-    await visitStore.merge(oldRows);
+    /* A row from the old database without a profile name is this device's visit, the same name the backup history
+       gives it; keeping the two shapes equal is what lets a restored backup recognise the visit already folded. */
+    const here = deviceId();
+    const folding = oldRows.map((row) => ({
+      ...row,
+      profileId: typeof row.profileId === 'string' && row.profileId !== '' ? row.profileId : here
+    }));
+    await visitStore.merge(folding);
     const stored = await visitStore.all();
     const held = new Set(stored.map((visit) => `${visit.url}\u0000${visit.visitedMs}`));
     for (const row of oldRows) {
@@ -5033,15 +5040,10 @@ async function runMigrationWizard({ document, key, accountId, sealed }) {
     if (verifiedBackup === null) return;
     showStep('working');
     try {
-      /* Starting fresh clears this device's visit and earlier-count stores, so the verified file must still match
-         everything they hold at this moment — a visit collected since verification would otherwise be lost. */
-      if (!compareHistory(verifiedBackup.history, await profileHistory()).matches) {
-        throw new Error(
-          t('This device has collected new history since the backup was verified. Nothing was replaced; download a fresh backup and verify it again.')
-        );
-      }
+      /* Merge the verified backup's history instead of clearing first: anything collected since verification stays
+         where it is, the restore is idempotent, and a refusal cannot empty a store. The old visit database's rows are
+         already in the verified history, so the database can go once they are restored. */
       const fresh = sanitizeDocument(verifiedBackup.document).document;
-      await visitStore.clear();
       await restoreHistory(verifiedBackup.history);
       await deleteLegacyVisitDatabase();
       const result = await performLegacyMigration(fresh, { oldRows: [], foldOld: false });
@@ -5147,8 +5149,9 @@ async function profileHistory() {
   const extensionEarlier = [];
   for (const row of extensionRows) {
     if (!row || typeof row !== 'object') continue;
-    if (Number.isFinite(row.visitedMs)) extensionVisits.push({ url: row.url, visitedMs: row.visitedMs });
-    else if (typeof row.url === 'string') {
+    if (Number.isFinite(row.visitedMs)) {
+      extensionVisits.push({ url: row.url, visitedMs: row.visitedMs, profileId: here });
+    } else if (typeof row.url === 'string') {
       extensionEarlier.push({
         ...row,
         source:
@@ -5247,7 +5250,7 @@ async function restoreHistory(raw) {
     } else {
       /* No extension here (or one that refused): the visits stay in this page's own log, so the file still restores
          both halves of the history on a browser without the companion installed. */
-      const fallback = extensionVisits.map((visit) => ({ ...visit, profileId: here }));
+      const fallback = extensionVisits.map((visit) => ({ ...visit, profileId: visit.profileId || here }));
       const after = new Set((await visitStore.all().catch(() => [])).map(keyOf));
       const freshFallback = fallback.filter((visit) => !after.has(keyOf(visit)));
       if (freshFallback.length > 0) await visitStore.merge(freshFallback);

@@ -384,3 +384,74 @@ test('a remembered device migrates once and then opens without the sheet', async
   await showList(page);
   await expect.poll(async () => (await rows(page))[0]?.visits).toBe(5);
 });
+
+test('a backup taken before a new visit is refused until a fresh one is verified', async ({ page }) => {
+  test.setTimeout(150_000);
+  await page.goto(`${OFFLINE_URL}/`);
+  const phrase = await seedOldVault(page, [
+    { id: 'old-stale', url: 'https://offline.example/old-stale', name: 'Old stale', clickCount: 3 }
+  ]);
+  const dialog = await unlockToWizard(page, phrase);
+  await dialog.getByRole('button', { name: 'Continue', exact: true }).click();
+
+  const firstDownload = page.waitForEvent('download');
+  await dialog.getByRole('button', { name: 'Download plain text backup' }).click();
+  const first = await downloadText(await firstDownload);
+  const saved = dialog.getByRole('checkbox', { name: /I have saved this backup file/i });
+  await saved.check();
+  await dialog.getByRole('button', { name: 'Continue to verify' }).click();
+
+  /* A visit arrives on this device after the backup was written. */
+  await page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const request = indexedDB.open('bookmarks-visit-log');
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('visits', 'readwrite');
+          tx.objectStore('visits').put(
+            { profileId: 'newprofile', url: 'https://offline.example/old-stale', times: [Date.now()] },
+            'newprofile|https://offline.example/old-stale'
+          );
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        request.onerror = () => reject(request.error);
+      })
+  );
+
+  const migrate = dialog.getByRole('button', { name: 'Migrate now' });
+  const staleChooser = page.waitForEvent('filechooser');
+  await dialog.getByRole('button', { name: 'Choose backup file' }).click();
+  await (await staleChooser).setFiles({
+    name: 'stale.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(first, 'utf8')
+  });
+  await expect(dialog.getByRole('status')).toContainText(/new since the file was written/i);
+  await expect(migrate).toBeDisabled();
+
+  /* Back, download a fresh backup that includes the visit, and verify that one. */
+  await dialog.getByRole('button', { name: 'Back', exact: true }).click();
+  const freshDownload = page.waitForEvent('download');
+  await dialog.getByRole('button', { name: 'Download plain text backup' }).click();
+  const fresh = await downloadText(await freshDownload);
+  await expect(saved).toBeChecked();
+  await expect(dialog.getByRole('button', { name: 'Continue to verify' })).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Continue to verify' }).click();
+  const freshChooser = page.waitForEvent('filechooser');
+  await dialog.getByRole('button', { name: 'Choose backup file' }).click();
+  await (await freshChooser).setFiles({
+    name: 'fresh.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(fresh, 'utf8')
+  });
+  await expect(dialog.getByRole('status')).toContainText(/Backup matches this vault/i);
+  await expect(migrate).toBeEnabled();
+  await migrate.click();
+  await openListAfterMigration(page, dialog);
+
+  /* 3 old uses plus the new visit: 4. */
+  await expect.poll(async () => (await rows(page))[0]?.visits, { timeout: 15_000 }).toBe(4);
+  await expect(page.locator('#collected-legacy')).toContainText(/3 visits across 1 address/i);
+});

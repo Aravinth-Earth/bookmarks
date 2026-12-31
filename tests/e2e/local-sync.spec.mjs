@@ -448,6 +448,38 @@ test('a second profile whose local vault is old migrates, then merges with the s
     { phrase, id: bookmarkId }
   );
 
+  /* B also has an old secondary visit database with one visit to the same bookmark. */
+  await b.page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const request = indexedDB.open('bookmarks-visits', 2);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          for (const name of ['visits', 'local', 'meta']) {
+            if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+          }
+        };
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('visits', 'readwrite');
+          tx.objectStore('visits').put(
+            {
+              seq: 1,
+              url: 'https://local.example/old-local-profile',
+              host: 'local.example',
+              visitedMs: 1_700_000_000_000,
+              private: false,
+              source: 'capture'
+            },
+            1
+          );
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        request.onerror = () => reject(request.error);
+      })
+  );
+
   await b.page.reload();
   await expect(b.page.locator('#lock-view')).toBeVisible();
   await b.page.locator('#phrase').fill(phrase);
@@ -458,9 +490,9 @@ test('a second profile whose local vault is old migrates, then merges with the s
   await showList(b.page);
   await waitSynced(b.page);
 
-  /* B's 4 old uses plus A's one visit: 5 on B, and A pulls the slot as a chunk and reads 5 too. */
-  await expect.poll(async () => (await rows(b.page))[0]?.visits, { timeout: 45_000 }).toBe(5);
-  await expect.poll(async () => (await rows(a.page))[0]?.visits, { timeout: 60_000 }).toBe(5);
+  /* B's 4 old uses and 1 old visit plus A's one visit: 6 on B, and A pulls the slot and visit and reads 6 too. */
+  await expect.poll(async () => (await rows(b.page))[0]?.visits, { timeout: 45_000 }).toBe(6);
+  await expect.poll(async () => (await rows(a.page))[0]?.visits, { timeout: 60_000 }).toBe(6);
   await expect(b.page.locator('#collected-legacy')).toContainText(/4 visits across 1 address/i);
   await a.context.close();
   await b.context.close();

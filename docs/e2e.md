@@ -60,7 +60,7 @@ unless one is already answering there (so an existing `python3 -m http.server 87
 | `offline-io.spec.mjs` | plain JSON export/import round trip, Replace/Merge, invalid JSON, unsafe schemes skipped, legacy `sites.json`, browser HTML file, sealed backup restore on a new device and merge over a newer list, wrong phrase, non-backup file, clear this device, a version 3 earlier-count row upgraded without an old file doubling or lowering it |
 | `offline-collected.spec.mjs` | the extension pointed at the static origin: three fold levels and their rollups, add-to-vault, auto-add, pause, clear, every request staying on the local origin |
 | `offline-backup.spec.mjs` | profile backups carrying both the vault and the collected history in plain and sealed form, restored on a fresh profile, and a second import that doubles nothing |
-| `offline-migration.spec.mjs` | the informed migration sheet: explain, sealed/plain backup with confirmation, verify the saved file (wrong, tampered and fresh), migrate with read-back checks, stay locked changing nothing, failure with Try again and Start fresh from backup, and a remembered device opening without the sheet |
+| `offline-migration.spec.mjs` | the informed migration sheet: explain, sealed/plain backup with confirmation, verify the saved file (wrong, tampered, stale and fresh), migrate with read-back checks, stay locked changing nothing, failure with Try again and Start fresh from backup, and a remembered device opening without the sheet |
 | `offline-hardening.spec.mjs` | markup rendered as text, unsafe schemes, link targets and no render fetches, locked page hygiene, own-origin scripts, skip link, control names, focus management and rings, table roles, reduced motion, three viewports, live region, text contrast on the lock screen and list, cold-load timing, 200 bookmarks and 20,000 visits inside budgets |
 | `offline-edge.spec.mjs` | URL normalisation edge cases, unicode search, `/` and `n` shortcuts, manual reorder with Alt+Arrow, category grouping, stay-unlocked, service-worker offline reload, browser HTML export, a corrupt stored record |
 
@@ -69,7 +69,7 @@ unless one is already answering there (so an existing `python3 -m http.server 87
 `local-*.spec.mjs` runs against the real Worker in local mode: `npm run local` on 127.0.0.1:8791 (a loopback request
 plus `LOCAL=true`). It covers what needs the Durable Object — creating an account from a phrase and pushing the first
 sealed copy, a second device loading the server copy with its phrase, visits crossing between the two devices as
-sealed chunks, earlier-count slots crossing the same pipe and adding across profiles without doubling, an old server copy warning once and a fresh device reading the counts without it, a second profile migrating an old local vault and merging with the synced copy, and turning sync off without losing the local vault.
+sealed chunks, earlier-count slots crossing the same pipe and adding across profiles without doubling, an old server copy warning once and a fresh device reading the counts without it, a second profile migrating an old local vault and old visit database and merging with the synced copy, and turning sync off without losing the local vault.
 
 ```sh
 npm run local &                       # in another terminal, on 8791
@@ -102,7 +102,7 @@ or clear `.wrangler/local-state` to start from an empty server.
 | `theme.spec.mjs` | dark regardless of the system setting, a light theme saved by an older build, and the picker |
 | `setup.spec.mjs` | the install link, the consent question, the defaults, "keep it off", and that the question is asked once |
 
-202 tests in twenty-seven files: 92 offline, 7 local-sync, the rest against the full Worker. A full run against
+203 tests in twenty-seven files: 93 offline, 7 local-sync, the rest against the full Worker. A full run against
 `wrangler dev` takes about eight minutes on four workers, about twenty on one (`E2E_WORKERS=1`); the offline suite
 alone is about twelve minutes on one worker and about six on two.
  Every test opens its own browser profile, so running them side by side is safe; the performance
