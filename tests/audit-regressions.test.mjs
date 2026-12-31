@@ -111,15 +111,17 @@ test('a preference that changes the pane status repaints it', () => {
   assert.match(APP, /function collectorStatusText\(/, 'one source for the sentence');
 });
 
-test('two pages of one host are told apart in the pills view', () => {
-  const paint = body(APP, 'renderCollected');
-  assert.match(paint, /currentView === 'pills' && repeated\.has\(pillName\(row\)\)/, 'the pill view knows which names repeat');
+test('two pages of one host are told apart by their own path', () => {
+  /* Both lists fold through grouping.js, which labels a page by its relative path — so two pages of one
+     host differ in the pill itself, without the one special case the old flat pill list needed. */
   const row = body(APP, 'collectedRowFor');
-  assert.match(row, /disambiguate \? item\.label : host/, 'a repeated host names the page itself');
+  assert.match(row, /const name = el\('span', \{ class: 'row-name', text: node\.label \}\)/, 'the pill names the page by its own label');
+  const vault = body(APP, 'vaultTreeRow');
+  assert.match(vault, /const name = el\('span', \{ class: 'row-name', text: node\.label \}\)/, 'and the vault does the same');
 });
 
 test('the collected checkbox is a 24 px target around a 13 px box', () => {
-  assert.match(APP, /const pickCell = el\('label', \{ class: 'row-pick' \}, \[pick\]\)/, 'the cell is a label');
+  assert.match(APP, /pickCell = el\('label', \{ class: 'row-pick' \}, \[pick\]\)/, 'the cell is a label');
   assert.match(APP, /el\('label', \{ class: 'row-pick' \}, \[all\]\)/, 'the select-every cell too');
   const rule = CSS.slice(CSS.indexOf('.collected-list .row .row-pick'), CSS.indexOf('}', CSS.indexOf('.collected-list .row .row-pick')));
   assert.match(rule, /min-height: 1\.5rem/, 'the cell is at least 24 px');

@@ -135,7 +135,7 @@ test('deleting clears this device, and another device is told the account is gon
   try {
     await expect
       .poll(async () => (await vaultRows(other.page)).map((row) => row.name), { timeout: 60_000 })
-      .toContain('Erased');
+      .toContain('/erased');
 
     /* ---- the deletion ---- */
     await deletePatiently(page, phrase);
@@ -159,7 +159,7 @@ test('deleting clears this device, and another device is told the account is gon
     ).toContainText(/Account deleted/i, { timeout: 30_000 });
 
     /* It is still the person's local vault: a deletion is not a remote wipe. */
-    expect((await vaultRows(other.page)).map((row) => row.name)).toContain('Erased');
+    expect((await vaultRows(other.page)).map((row) => row.name)).toContain('/erased');
 
     /* It did not take the register path: after a pause, the refusal is still the reading. */
     await other.page.waitForTimeout(2_000);

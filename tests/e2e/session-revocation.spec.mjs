@@ -63,7 +63,7 @@ test('a place is signed out from the list, and the survivor keeps syncing', asyn
   try {
     await expect
       .poll(async () => (await vaultRows(other.page)).map((row) => row.name), { timeout: 60_000 })
-      .toContain('Kept');
+      .toContain('/kept');
 
     /* The other device's slow poll would sign it back in the moment its token is refused; mark its page hidden
        so the poll stays quiet until the revoked token is checked by hand below. */
@@ -127,7 +127,7 @@ test('a place is signed out from the list, and the survivor keeps syncing', asyn
     await expectSynced(other.page);
     await expect
       .poll(async () => (await vaultRows(other.page)).map((row) => row.name), { timeout: 60_000 })
-      .toContain('After');
+      .toContain('/after');
   } finally {
     await other.device.close();
   }
@@ -165,5 +165,5 @@ test('signing out this place locks the page, and the phrase opens the local vaul
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 60_000 });
   await expect
     .poll(async () => (await vaultRows(page)).map((row) => row.name), { timeout: 60_000 })
-    .toContain('Local');
+    .toContain('/local');
 });

@@ -28,15 +28,14 @@ test('address normalisation keeps the path, query and fragment, and refuses odd 
 
   await addBookmark(page, { url: 'http://plain.example/a?b=1#frag', name: 'Fragment' });
   await expect.poll(async () => (await rows(page)).length).toBe(2);
-  const fragment = (await rows(page)).find((row) => row.name === 'Fragment');
+  const fragment = (await rows(page)).find((row) => row.address === 'plain.example/a?b=1#frag');
   /* The address column is what the browser shows, fragment included, and http:// is kept as written. */
-  expect(fragment.address).toBe('plain.example/a?b=1#frag');
+  expect(fragment.name).toBe('/a?b=1#frag');
   const href = await page
-    .locator('#list .row:not(.row-head)')
-    .filter({ hasText: 'Fragment' })
+    .locator('#list .row[data-kind="page"][data-url="http://plain.example/a?b=1#frag"]')
     .locator('.row-link')
     .getAttribute('href');
-  expect(href).toBe('https://plain.example/a?b=1#frag'.replace('https', 'http'));
+  expect(href).toBe('http://plain.example/a?b=1#frag');
 
   /* Text that is not an address at all is refused. */
   await addBookmark(page, { url: 'just words', name: 'Words' });
@@ -53,7 +52,7 @@ test('a URL that differs only by case or trailing slash is the same bookmark', a
 
   await addBookmark(page, { url: 'HTTPS://OFFLINE.EXAMPLE/Dup', name: 'Dup again' });
   await expect(page.locator('#status')).toContainText(/already saved/i);
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
 
   /* A different path is a different bookmark. */
   await addBookmark(page, { url: 'https://offline.example/Dup/other', name: 'Dup other' });
@@ -68,16 +67,18 @@ test('unicode names search case-insensitively and truncated whitespace is trimme
   await expect.poll(async () => (await rows(page)).length).toBe(2);
 
   const tamil = (await rows(page)).find((row) => row.address === 'offline.example/tamil');
-  expect(tamil.name).toBe('தமிழ் பக்கம்');
+  /* The row reads by path; the bookmark's own unicode name still labels its actions. */
+  expect(tamil.name).toBe('/tamil');
+  await expect(page.getByRole('button', { name: 'Edit தமிழ் பக்கம்' })).toBeVisible();
 
   await page.locator('#search').fill('café');
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
-  await expect(page.locator('#list .row-name')).toHaveText('Café ☕');
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
+  await expect(page.locator('#list .row[data-kind="page"] .row-name')).toHaveText('/emoji');
 
   await page.locator('#search').fill('தமிழ்');
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
   await page.locator('#search').fill('');
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(2);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(2);
 
   /* Both categories fold to the same trimmed key and show as one group in the category filter. */
   const options = await page.locator('#category option').allTextContents();
@@ -134,17 +135,20 @@ test('manual sort: Alt+ArrowDown moves a focused row and the order survives a re
 test('grouping by category draws one section per category and leaves uncategorised rows last', async ({ page }) => {
   await createVault(page);
   await showList(page);
-  await addBookmark(page, { url: 'https://offline.example/w', name: 'Work one', category: 'Work' });
-  await addBookmark(page, { url: 'https://offline.example/r', name: 'Read one', category: 'Reading' });
-  await addBookmark(page, { url: 'https://offline.example/u', name: 'Loose one' });
+  /* One category per domain, so the three headings come from three domains. */
+  await addBookmark(page, { url: 'https://work.example/w', name: 'Work one', category: 'Work' });
+  await addBookmark(page, { url: 'https://reading.example/r', name: 'Read one', category: 'Reading' });
+  await addBookmark(page, { url: 'https://loose.example/u', name: 'Loose one' });
   await expect.poll(async () => (await rows(page)).length).toBe(3);
 
   await page.locator('#category').selectOption('group');
   await expect(page.locator('#list')).toHaveAttribute('data-grouped', 'true');
   const heads = await page.locator('#list .row-group-heading, #list [role="presentation"]').allTextContents().catch(() => []);
   void heads;
-  /* Group headings and all three rows are shown; the list still reports its table role is dropped when grouped. */
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(3);
+  /* Group headings and all three page rows are shown; the list still reports its table role is dropped when grouped. */
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(3);
+  /* The heading names the category, so the badge on a site row is hidden while grouped by category. */
+  await expect(page.locator('#list .row-category').first()).toBeHidden();
   const groupedText = await page.locator('#list').innerText();
   expect(groupedText).toMatch(/Work/i);
   expect(groupedText).toMatch(/Reading/i);
@@ -169,7 +173,7 @@ test('stay unlocked keeps the vault open across a reload until it is locked', as
 
   await page.reload();
   await expect(page.locator('#app-view')).toBeVisible({ timeout: 30_000 });
-  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['Remember']);
+  await expect.poll(async () => (await rows(page)).map((row) => row.name)).toEqual(['/remember']);
 
   /* Locking again clears the remembered key (a moment after the lock screen draws) and the reload asks for the
      phrase. */
@@ -297,7 +301,7 @@ test('with sync off the only server calls are the icon and title look-ups, and t
   await expect.poll(async () => (await rows(page)).length).toBe(1);
   const [opened] = await Promise.all([
     context.waitForEvent('page'),
-    page.locator('#list .row:not(.row-head) .row-link').first().click()
+    page.locator('#list .row[data-kind="page"] .row-link').first().click()
   ]);
   await opened.close().catch(() => {});
   await page.waitForTimeout(1_000);

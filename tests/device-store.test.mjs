@@ -16,6 +16,7 @@ import {
   COLLECTED_ICON_KEY,
   DETACHED_KEY,
   DEVICE_ID_KEY,
+  GROUP_KEY,
   ICON_CACHE_VERSION_KEY,
   DEVICE_KEYS,
   ICON_TRIES_DAYS,
@@ -165,7 +166,7 @@ test('a sweep that cannot reach storage is not an error', () => {
 test('the page lists every key a clear has to reach, and the device name outlives it', () => {
   assert.deepEqual(
     [...DEVICE_KEYS],
-    [ICON_TRIES_KEY, VIEW_KEY, SIZE_KEY, MANUAL_ORDER_KEY, MANUAL_SORT_KEY, THEME_KEY, PAUSE_KEY, COLLECTED_ICON_KEY, DETACHED_KEY, ICON_CACHE_VERSION_KEY],
+    [ICON_TRIES_KEY, VIEW_KEY, SIZE_KEY, GROUP_KEY, MANUAL_ORDER_KEY, MANUAL_SORT_KEY, THEME_KEY, PAUSE_KEY, COLLECTED_ICON_KEY, DETACHED_KEY, ICON_CACHE_VERSION_KEY],
     'a key absent from this list is a key a clear cannot reach'
   );
   assert.equal(
@@ -266,7 +267,7 @@ test('the host-to-timestamp map is device state, not a vault edit', () => {
   for (const name of prefKeys) {
     /* The name has to be one device-store.js exports, and its value has to be on the clear list:
        a preference written under a key nobody else knows is a key a clear cannot reach. */
-    const value = { VIEW_KEY, SIZE_KEY, MANUAL_ORDER_KEY, MANUAL_SORT_KEY, THEME_KEY, ICON_TRIES_KEY, COLLECTED_ICON_KEY }[name];
+    const value = { VIEW_KEY, SIZE_KEY, GROUP_KEY, MANUAL_ORDER_KEY, MANUAL_SORT_KEY, THEME_KEY, ICON_TRIES_KEY, COLLECTED_ICON_KEY }[name];
     assert.ok(value, `${name} is not a device key this page shares`);
     assert.equal(DEVICE_KEYS.includes(value), true, `${name} is written where a clear cannot reach it`);
   }

@@ -157,6 +157,15 @@
                     </select>
                 </label>
 
+                <label class="group-level">
+                    <span class="visually-hidden">Group bookmarks and collected links</span>
+                    <select id="group-level">
+                        <option value="pages">Domains, subdomains and pages</option>
+                        <option value="hosts">Domains and subdomains</option>
+                        <option value="domains">Domains only</option>
+                    </select>
+                </label>
+
                 <label class="category">
                     <span class="visually-hidden">Filter by category</span>
                     <select id="category"></select>
@@ -288,14 +297,6 @@
                     <span id="collected-count" class="collected-count"></span>
                 </h2>
                 <p class="view-hint" id="collected-hint" data-i18n-html>Kept by the browser extension: one row per visit with its address and time. Visits stay in this browser until you add them. The <strong>⋯</strong> menu on a row can remove it.</p>
-                <label class="collected-scope collected-level">
-                    <span class="collected-scope-label">Show</span>
-                    <select id="collected-level">
-                        <option value="pages">Domains, subdomains and pages</option>
-                        <option value="hosts">Domains and subdomains</option>
-                        <option value="domains">Domains only</option>
-                    </select>
-                </label>
 
                 <div id="collected-bar" class="collected-bar" role="group" aria-label="Selected collected links" hidden>
                     <span id="collected-bar-count" class="collected-bar-count"></span>
@@ -305,7 +306,6 @@
 
                 <ul id="collected-list" class="list collected-list" data-view="pills" aria-label="Collected links"></ul>
                 <p id="collected-legacy" class="view-hint" hidden></p>
-                <ul id="collected-legacy-rows" class="legacy-rows" aria-label="Earlier collected addresses" hidden></ul>
             </section>
         </section>
 

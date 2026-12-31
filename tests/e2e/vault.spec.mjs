@@ -32,16 +32,16 @@ test('a bookmark is added, found by search, and is still there after a lock and 
 
   await addBookmark(page, { url: 'https://e2e.local/alpha', name: 'Alpha' });
   await addBookmark(page, { url: 'https://e2e.local/beta', name: 'Beta' });
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(2);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(2);
 
   await page.locator('#search').fill('alpha');
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
-  await expect(page.locator('#list .row-name').first()).toHaveText('Alpha');
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
+  await expect(page.locator('#list .row[data-kind="page"] .row-name').first()).toHaveText('/alpha');
 
   await page.locator('#search').fill('');
   await lockVault(page);
   await unlockVault(page, phrase);
-  expect((await vaultRows(page)).map((row) => row.name).sort()).toEqual(['Alpha', 'Beta']);
+  expect((await vaultRows(page)).filter((row) => row.kind === 'page').map((row) => row.name).sort()).toEqual(['/alpha', '/beta']);
 });
 
 test('the same address is refused twice', async ({ page }) => {
@@ -51,7 +51,7 @@ test('the same address is refused twice', async ({ page }) => {
   await addBookmark(page, { url: 'https://e2e.local/once', name: 'Again' });
 
   await expect(page.locator('#status')).toContainText(/already saved/i);
-  await expect(page.locator('#list .row:not(.row-head)')).toHaveCount(1);
+  await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
 });
 
 test('a wrong phrase does not open the vault', async ({ page }) => {
@@ -71,11 +71,11 @@ test('the pills view is for reading and the list is for editing', async ({ page 
 
   /* Pills first: the controls exist in the markup but the row offers no visible action. */
   await expect(page.locator('#view-toggle')).toHaveAttribute('aria-label', /switch to list view/i);
-  await expect(page.locator('#list .row-actions').first()).toBeHidden();
+  await expect(page.locator('#list .row[data-kind="page"] .row-actions').first()).toBeHidden();
 
   await page.locator('#view-toggle').click();
   await expect(page.locator('#view-toggle')).toHaveAttribute('aria-label', /switch to pills view/i);
-  await expect(page.locator('#list .row-actions').first()).toBeVisible();
+  await expect(page.locator('#list .row[data-kind="page"] .row-actions').first()).toBeVisible();
   await expect(page.locator('#list .row-head')).toBeVisible();
 });
 

@@ -88,12 +88,12 @@ test('two browsers settle on the same visit counts, and nothing is counted twice
   await visit(context, '/shared');
   await visit(context, '/shared');
   /* The hand add is one visit; the two page loads drained from the extension are two more. */
-  await expectUses(page, 'Shared', 3);
+  await expectUses(page, '/shared', 3);
 
   await turnOnSyncPatiently(page, phrase);
   await expectSynced(page, { attempts: 1 });
   await closeSettings(page);
-  await expectUses(page, 'Shared', 3);
+  await expectUses(page, '/shared', 3);
 
   /* ---- the sealed backup, carried to the second browser: the document, and the history this profile held then ---- */
   const modal = await openSettings(page);
@@ -116,13 +116,13 @@ test('two browsers settle on the same visit counts, and nothing is counted twice
     await expect(other.locator('#vault-status')).toContainText(/Synced \d/i, { timeout: 30_000 });
 
     /* The bookmark arrives with the sealed vault; its visits arrive as sealed chunks on the sync. */
-    await expect.poll(async () => (await vaultRows(other)).find((row) => row.name === 'Shared')?.uses, { timeout: 60_000 }).toBe(3);
+    await expect.poll(async () => (await vaultRows(other)).find((row) => row.name === '/shared')?.uses, { timeout: 60_000 }).toBe(3);
 
     /* Its extension reads the collector preferences that travelled with the vault (pushed on the merge): the two
        page loads are captured, drained into its own log and counted. */
     await visit(second.context, '/shared');
     await visit(second.context, '/shared');
-    await expectUses(other, 'Shared', 5);
+    await expectUses(other, '/shared', 5);
 
     /* ---- the chunk is pushed by the second browser, pulled by the first, and the totals agree ---- */
     await syncNow(other);
@@ -133,8 +133,8 @@ test('two browsers settle on the same visit counts, and nothing is counted twice
     await expect(page.locator('#vault-status')).toContainText(/Synced \d/i, { timeout: 30_000 });
     await closeSettings(page);
 
-    await expectUses(page, 'Shared', 5);
-    await expectUses(other, 'Shared', 5);
+    await expectUses(page, '/shared', 5);
+    await expectUses(other, '/shared', 5);
 
     /* Reconciling again changes nothing: a chunk is sent once and each visit is folded in once. */
     await syncNow(page);
@@ -143,8 +143,8 @@ test('two browsers settle on the same visit counts, and nothing is counted twice
     await syncNow(other);
     await expect(other.locator('#vault-status')).toContainText(/Synced \d/i, { timeout: 30_000 });
     await closeSettings(other);
-    await expectUses(page, 'Shared', 5);
-    await expectUses(other, 'Shared', 5);
+    await expectUses(page, '/shared', 5);
+    await expectUses(other, '/shared', 5);
 
     /* ---- an older sealed backup cannot erase a visit taken after it ---- */
     /* `backup` was written before the second browser counted anything; restoring it merges the document and the
@@ -158,7 +158,7 @@ test('two browsers settle on the same visit counts, and nothing is counted twice
     await answerUsageQuestion(page);
     await expect(page.locator('#status')).toContainText(/backup restored and merged/i);
 
-    await expectUses(page, 'Shared', 5);
+    await expectUses(page, '/shared', 5);
   } finally {
     await second.close();
   }

@@ -143,7 +143,7 @@ test('a visit made on the second device flows back to the first', async ({ brows
   /* Open the bookmark on the second device: one visit, written and pushed as a chunk. */
   const [opened] = await Promise.all([
     b.context.waitForEvent('page'),
-    b.page.locator('#list .row:not(.row-head) .row-link').first().click()
+    b.page.locator('#list .row[data-kind="page"] .row-link').first().click()
   ]);
   await opened.close().catch(() => {});
   await expect.poll(async () => (await rows(b.page))[0].visits, { timeout: 15_000 }).toBe(2);
@@ -184,8 +184,8 @@ test('turning sync off on the loaded device keeps the local vault and its visits
 
   /* The list and its derived count stay; no reload is needed. */
   await b.page.locator('#settings-back').click();
-  await expect(b.page.locator('#list .row:not(.row-head)')).toHaveCount(1);
-  expect((await rows(b.page))[0].name).toBe('Solo');
+  await expect(b.page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
+  expect((await rows(b.page))[0].name).toBe('/solo');
   await a.context.close();
   await b.context.close();
 });
