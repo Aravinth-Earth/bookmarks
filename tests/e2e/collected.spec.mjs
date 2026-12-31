@@ -47,7 +47,8 @@ test('a page opened in the browser is grouped into its site, host and page by de
     [0, 'https://e2e.local/'],
     [1, 'https://e2e.local/first']
   ]);
-  expect(rows[0].visits).toBe(1);
+  /* Pages view: the site pill counts the homepage (none visited here); the page row its own visits. */
+  expect(rows[0].visits).toBe(0);
   expect(rows[1].visits).toBe(1);
 });
 
@@ -63,7 +64,7 @@ test('every page is one row when the rollup says so, and opening it again raises
   await visit(context, '/again');
 
   await expect(page.locator('#collected-count')).toContainText(/1 address . 3 visits/, { timeout: 30_000 });
-  expect((await collectedRows(page))[0].visits).toBe(3);
+  expect((await collectedRows(page)).find((row) => row.kind === 'page').visits).toBe(3);
 });
 
 test('a page added to the vault leaves the section and keeps its visits', async ({ page, context }) => {
@@ -161,7 +162,7 @@ test('the grouped view nests site, host and page, and the rollup switches withou
 
   const grouped = await collectedRows(page);
   expect(grouped[0].url).toBe('https://e2e.local/');
-  expect(grouped[0].visits).toBe(3);
+  expect(grouped.filter((row) => row.kind === 'page').reduce((sum, row) => sum + row.visits, 0)).toBe(3);
   expect(grouped.filter((row) => row.kind === 'page').length).toBe(3);
 
   await showCollectedAs(page, 'domains');
@@ -217,7 +218,8 @@ test('clearing removes what was collected and keeps the vault', async ({ page, c
   await createVault(page);
   await enableCollection(page);
   await showCollectedAs(page, 'pages');
-  await addBookmark(page, { url: 'https://e2e.local/saved', name: 'Saved' });
+  /* A bookmark on another site: a kept site absorbs its own collected visits now. */
+  await addBookmark(page, { url: 'https://saved.example/saved', name: 'Saved' });
 
   await visit(context, '/cleared');
   await expectCollectedCount(page, 1);

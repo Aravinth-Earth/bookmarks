@@ -84,7 +84,7 @@ test('collection off by default; turning it on fills the section with the three 
   await expect
     .poll(async () => {
       const list = await collectedRows(page);
-      return list.some((row) => row.kind === 'page') ? totalOf(list) : -1;
+      return list.some((row) => row.kind === 'page') ? list.reduce((sum, row) => sum + row.visits, 0) : -1;
     })
     .toBe(domainTotal);
 });
@@ -155,7 +155,8 @@ test('pausing collection stops new visits without clearing the list', async ({ p
 test('clear collected links asks first, clears the buffer and leaves the vault bookmarks alone', async ({ page, context }) => {
   test.setTimeout(120_000);
   await createVault(page);
-  await addBookmark(page, { url: 'https://e2e.local/keep-me', name: 'Keep me' });
+  /* The bookmark is on another site: a site kept by the vault absorbs its own collected visits now. */
+  await addBookmark(page, { url: 'https://saved.example/keep-me', name: 'Keep me' });
   await expect.poll(async () => (await vaultRows(page)).filter((row) => row.kind === 'page').length).toBe(1);
   await enableCollection(page);
 
@@ -260,7 +261,7 @@ test('plain export carries the collected visits, and importing the file restores
 test('a collected row can be dismissed from its own menu, and the vault is untouched', async ({ page, context }) => {
   test.setTimeout(120_000);
   await createVault(page);
-  await addBookmark(page, { url: 'https://e2e.local/keep', name: 'Keep' });
+  await addBookmark(page, { url: 'https://saved.example/keep', name: 'Keep' });
   await expect.poll(async () => (await vaultRows(page)).filter((row) => row.kind === 'page').length).toBe(1);
   await enableCollection(page);
 
