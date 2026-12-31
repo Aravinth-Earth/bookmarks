@@ -22,15 +22,18 @@ temporary developer load of the Firefox parcel.
 
 ## What is in it
 
-- Addresses the browser opens, kept as plain text in `chrome.storage.local` on that device and never sent
-  anywhere. Only the address and a count: no titles, no page text, no referrer.
-- One row per address, folded at read time into a site, a host or a page — so changing how a site is recorded
-  never loses a count.
-- The vault decides: collection on or off, a record level per site, a retention window, a hostname or one
-  path, retention, a row limit, a daily cap, a visit floor, private windows. Every change is sealed into the
-  vault and pushed to the extension, so a reinstall picks up what the vault already decided.
-- A six-hourly tidy that applies the retention and the row limit, and a toolbar badge that says when the vault
-  has not answered yet and stays silent after it has.
+- One row per finished page load: the address and the moment it loaded, kept as plain text in the extension's own
+  IndexedDB on that device and never sent anywhere. No titles, no page text, no referrer. The fragment is dropped
+  and query parameters named like credentials are removed before the address is written.
+- No folding at capture: every address keeps its own row. The vault's collected view rolls pages up into domains,
+  domains with their subdomains, or every page when it is read; changing the view rewrites nothing.
+- The vault decides: collection on or off, pause, the retention window and private windows. Every change is sealed
+  into the vault and pushed to the extension, so a reinstall picks up what the vault already decided. Automatic add
+  runs in the vault page while it is open and unlocked.
+- Addresses counted by an older build (one row per address with a count) stay in `chrome.storage.local` and are read
+  as earlier counts, never expanded into visits. New page loads from this build are recorded as individual visits
+  beside them.
+- A six-hourly tidy applies the retention window to the visit log.
 - Nothing that reaches the network: the pages set `connect-src 'none'`, and `npm run check` fails on a `fetch`,
   an `XMLHttpRequest`, a beacon, a socket or a native message in the extension.
 
@@ -39,8 +42,8 @@ temporary developer load of the Firefox parcel.
 | Permission | Why |
 |---|---|
 | `tabs` | To see the address of a tab that has just finished loading. The platform has no narrower permission for that, so the install warning reads "read your browsing history". |
-| `storage` | The list itself, in the browser profile. |
-| `alarms` | One wake-up every six hours for the tidy. |
+| `storage` | The collection policy and any earlier count rows, in the browser profile; the visit log itself lives in the extension's IndexedDB. |
+| `alarms` | One wake-up every six hours for the retention tidy. |
 | `unlimitedStorage` | Removes the browser's 10 MB ceiling on the local list, so a long list is not silently cut off. |
 
 `history` is **not** one of the permissions this install asks for. It is optional and it is asked for later, on the
@@ -54,7 +57,8 @@ other way an older address arrives.
 
 There is no Chrome Web Store listing and no updater. Unzip a newer Chromium parcel over the folder's contents (keep the
 folder), then press the reload arrow on the card at `brave://extensions`. The version line changing is the
-confirmation. The collected list is in the browser profile, not the folder, so replacing files keeps it.
+confirmation. The collected list is in the browser profile, not the folder, so replacing files keeps it; counts from
+the previous build are read as earlier counts beside the new visits.
 
 ## Checking the download
 
