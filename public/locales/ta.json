@@ -761,7 +761,8 @@
     "The browser extension is out of date": "உலாவி நீட்டிப்பு பழைய பதிப்பில் உள்ளது",
     "Open the releases page": "வெளியீட்டுப் பக்கத்தைத் திற",
     "This page speaks a newer version of the bridge than the extension in this browser. New visits are not saved until it is updated. Open the releases page, update “Bookmarks — collected links”, then reload this page.": "இந்தப் பக்கம் இந்த உலாவியில் உள்ள நீட்டிப்பை விடப் புதிய பாலம் பதிப்பைப் பேசுகிறது. புதுப்பிக்கும் வரை புதிய வருகைகள் சேமிக்கப்படாது. வெளியீட்டுப் பக்கத்தைத் திறந்து, “Bookmarks — collected links” ஐப் புதுப்பித்து, பின்னர் இந்தப் பக்கத்தை மீண்டும் ஏற்றவும்.",
-    "New visits are not being saved as visits in this vault while the extension in this browser is older than this page. <a href=\"/docs/releases\" target=\"_blank\" rel=\"noopener\">Update the extension from the releases page</a>, then reload this page.": "இந்த உலாவியில் உள்ள நீட்டிப்பு இந்தப் பக்கத்தை விடப் பழையது என்பதால், புதிய வருகைகள் இந்த வால்ட்டில் வருகைகளாகச் சேமிக்கப்படவில்லை. <a href=\"/docs/releases\" target=\"_blank\" rel=\"noopener\">வெளியீட்டுப் பக்கத்திலிருந்து நீட்டிப்பைப் புதுப்பிக்கவும்</a>, பின்னர் இந்தப் பக்கத்தை மீண்டும் ஏற்றவும்."
+    "New visits are not being saved as visits in this vault while the extension in this browser is older than this page. <a href=\"/docs/releases\" target=\"_blank\" rel=\"noopener\">Update the extension from the releases page</a>, then reload this page.": "இந்த உலாவியில் உள்ள நீட்டிப்பு இந்தப் பக்கத்தை விடப் பழையது என்பதால், புதிய வருகைகள் இந்த வால்ட்டில் வருகைகளாகச் சேமிக்கப்படவில்லை. <a href=\"/docs/releases\" target=\"_blank\" rel=\"noopener\">வெளியீட்டுப் பக்கத்திலிருந்து நீட்டிப்பைப் புதுப்பிக்கவும்</a>, பின்னர் இந்தப் பக்கத்தை மீண்டும் ஏற்றவும்.",
+    "Earlier collected addresses": "முந்தைய சேகரிக்கப்பட்ட முகவரிகள்"
   },
   "templates": {
     "${dropped} could not be read and ${dropped === 1 ? 'was' : 'were'} left out.": {
@@ -1448,6 +1449,9 @@
     },
     "The server copy carried saved counts on ${count} bookmarks from an older version. Those counts were kept as earlier-visit totals on this device and written back in the new shape.": {
       "fmt": "பழைய பதிப்பிலிருந்து சேவையக நகலில் {0} புக்மார்க்குகளில் சேமிக்கப்பட்ட எண்ணிக்கைகள் இருந்தன. அவை இந்தச் சாதனத்தில் முந்தைய வருகை எண்ணிக்கைகளாக வைக்கப்பட்டு, புதிய வடிவில் திரும்ப எழுதப்பட்டன."
+    },
+    "Add ${address}": {
+      "fmt": "{0} ஐச் சேர்"
     }
   }
 }

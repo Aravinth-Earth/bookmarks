@@ -56,7 +56,7 @@ unless one is already answering there (so an existing `python3 -m http.server 87
 |---|---|
 | `offline-helpers.mjs` | the shared harness: fresh browser context per test, create/unlock/lock, settings pane walking, add form, list rows, visit-log seeding |
 | `offline-vault.spec.mjs` | create, normalise, invalid and duplicate refusals, edit and cancel, delete and Undo, pin, search, sort, category filter, pills vs list, view/sort persistence, lock and wrong phrase, no plaintext after lock, settings panes |
-| `offline-visits.spec.mjs` | derived counts from the local visit log, manual and opened visits, reload and unlock, most-used and last-used order, seeded log and malformed records, the insights page, no collection without the extension, an old document's click/uses/open slots adding once each, and the persistent notice when the installed extension speaks an older bridge version |
+| `offline-visits.spec.mjs` | derived counts from the local visit log, manual and opened visits, reload and unlock, most-used and last-used order, seeded log and malformed records, the insights page, no collection without the extension, an old document's click/uses/open slots adding once each, the persistent notice when the installed extension speaks an older bridge version, and its count rows becoming earlier counts that can be added by hand or by auto-add |
 | `offline-io.spec.mjs` | plain JSON export/import round trip, Replace/Merge, invalid JSON, unsafe schemes skipped, legacy `sites.json`, browser HTML file, sealed backup restore on a new device and merge over a newer list, wrong phrase, non-backup file, clear this device, a version 3 earlier-count row upgraded without an old file doubling or lowering it |
 | `offline-collected.spec.mjs` | the extension pointed at the static origin: three fold levels and their rollups, add-to-vault, auto-add, pause, clear, every request staying on the local origin |
 | `offline-backup.spec.mjs` | profile backups carrying both the vault and the collected history in plain and sealed form, restored on a fresh profile, and a second import that doubles nothing |
@@ -102,7 +102,7 @@ or clear `.wrangler/local-state` to start from an empty server.
 | `theme.spec.mjs` | dark regardless of the system setting, a light theme saved by an older build, and the picker |
 | `setup.spec.mjs` | the install link, the consent question, the defaults, "keep it off", and that the question is asked once |
 
-211 tests in twenty-seven files: 100 offline, 8 local-sync, the rest against the full Worker. A full run against
+212 tests in twenty-seven files: 101 offline, 8 local-sync, the rest against the full Worker. A full run against
 `wrangler dev` takes about eight minutes on four workers, about twenty on one (`E2E_WORKERS=1`); the offline suite
 alone is about twelve minutes on one worker and about six on two.
  Every test opens its own browser profile, so running them side by side is safe; the performance
