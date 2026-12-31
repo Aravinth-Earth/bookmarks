@@ -88,14 +88,33 @@ export async function digestEarlierRows(rows) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+/**
+ * A cursor names the newest moment a profile has sent and the addresses sent at that exact moment. Two different
+ * addresses can share a millisecond (imported history, two clicks in the same tick), so a bare timestamp would let a
+ * chunk boundary skip the second one forever. A bare number from an earlier build is read as no addresses sent at
+ * that moment: the boundary visit is sent once more and the store's merge deduplicates it.
+ */
+function cursorState(value) {
+  if (Number.isFinite(value)) return { ms: value, sent: [] };
+  if (value && typeof value === 'object' && Number.isFinite(value.ms)) {
+    return {
+      ms: value.ms,
+      sent: Array.isArray(value.sent) ? value.sent.filter((url) => typeof url === 'string') : []
+    };
+  }
+  return { ms: 0, sent: [] };
+}
+
 /** The visits a set of per-profile cursors has not sent yet, oldest first. */
 export function pendingVisits(visits, cursors = {}) {
   const out = [];
   for (const visit of Array.isArray(visits) ? visits : []) {
     if (!visit || typeof visit.url !== 'string' || !Number.isFinite(visit.visitedMs)) continue;
     const profileId = typeof visit.profileId === 'string' ? visit.profileId : '';
-    const cursor = Number.isFinite(cursors?.[profileId]) ? cursors[profileId] : 0;
-    if (visit.visitedMs > cursor) out.push({ url: visit.url, visitedMs: visit.visitedMs, profileId });
+    const cursor = cursorState(cursors?.[profileId]);
+    if (visit.visitedMs > cursor.ms || (visit.visitedMs === cursor.ms && !cursor.sent.includes(visit.url))) {
+      out.push({ url: visit.url, visitedMs: visit.visitedMs, profileId });
+    }
   }
   return out.sort((left, right) => left.visitedMs - right.visitedMs || left.url.localeCompare(right.url));
 }
@@ -109,14 +128,18 @@ export function chunkVisits(visits, cursors = {}, size = VISIT_CHUNK_SIZE) {
   return chunks;
 }
 
-/** Move the cursors past the visits one delivered chunk carried. */
+/** Move the cursors past the visits one delivered chunk carried, keeping the addresses sent at the boundary. */
 export function advanceCursors(cursors = {}, visits = []) {
   const next = { ...(cursors && typeof cursors === 'object' ? cursors : {}) };
   for (const visit of Array.isArray(visits) ? visits : []) {
     if (!visit || typeof visit.url !== 'string' || !Number.isFinite(visit.visitedMs)) continue;
     const profileId = typeof visit.profileId === 'string' ? visit.profileId : '';
-    const before = Number.isFinite(next[profileId]) ? next[profileId] : 0;
-    if (visit.visitedMs > before) next[profileId] = visit.visitedMs;
+    const before = cursorState(next[profileId]);
+    if (visit.visitedMs > before.ms) {
+      next[profileId] = { ms: visit.visitedMs, sent: [visit.url] };
+    } else if (visit.visitedMs === before.ms && !before.sent.includes(visit.url)) {
+      next[profileId] = { ms: before.ms, sent: [...before.sent, visit.url] };
+    }
   }
   return next;
 }

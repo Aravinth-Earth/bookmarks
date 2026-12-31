@@ -35,13 +35,37 @@ const at = (ms) => ({ url: `https://a.example/${ms}`, visitedMs: ms, profileId: 
 test('pending visits skip what a profile cursor already sent and chunk into batches of fifty', () => {
   const visits = Array.from({ length: 120 }, (_, index) => at(1_000 + index));
   assert.equal(VISIT_CHUNK_SIZE, 50);
-  assert.equal(pendingVisits(visits, { p1: 1_000 + 69 }).length, 50);
+  assert.equal(
+    pendingVisits(visits, { p1: { ms: 1_000 + 69, sent: ['https://a.example/1069'] } }).length,
+    50,
+    'a cursor names the moment and the addresses already sent at it'
+  );
 
   const chunks = chunkVisits(visits, {});
   assert.deepEqual(chunks.map((chunk) => chunk.length), [50, 50, 20]);
   const next = advanceCursors({}, chunks[0]);
-  assert.equal(next.p1, 1_049);
+  assert.deepEqual(next.p1, { ms: 1_049, sent: ['https://a.example/1049'] });
   assert.equal(pendingVisits(visits, next).length, 70, 'a delivered chunk is not offered again');
+});
+
+test('visits sharing a timestamp are all sent even when a chunk boundary falls between them', () => {
+  const sameMs = [
+    { url: 'https://a.example/one', visitedMs: 1_000, profileId: 'p1' },
+    { url: 'https://a.example/two', visitedMs: 1_000, profileId: 'p1' },
+    { url: 'https://a.example/three', visitedMs: 1_001, profileId: 'p1' }
+  ];
+  const chunks = chunkVisits(sameMs, {}, 1);
+  assert.equal(chunks.length, 3, 'one visit per chunk makes the shared moment a boundary');
+  let cursors = {};
+  const sent = [];
+  for (const chunk of chunks) {
+    sent.push(...chunk);
+    cursors = advanceCursors(cursors, chunk);
+  }
+  assert.equal(sent.length, 3, 'the second visit at the same millisecond is not skipped');
+  assert.deepEqual(cursors.p1, { ms: 1_001, sent: ['https://a.example/three'] });
+  assert.equal(pendingVisits(sameMs, cursors).length, 0);
+  assert.equal(pendingVisits(sameMs, { p1: 1_000 }).length, 3, 'an old numeric cursor resends the boundary once');
 });
 
 test('a sealed chunk opens under the same account and key only, and never with a plaintext address', async () => {

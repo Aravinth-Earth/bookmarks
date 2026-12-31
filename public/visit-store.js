@@ -240,17 +240,22 @@ export async function readLegacyVisitRows(provider = globalThis.indexedDB) {
  */
 export async function deleteLegacyVisitDatabase(provider = globalThis.indexedDB) {
   if (!provider) return false;
+  let deleted = false;
   try {
     await new Promise((resolve) => {
       const req = provider.deleteDatabase(LEGACY_DB);
-      req.onsuccess = () => resolve();
+      req.onsuccess = () => {
+        deleted = true;
+        resolve();
+      };
       req.onerror = () => resolve();
+      /* Another tab still holds the old database: the rows stay, and the next unlock reads and folds them again. */
       req.onblocked = () => resolve();
     });
-    return true;
   } catch {
     return false;
   }
+  return deleted;
 }
 
 /**
