@@ -54,7 +54,9 @@ log as the one place its count is counted from, so later visits keep arriving.
 Install steps for both browser families — Chromium-based desktop browsers and Firefox desktop — are maintained at
 <https://bookmarks.332321.xyz/docs/releases>. When the page is newer than the installed extension, a persistent notice
 above the list says so: visits captured in that gap are not saved as visits in the vault until the extension is updated
-and the page reloaded. A release carries both parcels, built from `extension/` by
+and the page reloaded. While that is true the page still reads the older extension's count rows into the earlier-visit
+slots, lists each address with its count so it can be added by hand, and promotes them when automatic add is on; none
+of those counts ever become invented visit times. A release carries both parcels, built from `extension/` by
 `npm run package:extension` and `npm run package:extension:firefox`; `docs/firefox-extension.md` covers the Firefox
 manifest difference. The invitation itself — one message, one code, and the first day's list — is operator material
 and lives outside this repository, in `local/`.

@@ -98,7 +98,7 @@ import { SyncClient, SyncError, describeSyncFailure } from './sync.js';
 import { advanceCursors, chunkEarlierRows, chunkVisits, digestEarlierRows, openFeedChunk, sealEarlierChunk, sealVisitChunk } from './visit-sync.js';
 import { DEFAULT_VIEW, VIEW_NAMES, isView, nextView, viewToggleState } from './views.js';
 import { MISSING_STAMP, formatClock, formatDayTime, formatShortDate, formatStamp } from './stamps.js';
-import { createBridge, isSnapshot } from './collector.js';
+import { createBridge, isLegacySnapshot, isSnapshot } from './collector.js';
 import { DEFAULT_ORDER, ORDERS, addressLabel, barState, canonicalUrl, siteOf } from './collected.js';
 import { createVisitStore, deleteLegacyVisitDatabase, readLegacyVisitRows } from './visit-store.js';
 import { DAY_PARTS, combineLegacyRows, deltaSummary, displayRows, findSurprise, foldVisits, inRange, legacyTotal, movers, profileSplit, rediscover, rhythmHeatmap, routines, saveWorthy, siteTimeMatrix, summariseVisits } from './visits.js';
@@ -374,6 +374,7 @@ const collectedAddButton = $('collected-add');
 const collectedDismissButton = $('collected-dismiss');
 const collectedLevel = $('collected-level');
 const collectedLegacy = $('collected-legacy');
+const collectedLegacyList = $('collected-legacy-rows');
 const collectedHint = $('collected-hint');
 const insightsButton = $('insights-button');
 const insightsView = $('insights-view');
@@ -4428,6 +4429,23 @@ let collectedLegacyRows = [];
 let collectedExtensionLegacy = [];
 let collectedTimer = null;
 
+/**
+ * An extension's earlier-count rows (either bridge version) as earlier-count slots for this device: counts only,
+ * never visits. Rows without a source are this device's extension buffer, the same source the old snapshot used.
+ */
+async function legacyRowsFromExtension(items) {
+  const here = deviceId();
+  return normalizeEarlierRows(
+    (Array.isArray(items) ? items : []).map((item) => ({
+      url: item?.url,
+      source: typeof item?.source === 'string' && item.source !== '' ? item.source : `ext:${here}`,
+      visits: item?.visits,
+      firstSeenAt: item?.firstSeenAt,
+      lastSeenAt: item?.lastSeenAt
+    }))
+  );
+}
+
 /** Reload the combined earlier-count rows for the section and the bookmark counts. */
 async function refreshLegacyRows() {
   const stored = await visitStore.legacyAll().catch(() => []);
@@ -5519,12 +5537,31 @@ async function loadCollected() {
      acknowledgement together so a visit is saved once and acknowledged once. */
   const drain = async () => {
     const reply = await collectorBridge.request();
-    next = isSnapshot(reply) ? reply : null;
+    const legacyReply = !isSnapshot(reply) && isLegacySnapshot(reply) ? reply : null;
+    next = isSnapshot(reply)
+      ? reply
+      : legacyReply
+        ? { policy: legacyReply.policy, visits: [], legacy: legacyReply.items, legacyItems: true }
+        : null;
 
     if (next === null) {
       collectedVisits = await visitStore.all();
       collectedExtensionLegacy = [];
       await refreshLegacyRows();
+      return;
+    }
+
+    if (next.legacyItems) {
+      /* An older extension answered. Its rows are per-address counts with first and last sighting: they join the
+         earlier-count slots beside whatever this device already kept, merged by source so a poll cannot double them.
+         With automatic add on, the addresses it holds are promoted like collected pages are. */
+      const legacyRows = await legacyRowsFromExtension(next.legacy);
+      if (legacyRows.length > 0) await visitStore.mergeLegacy(legacyRows);
+      collectedVisits = await visitStore.all();
+      collectedExtensionLegacy = [];
+      await refreshLegacyRows();
+      scheduleVisitSync();
+      if (autoAdd && legacyRows.length > 0) autoAddCollected(legacyRows.map((row) => row.url));
       return;
     }
 
@@ -5546,7 +5583,18 @@ async function loadCollected() {
       collectedVisits = mergeVisits(Array.isArray(next.visits) ? next.visits : [], await visitStore.all());
     }
     collectedExtensionLegacy = Array.isArray(next.legacy) ? next.legacy : [];
-    await refreshLegacyRows();
+    if (collectedExtensionLegacy.length > 0) {
+      /* Earlier counts the extension still holds are kept in this page's slots too, under the same source as the
+         page's own: a count survives the extension being removed, and a later poll merges by source rather than adding
+         twice. With automatic add on, its addresses are promoted like collected pages. */
+      const legacyRows = await legacyRowsFromExtension(collectedExtensionLegacy);
+      if (legacyRows.length > 0) await visitStore.mergeLegacy(legacyRows);
+      collectedExtensionLegacy = [];
+      await refreshLegacyRows();
+      if (autoAdd && legacyRows.length > 0) autoAddCollected(legacyRows.map((row) => row.url));
+    } else {
+      await refreshLegacyRows();
+    }
   };
 
   if (autoAdd && typeof navigator.locks?.request === 'function') {
@@ -5559,8 +5607,8 @@ async function loadCollected() {
   /* Truthiness, not `!== null`: a bridge that is absent answers `undefined` on some paths, and `undefined !== null`
      was enough to show every control to a browser with nothing installed. */
   const wasPresent = collectorPresent;
-  collectorPresent = Boolean(next);
-  collectorOutdated = !collectorPresent && collectorBridge.outdated();
+  collectorPresent = Boolean(next) && !next?.legacyItems;
+  collectorOutdated = Boolean(next?.legacyItems) || (!collectorPresent && collectorBridge.outdated());
   updateCollectorOutdatedNotice();
 
   const key = collectedKey(next);
@@ -6166,6 +6214,10 @@ function renderLegacyBlock() {
   if (legacy.visits === 0) {
     collectedLegacy.hidden = true;
     collectedLegacy.textContent = '';
+    if (collectedLegacyList) {
+      collectedLegacyList.hidden = true;
+      collectedLegacyList.replaceChildren();
+    }
     return;
   }
   const addresses = `${legacy.addresses} ${legacy.addresses === 1 ? t('address') : t('addresses')}`;
@@ -6176,6 +6228,32 @@ function renderLegacyBlock() {
     [visits, addresses]
   );
   collectedLegacy.hidden = false;
+  if (!collectedLegacyList) return;
+  /* An address the extension counted before per-visit history can still be added to the vault by hand, with its
+     count: it is offered here until the vault holds it. */
+  const held = new Set(collectedHeld());
+  const rows = collectedLegacyRows.filter(
+    (row) => typeof row.source === 'string' && row.source.startsWith('ext:') && !held.has(row.url)
+  );
+  collectedLegacyList.hidden = rows.length === 0;
+  collectedLegacyList.replaceChildren(
+    ...rows.map((row) => {
+      const item = el('li', { class: 'legacy-row' });
+      const add = el('button', { class: 'button button-quiet legacy-add', type: 'button', text: t('Add') });
+      add.setAttribute('aria-label', t("Add ${address}", ['Add ', ''], [row.url]));
+      add.addEventListener('click', () => approveCollected(row.url, row.visits, row.url));
+      item.append(
+        el('span', { class: 'legacy-row-url', text: row.url }),
+        el('span', {
+          class: 'clicks',
+          text: String(row.visits),
+          'aria-label': `${row.visits} ${row.visits === 1 ? t('visit') : t('visits')}`
+        }),
+        add
+      );
+      return item;
+    })
+  );
 }
 
 /* ---------------------------------------------------------- insights page */

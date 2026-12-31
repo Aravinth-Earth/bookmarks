@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { BRIDGE_SOURCE, BRIDGE_VERSION, PAGE_SOURCE, createBridge, isSnapshot } from '../public/collector.js';
+import { BRIDGE_SOURCE, BRIDGE_VERSION, LEGACY_BRIDGE_VERSION, PAGE_SOURCE, createBridge, isLegacySnapshot, isSnapshot } from '../public/collector.js';
 
 function fakeWindow() {
   const listeners = new Set();
@@ -75,13 +75,34 @@ test('a request is answered by whatever the extension replies with', async () =>
   const bridge = createBridge({ window: host });
 
   const pending = bridge.request();
-  assert.equal(posted.length, 1);
+  assert.equal(posted.length, 2, 'the current request and a read-only legacy-version request');
   assert.equal(posted[0].source, PAGE_SOURCE);
   assert.equal(posted[0].type, 'request');
   assert.equal(posted[0].version, BRIDGE_VERSION);
+  assert.equal(posted[1].version, LEGACY_BRIDGE_VERSION, 'an older extension answers only this shape');
+  assert.equal(posted[1].id, posted[0].id);
 
   deliver(answer(posted[0].id, snapshot));
   assert.deepEqual(await pending, snapshot);
+});
+
+test('an older extension snapshot is read as legacy counts and still marks the extension out of date', async () => {
+  const { host, posted, deliver } = fakeWindow();
+  const bridge = createBridge({ window: host, timeout: 120 });
+
+  const pending = bridge.request();
+  const legacyItems = [{ url: 'https://a.example/', visits: 4, firstSeenAt: '2024-01-01T00:00:00.000Z' }];
+  deliver({
+    source: BRIDGE_SOURCE,
+    version: LEGACY_BRIDGE_VERSION,
+    id: posted[1].id,
+    reply: { ok: true, version: LEGACY_BRIDGE_VERSION, policy: { enabled: true }, items: legacyItems }
+  });
+  const reply = await pending;
+  assert.deepEqual(reply.items, legacyItems);
+  assert.equal(isSnapshot(reply), false, 'it is not a visit snapshot');
+  assert.equal(isLegacySnapshot(reply), true, 'it is an older snapshot');
+  assert.equal(bridge.outdated(), true, 'and the extension is still named out of date');
 });
 
 test('no answer is null, not a hang and not an exception', async () => {
@@ -150,7 +171,7 @@ test('an extension speaking another version is out of date, not absent', async (
   assert.equal(bridge.outdated(), true, 'the page knows something answered');
 
   const again = bridge.request();
-  deliver(answer(posted[1].id, snapshot));
+  deliver(answer(posted[2].id, snapshot));
   assert.deepEqual(await again, snapshot);
   assert.equal(bridge.outdated(), false, 'a reply this page understands clears it');
 });

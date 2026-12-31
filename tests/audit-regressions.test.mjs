@@ -185,7 +185,7 @@ test('the collector defaults keep the pages view and the year-long retention win
 });
 
 test('an extension from another protocol version is named as out of date', () => {
-  assert.match(APP, /collectorOutdated = !collectorPresent && collectorBridge\.outdated\(\)/, 'the page reads the bridge flag');
+  assert.match(APP, /collectorOutdated = Boolean\(next\?\.legacyItems\) \|\| \(!collectorPresent && collectorBridge\.outdated\(\)\)/, 'the page reads the bridge flag and the legacy reply');
   assert.match(APP, /The extension is out of date/, 'the status says which of the two it is');
   assert.match(APP, /The extension is not installed in this browser/, 'silence still says not installed');
   assert.match(APP, /update “Bookmarks — collected links”/, 'and the row says what to do');

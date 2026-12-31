@@ -459,3 +459,109 @@ test('an extension on an older bridge version raises a persistent notice that vi
     '/docs/releases'
   );
 });
+
+test("an older extension's count rows become earlier counts, can be added by hand, and auto-add promotes them", async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await createVault(page);
+  await showList(page);
+
+  /* A stand-in for the two bridge versions from this window: `v2` answers only the version-2 request with count
+     rows and never lists per-visit rows; `v3` answers as a current extension with an empty visit list. */
+  await page.evaluate(() => {
+    window.__bridgeMode = 'v2';
+    window.__legacyItems = [
+      {
+        url: 'https://offline.example/old-buffer',
+        host: 'offline.example',
+        visits: 4,
+        firstSeenAt: '2024-01-01T00:00:00.000Z',
+        lastSeenAt: '2025-01-01T00:00:00.000Z'
+      }
+    ];
+    window.addEventListener('message', (event) => {
+      if (event.source !== window) return;
+      const data = event.data;
+      if (!data || data.source !== 'bookmarks-page' || data.type !== 'request') return;
+      if (data.version === 2 && window.__bridgeMode === 'v2') {
+        window.postMessage(
+          {
+            source: 'bookmarks-collector',
+            version: 2,
+            id: data.id,
+            reply: { ok: true, version: 2, policy: { enabled: true }, items: window.__legacyItems }
+          },
+          '*'
+        );
+      } else if (data.version === 3 && window.__bridgeMode === 'v3') {
+        window.postMessage(
+          {
+            source: 'bookmarks-collector',
+            version: 3,
+            id: data.id,
+            reply: {
+              ok: true,
+              version: 3,
+              policy: { enabled: true, includeIncognito: false, pausedUntil: 0, retentionDays: 365 },
+              visits: [],
+              legacy: []
+            }
+          },
+          '*'
+        );
+      }
+    });
+  });
+
+  /* The next poll (5 s) reads the old snapshot: the banner stays, the earlier counts show, and the address is
+     offered unchanged with its count. */
+  await expect(page.locator('#collector-outdated')).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('#collected-legacy')).toContainText(/4 visits across 1 address/i, { timeout: 20_000 });
+  const legacyRows = page.locator('#collected-legacy-rows .legacy-row');
+  await expect(legacyRows).toHaveCount(1);
+  await expect(legacyRows.first().locator('.clicks')).toHaveText('4');
+
+  /* Adding it by hand writes the bookmark with its earlier count, and its row leaves the earlier list. */
+  await legacyRows.first().getByRole('button', { name: /add/i }).click();
+  await expect
+    .poll(async () => (await rows(page)).find((row) => row.address.includes('old-buffer'))?.visits, { timeout: 15_000 })
+    .toBe(4);
+  await expect(legacyRows).toHaveCount(0);
+
+  /* A current extension answers: the banner clears, and the vault's own auto-add switch is available to turn on. */
+  await page.evaluate(() => {
+    window.__bridgeMode = 'v3';
+  });
+  await expect(page.locator('#collector-outdated')).toBeHidden({ timeout: 20_000 });
+  await openSettings(page);
+  await settingsRow(page, /add collected links to the vault automatically/i).then((row) => row.click());
+  await closeSettings(page);
+
+  /* Back to the older extension with another address counted there: automatic add promotes it with its count. */
+  await page.evaluate(() => {
+    window.__legacyItems = [
+      ...window.__legacyItems,
+      {
+        url: 'https://offline.example/auto-buffer',
+        host: 'offline.example',
+        visits: 3,
+        firstSeenAt: '2024-02-01T00:00:00.000Z',
+        lastSeenAt: '2025-02-01T00:00:00.000Z'
+      }
+    ];
+    window.__bridgeMode = 'v2';
+  });
+  await expect(page.locator('#collector-outdated')).toBeVisible({ timeout: 20_000 });
+  await expect
+    .poll(async () => (await rows(page)).find((row) => row.address.includes('auto-buffer'))?.visits, { timeout: 20_000 })
+    .toBe(3);
+  await expect(legacyRows).toHaveCount(0);
+  await expect(page.locator('#collected-legacy')).toContainText(/7 visits across 2 addresses/i);
+
+  /* Repeated polls merge by source and never add the counts twice. */
+  await page.waitForTimeout(6_000);
+  expect((await rows(page)).find((row) => row.address.includes('old-buffer'))?.visits).toBe(4);
+  expect((await rows(page)).find((row) => row.address.includes('auto-buffer'))?.visits).toBe(3);
+  await expect(page.locator('#collected-legacy')).toContainText(/7 visits across 2 addresses/i);
+});

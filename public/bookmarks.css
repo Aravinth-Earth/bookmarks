@@ -4358,3 +4358,41 @@ body.settings-open .masthead {
         grid-column: 1 / -1;
     }
 }
+
+/* Earlier counts from an extension that predates per-visit rows: each address can still be added by hand. */
+.legacy-rows {
+    display: grid;
+    gap: 0.4rem;
+    margin: 0.5rem 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.legacy-rows[hidden] {
+    display: none;
+}
+
+.legacy-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.4rem 0.6rem;
+    border: 1px solid var(--border, #21262d);
+    border-radius: var(--radius-lg, 8px);
+}
+
+.legacy-row-url {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: var(--font-size-sm, 0.82rem);
+}
+
+.legacy-row .clicks {
+    flex: none;
+}
+
+.legacy-row .legacy-add {
+    flex: none;
+    padding: 0.25rem 0.6rem;
+}
