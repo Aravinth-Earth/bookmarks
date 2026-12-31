@@ -260,7 +260,7 @@ test('every toolbar control and row action carries a name in both views', async 
      would tell a screen-reader user nothing about which row they are on. */
   const buttons = await namesOf(page, 'button');
   expect(buttons).toEqual(expect.arrayContaining(['Pin One', 'Edit One', 'Delete One']));
-  expect(await namesOf(page, 'link')).toEqual(expect.arrayContaining(['example.com — 1 visit', '/one — 1 visit']));
+  expect(await namesOf(page, 'link')).toEqual(expect.arrayContaining(['example.com — 0 visits', '/one — 1 visit']));
 });
 
 test('a row is reachable by keyboard and named in both views', async ({ page }) => {

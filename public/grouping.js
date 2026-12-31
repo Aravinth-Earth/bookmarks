@@ -61,6 +61,33 @@ export function hostLabel(host, site) {
   return `${host}.`;
 }
 
+/**
+ * The identity two addresses share when they are the same page.
+ *
+ * `http` and `https` are one address, a leading `www.` is ignored, the host is lower-cased and a trailing
+ * dot is dropped, a trailing slash on the path is trimmed (the root stays `/`), the fragment is dropped and
+ * the query is kept. A bookmark keeps the URL it was saved as; only matching and counting use the identity.
+ */
+export function addressIdentity(url) {
+  let parsed;
+  try {
+    parsed = new URL(String(url ?? ''));
+  } catch {
+    return String(url ?? '').trim().toLowerCase();
+  }
+  let host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (host.startsWith('www.')) host = host.slice(4);
+  let path = parsed.pathname.replace(/\/+$/, '');
+  if (path === '') path = '/';
+  const port = parsed.port && parsed.port !== '80' && parsed.port !== '443' ? `:${parsed.port}` : '';
+  return `${host}${port}${path}${parsed.search}`;
+}
+
+/** True when both addresses are the same page after normalisation. */
+export function sameAddress(left, right) {
+  return addressIdentity(left) === addressIdentity(right);
+}
+
 function normalizeMode(mode) {
   if (mode === 'domains' || mode === 'hosts' || mode === 'pages') return mode;
   if (mode === 'grouped' || mode === 'addresses') return 'pages';
@@ -117,44 +144,61 @@ function pageRow(page, depth, groupKey) {
   };
 }
 
-function buildPageGroup(pages, groupKey, depth, order, expanded, cap) {
-  const sorted = [...pages].sort(compareFor(order));
-  let emitted = sorted;
-  if (sorted.length === 1 && isRootPage(sorted[0].url)) emitted = [];
+function latestOf(pages, field) {
+  let best = null;
+  for (const page of pages) {
+    const value = page[field];
+    if (value === null || value === undefined) continue;
+    if (best === null || value > best) best = value;
+  }
+  return best;
+}
 
-  const collapsible = cap === true && emitted.length > OVERFLOW_ABOVE;
+function totalOf(pages) {
+  return pages.reduce((sum, page) => sum + page.visits, 0);
+}
+
+/* Pages that survive the root rule (the homepage sits on its site or host row) are drawn by this. */
+function emitPageGroup(pages, groupKey, depth, order, expanded, cap) {
+  const sorted = [...pages].sort(compareFor(order));
+  const collapsible = cap === true && sorted.length > OVERFLOW_ABOVE;
   const isExpanded = expanded.has(groupKey);
   const rows = [];
 
   if (!collapsible || isExpanded) {
-    for (const page of emitted) rows.push(pageRow(page, depth, groupKey));
+    for (const page of sorted) rows.push(pageRow(page, depth, groupKey));
     if (collapsible && isExpanded) {
       rows.push({
         kind: 'less',
         key: groupKey,
         group: groupKey,
-        hidden: emitted.length - OVERFLOW_SHOWN,
+        hidden: sorted.length - OVERFLOW_SHOWN,
         depth,
         isParent: false
       });
     }
   } else {
-    for (const page of emitted.slice(0, OVERFLOW_SHOWN)) rows.push(pageRow(page, depth, groupKey));
-    if (emitted.length > OVERFLOW_SHOWN) {
-      rows.push({
-        kind: 'more',
-        key: groupKey,
-        group: groupKey,
-        hidden: emitted.length - OVERFLOW_SHOWN,
-        depth,
-        isParent: false
-      });
-    }
+    for (const page of sorted.slice(0, OVERFLOW_SHOWN)) rows.push(pageRow(page, depth, groupKey));
+    rows.push({
+      kind: 'more',
+      key: groupKey,
+      group: groupKey,
+      hidden: sorted.length - OVERFLOW_SHOWN,
+      depth,
+      isParent: false
+    });
   }
-
-  return { rows, emittedCount: emitted.length };
+  return rows;
 }
 
+/**
+ * Fold addresses into the rows a list draws, for one of the three Group views.
+ *
+ * Counts answer the view: Domains gives the site every visit under it; Domains + subdomains gives the
+ * site its own pages and each subdomain its own; Domains, subdomains and pages makes every pill count
+ * only itself — the site pill is the homepage, a subdomain pill its own homepage. A homepage never
+ * gets a `/` row: it is the site (or subdomain) pill.
+ */
 export function foldAddresses(items, options = {}) {
   const {
     mode = 'pages',
@@ -171,6 +215,7 @@ export function foldAddresses(items, options = {}) {
     Array.isArray(expanded) ? expanded : expanded instanceof Set ? [...expanded] : [...(expanded ?? [])]
   );
 
+  /* One entry per page identity: two spellys of the same page (http/https, www, a trailing slash) are one page. */
   const merged = new Map();
   for (const item of Array.isArray(items) ? items : []) {
     if (!item || typeof item.url !== 'string') continue;
@@ -181,19 +226,16 @@ export function foldAddresses(items, options = {}) {
     const host = hostOf(url);
     if (host === '') continue;
     const site = siteOf(host);
+    const identity = addressIdentity(url);
     const lastSeenAt = toMs(item.lastSeenAt);
     const addedAt = toMs(item.addedAt);
-    const existing = merged.get(url);
+    const existing = merged.get(identity);
     if (existing) {
       existing.visits += item.visits;
-      if (lastSeenAt !== null && (existing.lastSeenAt === null || lastSeenAt > existing.lastSeenAt)) {
-        existing.lastSeenAt = lastSeenAt;
-      }
-      if (addedAt !== null && (existing.addedAt === null || addedAt > existing.addedAt)) {
-        existing.addedAt = addedAt;
-      }
+      if (lastSeenAt !== null && (existing.lastSeenAt === null || lastSeenAt > existing.lastSeenAt)) existing.lastSeenAt = lastSeenAt;
+      if (addedAt !== null && (existing.addedAt === null || addedAt > existing.addedAt)) existing.addedAt = addedAt;
     } else {
-      merged.set(url, { url, host, site, label: pageLabel(url), visits: item.visits, lastSeenAt, addedAt, item });
+      merged.set(identity, { url, identity, host, site, label: pageLabel(url), visits: item.visits, lastSeenAt, addedAt, item });
     }
   }
 
@@ -209,74 +251,74 @@ export function foldAddresses(items, options = {}) {
     bySite.get(page.site).push(page);
   }
 
-  const siteAggregates = [...bySite.entries()].map(([site, pages]) => {
-    const visits = pages.reduce((total, page) => total + page.visits, 0);
-    const lastSeenAt = pages.reduce((latest, page) => {
-      if (page.lastSeenAt === null) return latest;
-      if (latest === null || page.lastSeenAt > latest) return page.lastSeenAt;
-      return latest;
-    }, null);
-    const addedAt = pages.reduce((latest, page) => {
-      if (page.addedAt === null) return latest;
-      if (latest === null || page.addedAt > latest) return page.addedAt;
-      return latest;
-    }, null);
-    return { site, pages, visits, lastSeenAt, addedAt, label: site };
-  });
+  const siteAggregates = [...bySite.entries()].map(([site, pages]) => ({
+    site,
+    pages,
+    label: site,
+    visits: totalOf(pages),
+    lastSeenAt: latestOf(pages, 'lastSeenAt'),
+    addedAt: latestOf(pages, 'addedAt')
+  }));
   siteAggregates.sort(compareFor(safeOrder));
 
   const rows = [];
   for (const siteAgg of siteAggregates) {
     const site = siteAgg.site;
     const directHosts = new Set([site, `www.${site}`]);
-    const directPages = siteAgg.pages.filter((page) => directHosts.has(page.host));
-    const subdomainHosts = new Map();
+    const direct = siteAgg.pages.filter((page) => directHosts.has(page.host));
+    const directRoot = direct.filter((page) => isRootPage(page.url));
+    const directPages = direct.filter((page) => !isRootPage(page.url));
+
+    const hostAggregates = [];
     for (const page of siteAgg.pages) {
       if (directHosts.has(page.host)) continue;
-      if (!subdomainHosts.has(page.host)) subdomainHosts.set(page.host, []);
-      subdomainHosts.get(page.host).push(page);
+      let aggregate = hostAggregates.find((host) => host.host === page.host);
+      if (!aggregate) {
+        aggregate = { host: page.host, label: hostLabel(page.host, site), pages: [], visits: 0, lastSeenAt: null, addedAt: null };
+        hostAggregates.push(aggregate);
+      }
+      aggregate.pages.push(page);
     }
-
-    let isSiteParent = false;
-    if (safeMode === 'hosts') {
-      isSiteParent = subdomainHosts.size > 0;
-    } else if (safeMode === 'pages') {
-      const directEmits = directPages.length > 0 && !(directPages.length === 1 && isRootPage(directPages[0].url));
-      isSiteParent = directEmits || subdomainHosts.size > 0;
+    for (const aggregate of hostAggregates) {
+      aggregate.visits = totalOf(aggregate.pages);
+      aggregate.lastSeenAt = latestOf(aggregate.pages, 'lastSeenAt');
+      aggregate.addedAt = latestOf(aggregate.pages, 'addedAt');
+      aggregate.root = aggregate.pages.filter((page) => isRootPage(page.url));
+      aggregate.ownPages = aggregate.pages.filter((page) => !isRootPage(page.url));
     }
+    hostAggregates.sort(compareFor(safeOrder));
 
-    rows.push({
-      kind: 'site',
-      key: site,
-      label: site,
-      url: `https://${site}/`,
-      host: site,
-      visits: siteAgg.visits,
-      lastSeenAt: siteAgg.lastSeenAt,
-      addedAt: siteAgg.addedAt ?? null,
-      depth: 0,
-      isParent: isSiteParent,
-      group: `site:${site}`
-    });
-
-    if (safeMode === 'domains') continue;
-
-    if (safeMode === 'hosts') {
-      const hostAggregates = [...subdomainHosts.entries()].map(([host, pages]) => {
-        const visits = pages.reduce((total, page) => total + page.visits, 0);
-        const lastSeenAt = pages.reduce((latest, page) => {
-          if (page.lastSeenAt === null) return latest;
-          if (latest === null || page.lastSeenAt > latest) return page.lastSeenAt;
-          return latest;
-        }, null);
-        const addedAt = pages.reduce((latest, page) => {
-          if (page.addedAt === null) return latest;
-          if (latest === null || page.addedAt > latest) return page.addedAt;
-          return latest;
-        }, null);
-        return { host, pages, visits, lastSeenAt, addedAt, label: hostLabel(host, site) };
+    if (safeMode === 'domains') {
+      rows.push({
+        kind: 'site',
+        key: site,
+        label: site,
+        url: `https://${site}/`,
+        host: site,
+        visits: siteAgg.visits,
+        lastSeenAt: siteAgg.lastSeenAt,
+        addedAt: siteAgg.addedAt,
+        depth: 0,
+        isParent: false,
+        group: `site:${site}`
       });
-      hostAggregates.sort(compareFor(safeOrder));
+      continue;
+    }
+
+    if (safeMode === 'hosts') {
+      rows.push({
+        kind: 'site',
+        key: site,
+        label: site,
+        url: `https://${site}/`,
+        host: site,
+        visits: totalOf(direct),
+        lastSeenAt: latestOf(direct, 'lastSeenAt'),
+        addedAt: latestOf(direct, 'addedAt'),
+        depth: 0,
+        isParent: hostAggregates.length > 0,
+        group: `site:${site}`
+      });
       for (const hostAgg of hostAggregates) {
         rows.push({
           kind: 'host',
@@ -286,7 +328,7 @@ export function foldAddresses(items, options = {}) {
           host: hostAgg.host,
           visits: hostAgg.visits,
           lastSeenAt: hostAgg.lastSeenAt,
-          addedAt: hostAgg.addedAt ?? null,
+          addedAt: hostAgg.addedAt,
           depth: 1,
           isParent: false,
           group: `host:${hostAgg.host}`
@@ -295,45 +337,40 @@ export function foldAddresses(items, options = {}) {
       continue;
     }
 
-    const directGroupKey = `site:${site}`;
-    if (directPages.length > 0) {
-      const directGroup = buildPageGroup(directPages, directGroupKey, 1, safeOrder, expandedSet, cap);
-      rows.push(...directGroup.rows);
-    }
-
-    const hostAggregates = [...subdomainHosts.entries()].map(([host, pages]) => {
-      const visits = pages.reduce((total, page) => total + page.visits, 0);
-      const lastSeenAt = pages.reduce((latest, page) => {
-        if (page.lastSeenAt === null) return latest;
-        if (latest === null || page.lastSeenAt > latest) return page.lastSeenAt;
-        return latest;
-      }, null);
-      const addedAt = pages.reduce((latest, page) => {
-        if (page.addedAt === null) return latest;
-        if (latest === null || page.addedAt > latest) return page.addedAt;
-        return latest;
-      }, null);
-      return { host, pages, visits, lastSeenAt, addedAt, label: hostLabel(host, site) };
+    /* Pages: each pill counts only itself — the site pill is the homepage, a subdomain pill its own. */
+    rows.push({
+      kind: 'site',
+      key: site,
+      label: site,
+      url: `https://${site}/`,
+      host: site,
+      visits: totalOf(directRoot),
+      lastSeenAt: latestOf(directRoot, 'lastSeenAt'),
+      addedAt: latestOf(directRoot, 'addedAt'),
+      depth: 0,
+      isParent: directPages.length > 0 || hostAggregates.length > 0,
+      group: `site:${site}`
     });
-    hostAggregates.sort(compareFor(safeOrder));
-
+    if (directPages.length > 0) {
+      rows.push(...emitPageGroup(directPages, `site:${site}`, 1, safeOrder, expandedSet, cap));
+    }
     for (const hostAgg of hostAggregates) {
-      const hostGroupKey = `host:${hostAgg.host}`;
-      const hostGroup = buildPageGroup(hostAgg.pages, hostGroupKey, 2, safeOrder, expandedSet, cap);
       rows.push({
         kind: 'host',
         key: hostAgg.host,
         label: hostAgg.label,
         url: `https://${hostAgg.host}/`,
         host: hostAgg.host,
-        visits: hostAgg.visits,
-        lastSeenAt: hostAgg.lastSeenAt,
-        addedAt: hostAgg.addedAt ?? null,
+        visits: totalOf(hostAgg.root),
+        lastSeenAt: latestOf(hostAgg.root, 'lastSeenAt'),
+        addedAt: latestOf(hostAgg.root, 'addedAt'),
         depth: 1,
-        isParent: hostGroup.emittedCount > 0,
-        group: hostGroupKey
+        isParent: hostAgg.ownPages.length > 0,
+        group: `host:${hostAgg.host}`
       });
-      rows.push(...hostGroup.rows);
+      if (hostAgg.ownPages.length > 0) {
+        rows.push(...emitPageGroup(hostAgg.ownPages, `host:${hostAgg.host}`, 2, safeOrder, expandedSet, cap));
+      }
     }
   }
 

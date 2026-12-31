@@ -6,7 +6,9 @@ import {
   OVERFLOW_ABOVE,
   pageLabel,
   hostLabel,
-  foldAddresses
+  foldAddresses,
+  addressIdentity,
+  sameAddress
 } from '../public/grouping.js';
 
 test('constants', () => {
@@ -101,15 +103,66 @@ test('overflow boundary', () => {
   assert.ok(exp.find((r) => r.kind === 'less'));
 });
 
-test('root page rule', () => {
+test('the homepage never gets a row of its own: its visits sit on the site', () => {
   const single = foldAddresses([{ url: 'https://example.com/', visits: 1 }], { mode: 'pages' });
   assert.deepEqual(single.map((r) => r.kind), ['site']);
   assert.equal(single[0].isParent, false);
+  assert.equal(single[0].visits, 1);
   const multi = foldAddresses([
     { url: 'https://example.com/', visits: 1 },
-    { url: 'https://example.com/about', visits: 1 }
+    { url: 'https://example.com/about', visits: 4 }
   ], { mode: 'pages' });
-  assert.ok(multi.some((r) => r.kind === 'page' && r.url === 'https://example.com/'));
+  assert.deepEqual(multi.map((r) => [r.kind, r.label, r.visits]), [
+    ['site', 'example.com', 1],
+    ['page', '/about', 4]
+  ]);
+});
+
+test('counts answer the view: domains combine, subdomains own their pages, pages count themselves', () => {
+  const items = [
+    { url: 'https://example.com/', visits: 10 },
+    { url: 'https://example.com/about', visits: 4 },
+    { url: 'https://docs.example.com/', visits: 3 },
+    { url: 'https://docs.example.com/guide', visits: 2 },
+    { url: 'https://lumo.example.com/u/2', visits: 7 }
+  ];
+  const domains = foldAddresses(items, { mode: 'domains' });
+  assert.deepEqual(domains.map((r) => [r.label, r.visits]), [['example.com', 26]]);
+
+  const hosts = foldAddresses(items, { mode: 'hosts' });
+  assert.deepEqual(hosts.map((r) => [r.kind, r.label, r.visits]), [
+    ['site', 'example.com', 14],
+    ['host', 'lumo.', 7],
+    ['host', 'docs.', 5]
+  ]);
+
+  const pages = foldAddresses(items, { mode: 'pages' });
+  assert.deepEqual(pages.map((r) => [r.kind, r.label, r.visits]), [
+    ['site', 'example.com', 10],
+    ['page', '/about', 4],
+    ['host', 'lumo.', 0],
+    ['page', '/u/2', 7],
+    ['host', 'docs.', 3],
+    ['page', '/guide', 2]
+  ]);
+  /* Every visit is counted once, whatever the view. */
+  assert.equal(pages.reduce((sum, r) => sum + r.visits, 0), 26);
+});
+
+test('page identity: http/https, www, a trailing slash and the fragment name the same page', () => {
+  assert.equal(addressIdentity('http://www.Example.com./a/?q=1#top'), addressIdentity('https://example.com/a?q=1'));
+  assert.equal(sameAddress('https://x.com/home', 'https://x.com/home/'), true);
+  assert.equal(sameAddress('https://google.com/', 'https://www.google.com/'), true);
+  assert.equal(sameAddress('https://x.com/home', 'https://x.com/about'), false);
+  const rows = foldAddresses([
+    { url: 'https://www.example.com/', visits: 2 },
+    { url: 'https://example.com/home/', visits: 5 },
+    { url: 'http://example.com/home', visits: 1 }
+  ], { mode: 'pages' });
+  assert.deepEqual(rows.map((r) => [r.kind, r.label, r.visits]), [
+    ['site', 'example.com', 2],
+    ['page', '/home', 6]
+  ]);
 });
 
 test('duplicate url merge', () => {

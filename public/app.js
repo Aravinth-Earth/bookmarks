@@ -106,7 +106,7 @@ import { createBridge, isLegacySnapshot, isSnapshot } from './collector.js';
 import { DEFAULT_ORDER, ORDERS, addressLabel, barState, canonicalUrl, siteOf } from './collected.js';
 import { createVisitStore, deleteLegacyVisitDatabase, readLegacyVisitRows } from './visit-store.js';
 import { DAY_PARTS, combineLegacyRows, deltaSummary, findSurprise, foldVisits, inRange, legacyTotal, movers, profileSplit, rediscover, rhythmHeatmap, routines, saveWorthy, siteTimeMatrix, summariseVisits } from './visits.js';
-import { foldAddresses } from './grouping.js';
+import { addressIdentity, foldAddresses } from './grouping.js';
 
 /* Domain events: what a click cannot describe. One funnel per page module; the guard stays here so
    no call site has to repeat it and no call site can name a bookmark, a phrase or a file. */
@@ -4385,21 +4385,20 @@ function categoryHeading(label, key, count) {
 /**
  * One vault tree row: a site, a subdomain, a page, or the overflow pill that closes a page group.
  *
- * The vault and Collected are drawn by the same shape — the label, the tile and the count are the
- * same idea in both — while the vault adds the bookmark's own actions and the category it edits.
+ * A site or subdomain row is its homepage: when that homepage is a bookmark the row IS the bookmark
+ * and carries its Pin / Edit / Delete actions. A page row that is a bookmark does the same; a page
+ * row that is only a visited page of a kept site shows its count and nothing to press.
  */
 function vaultTreeRow(node, ctx) {
   if (node.kind === 'more' || node.kind === 'less') return overflowRow(node);
 
   const bookmark = node.kind === 'page'
-    ? node.item.bookmark
-    : node.kind === 'host'
-      ? ctx.firstByHost.get(node.key)
-      : ctx.firstBySite.get(node.key);
+    ? node.item.bookmark ?? null
+    : ctx.bookmarkByIdentity.get(addressIdentity(node.url)) ?? null;
   const site = siteOf(node.host);
   /* Every pill of a site wears the site's own colour: the tile is the site's mark, not the page's. */
   const { initial, background, foreground } = tileFor({ hostname: site, color: bookmark?.color ?? null });
-  const icon = (node.kind === 'page' ? bookmark?.icon : null) ?? ctx.iconBySite.get(site) ?? null;
+  const icon = bookmark?.icon ?? ctx.iconBySite.get(site) ?? null;
 
   const row = el('li', { class: 'row tree-row' });
   row.dataset.kind = node.kind;
@@ -4408,12 +4407,12 @@ function vaultTreeRow(node, ctx) {
   row.dataset.host = node.host;
   row.dataset.label = node.label;
   if (node.isParent) row.dataset.parent = 'true';
-  row.dataset.categoryKey = node.kind === 'page'
-    ? categoryKey(bookmark.category)
-    : node.kind === 'site'
-      ? categoryKey(ctx.categories.get(node.key) ?? '')
+  row.dataset.categoryKey = node.kind === 'site'
+    ? categoryKey(ctx.categories.get(node.key) ?? '')
+    : bookmark
+      ? categoryKey(bookmark.category)
       : '';
-  if (node.kind === 'page') row.dataset.id = bookmark.id;
+  if (bookmark) row.dataset.id = bookmark.id;
   row.style.setProperty('--tile-seed', background);
   row.style.setProperty('--tile-fg', foreground);
 
@@ -4446,17 +4445,17 @@ function vaultTreeRow(node, ctx) {
   } else if (node.kind === 'host') {
     address = el('span', { class: 'row-host', text: node.key });
   } else {
-    address = el('span', { class: 'row-host', text: addressLabel(bookmark.url) });
+    address = el('span', { class: 'row-host', text: addressLabel(node.url) });
   }
 
   const clicks = el('span', { class: 'clicks', text: String(node.visits), 'aria-label': visitsLabel(node.visits) });
   const when = el('span', {
     class: 'row-when',
-    text: node.kind === 'page' ? lastUsedLabel(bookmark) : formatShortDate(node.lastSeenAt)
+    text: bookmark ? lastUsedLabel(bookmark) : formatShortDate(node.lastSeenAt)
   });
 
   const actions = el('span', { class: 'row-actions' });
-  if (node.kind === 'page') {
+  if (bookmark) {
     actions.append(
       actionButton('pin', `${bookmark.pinned ? t('Unpin') : t('Pin')} ${labelOf(bookmark)}`, 'pin', {
         pressed: bookmark.pinned
@@ -4473,41 +4472,64 @@ function vaultTreeRow(node, ctx) {
 /**
  * The vault as a folded tree, drawn from the same grouping the collected list uses.
  *
- * Counts come from this device's visits: a bookmark never opened is still a page row, shown with 0.
+ * Every visit to a site the vault keeps counts here: a bookmarked page takes its visits into its row,
+ * whether the visit came as http or https, with or without www or a trailing slash; a visited page
+ * that is not bookmarked shows as a page row under its site.
  */
 function vaultTreeRows(bookmarks) {
-  const rows = foldAddresses(
-    bookmarks.map((bookmark) => ({
+  const items = [];
+  const seenIdentities = new Set();
+  for (const bookmark of bookmarks) {
+    const identity = addressIdentity(bookmark.url);
+    if (seenIdentities.has(identity)) continue;
+    seenIdentities.add(identity);
+    items.push({
       url: bookmark.url,
       visits: visitCountFor(bookmark.url),
       lastSeenAt: lastVisitMsFor(bookmark.url),
       addedAt: bookmark.createdAt ?? null,
       bookmark
-    })),
-    {
-      mode: groupMode,
-      order: VAULT_ORDER[sortInput.value] ?? 'visits',
-      expanded: expandedGroups,
-      cap: true
-    }
-  );
+    });
+  }
+  /* A page that is a bookmark in the vault stays with that bookmark even while a search or a category
+     filter hides its row; it is never added a second time from the visit log. */
+  const bookmarkIdentities = new Set((state.document?.bookmarks ?? []).map((bookmark) => addressIdentity(bookmark.url)));
+  for (const [identity, page] of vaultCollectedAddresses(bookmarks)) {
+    if (seenIdentities.has(identity) || bookmarkIdentities.has(identity)) continue;
+    seenIdentities.add(identity);
+    items.push({
+      url: page.url,
+      visits: page.visits,
+      lastSeenAt: page.lastSeenAt,
+      addedAt: null,
+      bookmark: null,
+      collected: true
+    });
+  }
+
+  const rows = foldAddresses(items, {
+    mode: groupMode,
+    order: VAULT_ORDER[sortInput.value] ?? 'visits',
+    expanded: expandedGroups,
+    cap: true
+  });
 
   const categories = siteCategoryMap(bookmarks);
   const iconBySite = new Map();
-  const firstBySite = new Map();
-  const firstByHost = new Map();
+  const bookmarkByIdentity = new Map();
   for (const bookmark of bookmarks) {
     const host = hostOf(bookmark.url);
     const site = siteOf(host);
-    if (!firstBySite.has(site)) firstBySite.set(site, bookmark);
-    if (!firstByHost.has(host)) firstByHost.set(host, bookmark);
+    if (!bookmarkByIdentity.has(addressIdentity(bookmark.url))) {
+      bookmarkByIdentity.set(addressIdentity(bookmark.url), bookmark);
+    }
     /* A site's picture is the first one any of its bookmarks stored: one site, one favicon. */
     if (isDataIcon(bookmark.icon) && !iconBySite.has(site)) iconBySite.set(site, bookmark.icon);
   }
 
   const entries = rows.map((node) => ({
     node,
-    element: vaultTreeRow(node, { categories, iconBySite, firstBySite, firstByHost })
+    element: vaultTreeRow(node, { categories, iconBySite, bookmarkByIdentity })
   }));
   if (categoryView !== 'group') return entries.map((entry) => entry.element);
 
@@ -6102,52 +6124,91 @@ function collectedHeld() {
   return (state.document?.bookmarks ?? []).map((bookmark) => bookmark.url);
 }
 
-/** The visits the collected section shows: addresses the vault already holds are hidden there, so their visits are
-    not counted in its totals either, and the count matches the rows a person can see. */
-function collectedShownVisits() {
-  const held = new Set(collectedHeld());
-  return collectedVisits.filter((visit) => !held.has(visit.url));
+/** The registrable sites a list of bookmarks keeps: any visit to one of these belongs to the vault. */
+function sitesOf(bookmarks) {
+  const sites = new Set();
+  for (const bookmark of Array.isArray(bookmarks) ? bookmarks : []) {
+    const host = hostOf(bookmark.url);
+    if (host !== '') sites.add(siteOf(host));
+  }
+  return sites;
 }
 
-/** How many times this device has seen an address: its visit rows plus any legacy count kept for it. */
-function visitCountFor(url) {
-  let count = 0;
-  for (const visit of collectedVisits) if (visit.url === url) count += 1;
-  for (const row of collectedLegacyRows) {
-    if (row && row.url === url && Number.isInteger(row.visits)) count += row.visits;
+/** The sites the vault keeps, as registrable names. */
+function vaultSites() {
+  return sitesOf(state.document?.bookmarks);
+}
+
+/** The visits the collected section shows: nothing on a site the vault already keeps, so a kept site
+    never appears in both lists. */
+function collectedShownVisits() {
+  const sites = vaultSites();
+  return collectedVisits.filter((visit) => !sites.has(siteOf(hostOf(visit.url))));
+}
+
+/* Address counts and last-seen moments by page identity (http/https, www, trailing slash are one page),
+   rebuilt only when the visit log or the earlier rows are replaced. */
+let identityIndex = null;
+let identityIndexFor = null;
+function identityVisitIndex() {
+  if (
+    identityIndex &&
+    identityIndexFor &&
+    identityIndexFor.visits === collectedVisits &&
+    identityIndexFor.legacy === collectedLegacyRows
+  ) {
+    return identityIndex;
   }
-  return count;
+  const counts = new Map();
+  const seen = new Map();
+  const add = (rawUrl, visits, lastSeenAt) => {
+    if (typeof rawUrl !== 'string' || rawUrl === '' || !(visits > 0)) return;
+    const key = addressIdentity(rawUrl);
+    counts.set(key, (counts.get(key) ?? 0) + visits);
+    if (lastSeenAt !== null && lastSeenAt !== undefined) {
+      const before = seen.get(key);
+      if (before === undefined || lastSeenAt > before) seen.set(key, lastSeenAt);
+    }
+  };
+  for (const visit of collectedVisits) add(visit.url, 1, visit.visitedMs);
+  for (const row of collectedLegacyRows) {
+    const at = typeof row?.lastSeenAt === 'string' ? Date.parse(row.lastSeenAt) : NaN;
+    add(row?.url, Number.isInteger(row?.visits) ? row.visits : 0, Number.isFinite(at) ? at : null);
+  }
+  identityIndex = { counts, seen };
+  identityIndexFor = { visits: collectedVisits, legacy: collectedLegacyRows };
+  return identityIndex;
+}
+
+/** How many times this device has seen an address: its visit rows plus earlier counts, matched by page
+    identity so http/https, www and a trailing slash are the same page. */
+function visitCountFor(url) {
+  return identityVisitIndex().counts.get(addressIdentity(url)) ?? 0;
 }
 
 /** The last moment an address was seen, or null. */
 function lastVisitMsFor(url) {
-  let last = 0;
-  for (const visit of collectedVisits) if (visit.url === url && visit.visitedMs > last) last = visit.visitedMs;
-  for (const row of collectedLegacyRows) {
-    if (row && row.url === url && typeof row.lastSeenAt === 'string') {
-      const at = Date.parse(row.lastSeenAt);
-      if (Number.isFinite(at) && at > last) last = at;
-    }
-  }
-  return last === 0 ? null : last;
+  const at = identityVisitIndex().seen.get(addressIdentity(url));
+  return at === undefined ? null : at;
 }
 
 /**
  * Every address the collected section can show, counted once: one visit row per page load, plus the
- * earlier counts kept for an address from before per-visit history. Addresses the vault already
- * holds are dropped here, so no address ever appears in both sections.
+ * earlier counts kept for an address from before per-visit history. Every address on a site the vault
+ * keeps belongs to the vault instead, so the collected list only holds sites it does not keep.
  */
 function collectedAddressItems() {
   if (collectedSnapshot?.policy?.enabled !== true) return [];
 
-  const held = new Set(collectedHeld());
-  const byUrl = new Map();
+  const sites = vaultSites();
+  const byIdentity = new Map();
   const add = (rawUrl, visits, lastSeenAt) => {
     const url = canonicalUrl(rawUrl);
-    if (held.has(url) || held.has(rawUrl) || visits <= 0) return;
-    const seen = byUrl.get(url);
+    if (visits <= 0 || sites.has(siteOf(hostOf(url)))) return;
+    const key = addressIdentity(url);
+    const seen = byIdentity.get(key);
     if (seen === undefined) {
-      byUrl.set(url, { url, visits, lastSeenAt });
+      byIdentity.set(key, { url, visits, lastSeenAt });
       return;
     }
     seen.visits += visits;
@@ -6159,7 +6220,35 @@ function collectedAddressItems() {
     const at = typeof row?.lastSeenAt === 'string' ? Date.parse(row.lastSeenAt) : NaN;
     add(row?.url, Number.isInteger(row?.visits) ? row.visits : 0, Number.isFinite(at) ? at : null);
   }
-  return [...byUrl.values()];
+  return [...byIdentity.values()];
+}
+
+/**
+ * Visits and earlier counts on sites these bookmarks keep, by page identity. Those addresses belong
+ * in the vault: a bookmarked page takes the count into its own row, and a page that is not bookmarked
+ * becomes a page row under its site.
+ */
+function vaultCollectedAddresses(bookmarks) {
+  const sites = sitesOf(bookmarks);
+  const byIdentity = new Map();
+  const add = (rawUrl, visits, lastSeenAt) => {
+    const url = canonicalUrl(rawUrl);
+    if (visits <= 0 || !sites.has(siteOf(hostOf(url)))) return;
+    const key = addressIdentity(url);
+    const seen = byIdentity.get(key);
+    if (seen === undefined) {
+      byIdentity.set(key, { url, visits, lastSeenAt });
+      return;
+    }
+    seen.visits += visits;
+    if (lastSeenAt !== null && (seen.lastSeenAt === null || lastSeenAt > seen.lastSeenAt)) seen.lastSeenAt = lastSeenAt;
+  };
+  for (const visit of collectedVisits) add(visit.url, 1, visit.visitedMs);
+  for (const row of collectedLegacyRows) {
+    const at = typeof row?.lastSeenAt === 'string' ? Date.parse(row.lastSeenAt) : NaN;
+    add(row?.url, Number.isInteger(row?.visits) ? row.visits : 0, Number.isFinite(at) ? at : null);
+  }
+  return byIdentity;
 }
 
 /** The rows the collected section draws: a read-time fold over the addresses above, same as the vault. */

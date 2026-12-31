@@ -47,17 +47,17 @@ const BOOKMARKS = [
 
 const COLLECTED = [
   {
-    url: 'https://e2e.local/collected/one/a-really-long-path-that-keeps-going-past-the-column-that-holds-it-and-then-keeps-going',
+    url: 'https://outside.example/collected/one/a-really-long-path-that-keeps-going-past-the-column-that-holds-it-and-then-keeps-going',
     visits: 12,
     lastSeenAt: '2026-11-09T09:15:00.000Z'
   },
   {
-    url: 'https://e2e.local/collected/two/another-long-address-for-the-collected-section-so-the-table-has-something-to-clip',
+    url: 'https://outside.example/collected/two/another-long-address-for-the-collected-section-so-the-table-has-something-to-clip',
     visits: 3,
     lastSeenAt: '2026-11-08T18:40:00.000Z'
   },
   {
-    url: 'https://e2e.local/collected/three/the-third-address-so-the-bulk-bar-has-more-than-one-row-to-sit-above',
+    url: 'https://outside.example/collected/three/the-third-address-so-the-bulk-bar-has-more-than-one-row-to-sit-above',
     visits: 1,
     lastSeenAt: '2026-11-07T07:05:00.000Z'
   }

@@ -145,12 +145,11 @@ test('the pages fold nests site → host → page, with the counts the visits gi
   assert.deepEqual(
     rows.map((row) => [row.kind, row.key, row.depth, row.visits, row.isParent]),
     [
-      ['site', 'pikto.app', 0, 4, true],
+      ['site', 'pikto.app', 0, 1, true],
       ['page', 'https://pikto.app/pricing', 1, 2, false],
-      ['page', 'https://pikto.app/', 1, 1, false],
-      ['host', 'cdn.pikto.app', 1, 1, true],
+      ['host', 'cdn.pikto.app', 1, 0, true],
       ['page', 'https://cdn.pikto.app/assets', 2, 1, false],
-      ['site', 'kaviya.in', 0, 1, true],
+      ['site', 'kaviya.in', 0, 0, true],
       ['page', 'https://kaviya.in/shop', 1, 1, false]
     ]
   );
@@ -171,10 +170,10 @@ test('the three fold levels each hold every visit at their own grain', () => {
     ['host', 1],
     ['site', 0]
   ]);
-  assert.equal(hosts.filter((row) => row.depth === 0).reduce((sum, row) => sum + row.visits, 0), visits.length);
+  assert.equal(hosts.reduce((sum, row) => sum + row.visits, 0), visits.length);
 
   const pages = displayRows(visits, { mode: 'pages' });
-  assert.equal(pages.filter((row) => row.depth === 0).reduce((sum, row) => sum + row.visits, 0), visits.length);
+  assert.equal(pages.reduce((sum, row) => sum + row.visits, 0), visits.length);
   assert.ok(pages.some((row) => row.kind === 'page'));
 });
 
@@ -186,7 +185,7 @@ test('older rollup names still draw the pages level', () => {
 
 test('held addresses and the search box are view filters', () => {
   const { displayRows } = visitsModule;
-  assert.equal(displayRows(visits, { mode: 'pages', held: ['https://pikto.app/pricing'] }).filter((row) => row.depth === 0).reduce((sum, row) => sum + row.visits, 0), 3);
+  assert.equal(displayRows(visits, { mode: 'pages', held: ['https://pikto.app/pricing'] }).reduce((sum, row) => sum + row.visits, 0), 3);
   assert.equal(displayRows(visits, { mode: 'domains', query: 'kaviya' }).length, 1);
   assert.deepEqual(displayRows(visits, { mode: 'pages', query: 'nothing-matches' }), []);
 });
