@@ -768,7 +768,11 @@
     "Domains": "டொமைன்கள்",
     "Subdomains": "துணை டொமைன்கள்",
     "Pages": "பக்கங்கள்",
-    "How bookmarks and collected links are grouped": "புத்தகக்குறிகள் மற்றும் சேகரிக்கப்பட்ட இணைப்புகள் எவ்வாறு தொகுக்கப்படுகின்றன"
+    "How bookmarks and collected links are grouped": "புத்தகக்குறிகள் மற்றும் சேகரிக்கப்பட்ட இணைப்புகள் எவ்வாறு தொகுக்கப்படுகின்றன",
+    "Expand bookmarks": "புத்தகக்குறிகளை விரி",
+    "Collapse bookmarks": "புத்தகக்குறிகளைச் சுருக்கு",
+    "Expand collected links": "சேகரிக்கப்பட்ட இணைப்புகளை விரி",
+    "Collapse collected links": "சேகரிக்கப்பட்ட இணைப்புகளைச் சுருக்கு"
   },
   "templates": {
     "${dropped} could not be read and ${dropped === 1 ? 'was' : 'were'} left out.": {
@@ -1476,6 +1480,9 @@
     },
     "Every bookmark on ${site} takes this category.": {
       "fmt": "{0} இல் உள்ள ஒவ்வொரு புத்தகக்குறியும் இந்த வகையைப் பெறும்."
+    },
+    "Add every collected link on ${site}": {
+      "fmt": "{0} இல் உள்ள ஒவ்வொரு சேகரிக்கப்பட்ட இணைப்பையும் சேர்"
     }
   }
 }

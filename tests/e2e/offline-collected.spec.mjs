@@ -18,7 +18,7 @@ import {
   vaultRows,
   visit
 } from './fixtures.mjs';
-import { OFFLINE_URL, completeMigration, dismissFirstRun, showList } from './offline-helpers.mjs';
+import { OFFLINE_URL, completeMigration, dismissFirstRun, showList, unlockVault } from './offline-helpers.mjs';
 
 /** Visit three pages across two sites and wait for the section to show them. */
 async function visitSample(context) {
@@ -101,10 +101,9 @@ test('adding a collected row to the vault moves it there and keeps its derived v
   /* The per-row Add button lives in the list view; the pills view is for opening pages. */
   await page.locator('#view-toggle').click();
   await expect(page.locator('#list')).toHaveAttribute('data-view', 'list');
-  /* The page's own row, not the site row above it: only a page row carries Add. */
-  const pageRow = page.locator('#collected-list .row[data-kind="page"][data-url="https://e2e.local/handoff"]');
-  await expect(pageRow).toBeVisible();
-  await pageRow.locator('[data-action="collect"]').click();
+  /* Add lives on the domain row: one press brings the whole site in. */
+  await expect(page.locator('#collected-list .row[data-kind="page"][data-url="https://e2e.local/handoff"]')).toBeVisible();
+  await page.locator('#collected-list .row[data-kind="site"][data-label="e2e.local"] [data-action="collect-site"]').click();
   await expect(page.locator('#collected-list .row:not(.row-head)')).toHaveCount(0, { timeout: 30_000 });
 
   await expect.poll(async () => (await vaultRows(page)).filter((row) => row.kind === 'page').length, { timeout: 15_000 }).toBe(1);
@@ -373,4 +372,56 @@ test('the migration sheet keeps extension visits through backup, verification an
   /* 5 old uses plus the 2 visits the extension still holds for this address: 7. */
   await expect.poll(async () => (await vaultRows(page)).find((row) => row.kind === 'page')?.uses, { timeout: 20_000 }).toBe(7);
   await expect(page.locator('#collected-legacy')).toContainText(/5 visits across 1 address/i);
+});
+
+test('the Add on a site row brings every collected page of that site into the vault at once', async ({ page, context }) => {
+  test.setTimeout(120_000);
+  await createVault(page);
+  await enableCollection(page);
+  await showList(page);
+
+  await visit(context, '/site-add-one');
+  await visit(context, '/site-add-two');
+  await expect(page.locator('#collected-list .row[data-kind="page"]')).toHaveCount(2, { timeout: 30_000 });
+
+  /* Add lives on the domain row only: pages and subdomains carry none. */
+  await expect(page.locator('#collected-list .row[data-kind="page"] [data-action="collect-site"]')).toHaveCount(0);
+  await expect(page.locator('#collected-list .row[data-kind="site"] [data-action="collect-site"]')).toHaveCount(1);
+
+  await page.locator('#collected-list .row[data-kind="site"] [data-action="collect-site"]').click();
+  await expect(page.locator('#collected')).toBeHidden({ timeout: 20_000 });
+  await expect(page.locator('#status')).toContainText(/added 2 links/i);
+  await expect
+    .poll(async () => (await vaultRows(page)).filter((row) => row.kind === 'page').map((row) => row.name).sort())
+    .toEqual(['/site-add-one', '/site-add-two']);
+});
+
+test('both sections fold from their headings, and this device remembers it', async ({ page, context }) => {
+  test.setTimeout(120_000);
+  const phrase = await createVault(page);
+  await addBookmark(page, { url: 'https://saved.example/one', name: 'One' });
+  await enableCollection(page);
+  await visit(context, '/fold-collected');
+  await expect(page.locator('#collected-list .row[data-kind="site"]')).toHaveCount(1, { timeout: 30_000 });
+
+  /* Fold the vault away: its body goes, the collected rows stay on screen. */
+  await page.locator('#vault-toggle').click();
+  await expect(page.locator('#vault-toggle')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#vault-body')).toBeHidden();
+  await expect(page.locator('#collected-list .row[data-kind="site"]')).toBeVisible();
+
+  /* Reload and unlock: the fold is this device's reading choice and is kept. */
+  await page.reload();
+  await unlockVault(page, phrase);
+  await expect(page.locator('#vault-body')).toBeHidden();
+  await expect(page.locator('#vault-toggle')).toHaveAttribute('aria-expanded', 'false');
+
+  /* The collected section folds the same way, and opens again. */
+  await page.locator('#collected-toggle').click();
+  await expect(page.locator('#collected-body')).toBeHidden();
+  await expect(page.locator('#collected-title')).toBeVisible();
+  await page.locator('#collected-toggle').click();
+  await expect(page.locator('#collected-body')).toBeVisible();
+  await page.locator('#vault-toggle').click();
+  await expect(page.locator('#vault-body')).toBeVisible();
 });

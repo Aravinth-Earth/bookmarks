@@ -61,6 +61,7 @@ import { SETTINGS_ROUTE, paneFromRoute, routeForPane, settingsRouteOpen } from '
 import { documentForSeal } from './sealed-copy.js';
 import {
   DETACHED_KEY,
+  COLLAPSED_KEY,
   GROUP_KEY,
   ICON_CACHE_VERSION,
   ICON_CACHE_VERSION_KEY,
@@ -379,6 +380,10 @@ const collectedBarCount = $('collected-bar-count');
 const collectedAddButton = $('collected-add');
 const collectedDismissButton = $('collected-dismiss');
 const collectedLegacy = $('collected-legacy');
+const vaultBody = $('vault-body');
+const vaultToggle = $('vault-toggle');
+const collectedBody = $('collected-body');
+const collectedToggle = $('collected-toggle');
 const collectedHint = $('collected-hint');
 const insightsButton = $('insights-button');
 const insightsView = $('insights-view');
@@ -424,6 +429,12 @@ const GROUPS = new Set(['domains', 'hosts', 'pages']);
 let groupMode = readPref(GROUP_KEY, GROUPS, 'pages');
 /* Page groups the person opened past the overflow pill. Memory only: a reload folds them back. */
 const expandedGroups = new Set();
+
+/* Which of the two sections is folded away: this device's own reading choice, like the view. */
+const COLLAPSED_VALUES = new Set(['', 'vault', 'collected', 'vault,collected']);
+const collapsedSections = new Set(
+  String(readPref(COLLAPSED_KEY, COLLAPSED_VALUES, '')).split(',').filter(Boolean)
+);
 
 /* How the list is narrowed by category is this page's own state, not vault data: a way of reading the
    list, like the view. `all`, `group`, `category:<key>` (empty key means uncategorised). */
@@ -4580,6 +4591,29 @@ function fitGroupLabels() {
   groupInput.title = t('How bookmarks and collected links are grouped');
 }
 
+/** Fold or open one of the two sections, and say what the button will do next. */
+function applyCollapsed() {
+  const vaultClosed = collapsedSections.has('vault');
+  const collectedClosed = collapsedSections.has('collected');
+  if (vaultBody) vaultBody.hidden = vaultClosed;
+  if (collectedBody) collectedBody.hidden = collectedClosed;
+  if (vaultToggle) {
+    vaultToggle.setAttribute('aria-expanded', String(!vaultClosed));
+    vaultToggle.setAttribute('aria-label', t(vaultClosed ? 'Expand bookmarks' : 'Collapse bookmarks'));
+  }
+  if (collectedToggle) {
+    collectedToggle.setAttribute('aria-expanded', String(!collectedClosed));
+    collectedToggle.setAttribute('aria-label', t(collectedClosed ? 'Expand collected links' : 'Collapse collected links'));
+  }
+}
+
+function toggleSection(which) {
+  if (collapsedSections.has(which)) collapsedSections.delete(which);
+  else collapsedSections.add(which);
+  writePref(COLLAPSED_KEY, [...collapsedSections].sort().join(','));
+  applyCollapsed();
+}
+
 /** Open or fold one page group past the overflow pill; a reading state, never saved. */
 function toggleGroup(group) {
   if (typeof group !== 'string' || group === '') return;
@@ -4676,6 +4710,7 @@ function render() {
   applyListRoles();
   updateStatusLine();
   updateViewHint(visible.length);
+  applyCollapsed();
 }
 
 /* --------------------------------------------------------- collected (the extension) */
@@ -6397,11 +6432,14 @@ function collectedRowFor(node) {
   const when = el('span', { class: 'row-when', text: seenLabel(node.lastSeenAt) });
 
   const actions = el('span', { class: 'row-actions' });
-  if (isPage) {
+  if (node.kind === 'site') {
+    /* Add lives on the domain row: one press keeps the whole site — every page and subdomain collected for it. */
     const add = el('button', { class: 'button button-quiet collected-add', type: 'button', text: t('Add') });
-    add.dataset.action = 'collect';
-    /* One entry point per row. The bar at the top of the section acts on a selection; this acts on the row the person is
-       looking at, which is where "this one, not ever again" actually belongs. */
+    add.dataset.action = 'collect-site';
+    add.dataset.site = node.key;
+    add.setAttribute('aria-label', t('Add every collected link on ${site}', ['Add every collected link on ', ''], [node.key]));
+    actions.append(add);
+  } else if (isPage) {
     const more = el('button', {
       class: 'button button-quiet collected-more',
       type: 'button',
@@ -6411,7 +6449,7 @@ function collectedRowFor(node) {
     });
     more.dataset.action = 'more';
     more.setAttribute('aria-label', t("More for ${item.label}", ['More for ', ''], [node.label]));
-    actions.append(add, more);
+    actions.append(more);
   }
 
   let pickCell = el('span', { class: 'row-pick', 'aria-hidden': 'true' });
@@ -7017,6 +7055,14 @@ function nameForCollected(row) {
   }
 }
 
+/** Add every collected address on one site — its pages and subdomains — to the vault in one save. */
+function approveCollectedSite(site) {
+  if (!site) return;
+  const items = collectedAddressItems().filter((item) => siteOf(hostOf(item.url)) === site);
+  if (items.length === 0) return;
+  approveMany(items);
+}
+
 function approveCollected(url, visits, label = '') {
   try {
     /* The count crosses with the row: the visits were made to this address, and starting the bookmark at zero
@@ -7090,9 +7136,6 @@ function openCollectedMenu(button, row) {
   const menu = el('div', { class: 'row-menu', role: 'menu', 'aria-label': t("Actions for ${label}", ["Actions for ",""], [label]) }, [
     /* A sighted reader gets one line naming the row; the menu's own accessible name already carries it. */
     el('p', { class: 'row-menu-title', 'aria-hidden': 'true', text: label }),
-    entry(t('Add to vault'), t("${visits} ${visits === 1 ? 'visit' : 'visits'} travel with it", ['', ' ', ' travel with it'], [visits, visits === 1 ? 'visit' : 'visits']), () =>
-      approveCollected(url, visits, label)
-    ),
     entry(t('Remove from collected'), t('forget these visits on this device'), async () => {
       await collectorBridge.dismiss([url]);
       await loadCollected();
@@ -7144,10 +7187,9 @@ collectedList.addEventListener('click', (event) => {
     return;
   }
 
-  const button = event.target.closest?.('[data-action="collect"]');
-  if (!button) return;
-  const row = button.closest('.row');
-  if (row?.dataset.url) approveCollected(row.dataset.url, Number(row.dataset.visits), row.dataset.label);
+  const siteAdd = event.target.closest?.('[data-action="collect-site"]');
+  if (!siteAdd) return;
+  approveCollectedSite(siteAdd.dataset.site ?? '');
 });
 
 /* ------------------------------------------------------------------- actions */
@@ -10117,6 +10159,10 @@ function bindEvents() {
      the full phrase stays on wider screens where the row has room for it. */
   fitGroupLabels();
   window.matchMedia?.('(max-width: 40rem)').addEventListener?.('change', fitGroupLabels);
+
+  vaultToggle?.addEventListener('click', () => toggleSection('vault'));
+  collectedToggle?.addEventListener('click', () => toggleSection('collected'));
+  applyCollapsed();
 
   /* The one Group control: both lists fold the same way, and the choice is this device's own. */
   groupInput?.addEventListener('change', () => {

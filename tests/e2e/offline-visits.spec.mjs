@@ -526,7 +526,7 @@ test("an older extension's count rows become earlier counts, can be added by han
   await expect(legacyRow.locator('.clicks')).toHaveText('4');
 
   /* Adding it by hand writes the bookmark with its earlier count, and its row leaves the collected list. */
-  await legacyRow.locator('[data-action="collect"]').click();
+  await page.locator('#collected-list .row[data-kind="site"][data-label="offline.example"] [data-action="collect-site"]').click();
   await expect
     .poll(async () => (await rows(page)).find((row) => row.address.includes('old-buffer'))?.visits, { timeout: 15_000 })
     .toBe(4);

@@ -77,8 +77,8 @@ test('a page added to the vault leaves the section and keeps its visits', async 
   await expectCollectedCount(page, 1);
 
   await page.locator('#view-toggle').click();
-  /* Only a page row carries Add: the site row above it rolls the pages up. */
-  await page.locator('#collected-list .row[data-kind="page"] [data-action=collect]').first().click();
+  /* Add lives on the site row and brings every collected address of the site in. */
+  await page.locator('#collected-list .row[data-kind="site"] [data-action=collect-site]').first().click();
 
   await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
   await expect(page.locator('#collected')).toBeHidden({ timeout: 20_000 });
@@ -96,7 +96,7 @@ test('a bookmark opened in the browser raises its own count', async ({ page, con
   await visit(context, '/mirror');
   await expectCollectedCount(page, 1);
   await page.locator('#view-toggle').click();
-  await page.locator('#collected-list .row[data-kind="page"] [data-action=collect]').first().click();
+  await page.locator('#collected-list .row[data-kind="site"] [data-action=collect-site]').first().click();
   await expect(page.locator('#list .row[data-kind="page"]')).toHaveCount(1);
   expect((await vaultRows(page)).find((row) => row.kind === 'page').uses).toBe(1);
 
