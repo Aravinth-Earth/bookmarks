@@ -20,8 +20,8 @@
     "test:e2e:local": "playwright test --config playwright.local.config.mjs"
   },
   "devDependencies": {
-    "@playwright/test": "^1.66.0",
-    "wrangler": "^4.173.1"
+    "@playwright/test": "^1.66.1",
+    "wrangler": "^4.177.0"
   },
   "overrides": {
     "ws": "8.23.1"
